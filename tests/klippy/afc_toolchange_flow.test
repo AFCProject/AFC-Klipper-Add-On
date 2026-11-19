@@ -1,0 +1,25 @@
+# AFC TOOL_LOAD/TOOL_UNLOAD integration test.
+#
+# Drives a real toolchange sequence against a two-lane BoxTurtle unit,
+# exercising TOOL_LOAD/TOOL_UNLOAD and what they call into (system_Test,
+# move_to_hub, calibrate_lane, eject_lane) end to end.
+#
+# No sensors are physically triggered here, so TOOL_LOAD/TOOL_UNLOAD fail
+# their "lane not ready" pre-flight check cleanly rather than completing a
+# full load -- still useful, since it exercises check_homed,
+# verify_macro_positions, check_absolute_mode, and the AFC_error/gcmd path.
+#
+# Prerequisites:
+#   - tests/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_toolchange_flow.cfg
+
+AFC_CLEAR_MESSAGE
+
+G28
+
+TOOL_LOAD LANE=lane1
+CALIBRATE_AFC BOWDEN=lane1
+TOOL_UNLOAD LANE=lane1

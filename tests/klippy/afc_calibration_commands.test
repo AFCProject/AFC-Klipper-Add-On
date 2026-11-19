@@ -1,0 +1,22 @@
+# AFC toolhead/cutter calibration commands integration test.
+#
+# These have extensive unit-test coverage but no integration coverage
+# against a real Klipper process. lane1 isn't loaded, so both calibration
+# commands auto-attempt a load and fail cleanly through AFC_error.
+#
+# Prerequisites:
+#   - tests/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_with_lane.cfg
+
+AFC_CLEAR_MESSAGE
+
+G28
+
+AFC_TOOLHEAD_CALIBRATION
+AFC_CUTTER_CALIBRATION
+
+AFC_CALI_FAIL FAIL=lane1
+AFC_RESET
