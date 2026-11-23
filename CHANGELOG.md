@@ -59,6 +59,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed ACE feed assist staying off after a `LANE_MOVE` on the loaded lane: the unit ends assist on
   a slot it moves, so AFC now stops it before the move and restarts it after.
 
+## [11-23-2026]
+### Fixed
+- Anycubic ACE lanes can be loaded with a physical hub sensor (`switch_pin` on the
+  `[AFC_hub]`). ACE lanes have no load sensor, so a staged lane now counts as loaded on any
+  hub type, not only a virtual one.
+- `AFC_ACE_CALIBRATE` stores `afc_bowden_length` as the distance from where a lane parks to
+  the toolhead sensor. It no longer adds `dist_hub` to a staged lane's measurement, and it
+  subtracts `dist_hub` from an unstaged lane's. Re-run it if you shortened
+  `afc_bowden_length` by hand to make loads work.
+- ACE lane calibration only offers lanes that are prepped and not staged, and
+  `AFC_ACE_CALIBRATE_HUB` refuses a staged lane.
+- A restart where the ACE does not answer `get_status` in time no longer re-stages a lane
+  that was saved as staged or loaded.
+
 ## [11-22-2026]
 ### Updated
 - Updated Park.cfg, Poop.cfg and Brush.cfg macros to support interacting with the Creality K1 CFS Upgrade Kit Poop Chute
