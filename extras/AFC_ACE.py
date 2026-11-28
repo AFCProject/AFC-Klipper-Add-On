@@ -217,6 +217,12 @@ class afcACE(afcUnit):
         self.max_feed_speed = config.getfloat("max_feed_speed", FEED_SPEED_CEILING, minval=1.0)
         self.feed_speed = min(config.getfloat("feed_speed", 100.0), self.max_feed_speed)
         self.retract_speed = min(config.getfloat("retract_speed", 100.0), self.max_feed_speed)
+        # Thresholds/poll rate for the cut/tip-form reactive assist, see _start_reactive_assist.
+        self.reactive_unwind_threshold = config.getfloat("reactive_unwind_threshold", 5.0,
+                                                          minval=0.5)
+        self.reactive_feed_threshold = config.getfloat("reactive_feed_threshold", 5.0, minval=0.5)
+        self.reactive_unwind_poll_interval = config.getfloat("reactive_unwind_poll_interval", 0.05,
+                                                             minval=0.01)
         # Max seconds to wait for the unit's own load-to-toolhead-and-back
         # cycle; scales with PTFE / hub distance.
         self.prep_ready_timeout = config.getfloat("prep_ready_timeout", 90.0, minval=1.0)
@@ -272,6 +278,9 @@ class afcACE(afcUnit):
         self._assist_suppressed: set[int] = set()
         # One-shot latch so a sustained jam pauses once, not every heartbeat.
         self._stuck_tripped = False
+        # Reactive feed/unwind during a cut/tip-form macro, see _start_reactive_assist.
+        self._reactive_assist_timer: Optional[Any] = None
+        self._reactive_assist_state: Optional[Dict[str, Any]] = None
         self._slot_inventory: List[Dict[str, Any]] = [{} for _ in range(self.SLOTS_PER_UNIT)]
         self._operation_active = False
 
@@ -2151,8 +2160,14 @@ class afcACE(afcUnit):
             cur_lane.disable_buffer()
             cur_lane.sync_to_extruder(gcmd=gcmd)
             cur_lane.select_lane(gcmd=gcmd)
-            afc.do_tool_cut_tip_form(cur_lane, cur_extruder, gcmd=gcmd)
-            if not self._ace_unload_sequence(cur_lane, cur_extruder, gcmd=gcmd):
+            slot = self._get_slot(cur_lane.name)
+            self._start_reactive_assist(slot)
+            try:
+                afc.do_tool_cut_tip_form(cur_lane, cur_extruder, gcmd=gcmd)
+            finally:
+                net_reactive_retract = self._stop_reactive_assist()
+            if not self._ace_unload_sequence(cur_lane, cur_extruder, net_reactive_retract,
+                                             gcmd=gcmd):
                 return False
             if afc.post_unload_macro is not None:
                 afc.run_script(afc.post_unload_macro, gcmd=gcmd)
@@ -2167,6 +2182,95 @@ class afcACE(afcUnit):
             # including custom_unload_cmd/heating-error paths that skip this method)
             # repeats this; harmless, since both calls are idempotent.
             self.finish_unload(cur_lane)
+
+    def _start_reactive_assist(self, slot: int) -> None:
+        """
+        Start polling the toolhead extruder position during a cut/tip-form
+        macro, feeding or unwinding to keep the ACE-side buffer from running
+        out of travel.
+
+        :param slot: ACE slot to feed or unwind on each triggered pulse.
+        """
+        eventtime = self.afc.reactor.monotonic()
+        self._reactive_assist_state = {
+            "slot": slot,
+            "baseline": self.afc.function.get_extruder_pos(eventtime),
+            "net_retract": 0.0,
+        }
+        self._reactive_assist_timer = self.afc.reactor.register_timer(
+            self._reactive_assist_poll, eventtime + self.reactive_unwind_poll_interval)
+
+    def _reactive_assist_poll(self, eventtime: float) -> float:
+        """
+        Reactor timer callback: pulse a feed/unwind once net extruder
+        movement since baseline crosses reactive_feed_threshold or
+        reactive_unwind_threshold.
+
+        :param eventtime: reactor time this callback fired at.
+        :return float: the next time to poll at.
+        """
+        state = self._reactive_assist_state
+        if state is None:
+            return self.afc.reactor.NEVER
+        current = self.afc.function.get_extruder_pos(eventtime)
+        moved = current - state["baseline"]
+        slot = state["slot"]
+        if -moved >= self.reactive_unwind_threshold:
+            self._reactive_pulse(slot, -moved, self._ace.unwind_filament, self.retract_speed,
+                                 "unwind", state, current, moved)
+        elif moved >= self.reactive_feed_threshold:
+            self._reactive_pulse(slot, moved, self._ace.feed_filament, self.feed_speed,
+                                 "feed", state, current, moved)
+        # else: within tolerance, nothing to correct this poll.
+        return eventtime + self.reactive_unwind_poll_interval
+
+    def _reactive_pulse(self, slot: int, distance: float, move: Callable[[int, float, float], Any],
+                        speed: float, label: str, state: Dict[str, Any], current: float,
+                        moved: float) -> None:
+        """
+        Issue one reactive feed/unwind pulse, rebasing the baseline and
+        net_retract only once sent, so a failed pulse retries with the
+        larger deficit next poll instead of dropping it.
+
+        :param slot: ACE slot to move.
+        :param distance: mm to feed or unwind.
+        :param move: self._ace.feed_filament or self._ace.unwind_filament.
+        :param speed: mm/s to run the pulse at.
+        :param label: "feed" or "unwind", for the warning message on failure.
+        :param state: the reactive-assist state dict to rebase on success.
+        :param current: the extruder position to rebase the baseline to.
+        :param moved: signed net movement since baseline that triggered this pulse.
+        """
+        if not (self._ace
+                and self._ace.connected
+                and self._wait_for_ace_ready(timeout=1.0)):
+            return
+        if self._reactive_assist_state is not state:
+            # The wait above can yield long enough for _stop_reactive_assist
+            # to run; don't move on a state that's since been torn down.
+            return
+        try:
+            move(slot, distance, speed)
+            state["baseline"] = current
+            state["net_retract"] -= moved
+            self.logger.debug(
+                f"ACE {self.name}: reactive {label} pulse on slot {slot}: {distance:.1f}mm")
+        except Exception as e:
+            self.logger.warning(
+                f"ACE {self.name}: reactive {label} pulse on slot {slot} failed: {e}")
+
+    def _stop_reactive_assist(self) -> float:
+        """
+        Stop the reactive feed/unwind assist.
+
+        :return float: net mm already retracted (positive) or fed
+            (negative), so a caller's own unwind can be shortened by it.
+        """
+        if self._reactive_assist_timer is not None:
+            self.afc.reactor.unregister_timer(self._reactive_assist_timer)
+            self._reactive_assist_timer = None
+        state, self._reactive_assist_state = self._reactive_assist_state, None
+        return float(state["net_retract"]) if state is not None else 0.0
 
     def _ace_load_sequence(self, cur_lane: AFCLane, cur_extruder: Any, load_to_gears: bool=False, *,
                            gcmd: AFCGcmd) -> bool:
@@ -2443,11 +2547,11 @@ class afcACE(afcUnit):
 
     def prepare_unload(self, cur_lane: AFCLane, cur_hub: Any, cur_extruder: Any) -> None:
         """
-        Stop ACE feed assist during filament tip forming.
+        Stop ACE feed assist for the whole unload.
 
-        Assist should stop before cut/park/tip since it only conflicts with
-        the serial unwind. This prevents inadvertent assist state on resume
-        if an error during tip-forming pauses the print.
+        Assist is a blind, fixed-speed drive with no clutch between spool and
+        feed gear; every move after this point is already fully specified, so
+        assist has nothing left to help with and would only fight it.
 
         :param cur_lane: Lane being unloaded; its slot's feed assist is stopped.
         :param cur_hub: Hub object (unused here).
@@ -2458,15 +2562,6 @@ class afcACE(afcUnit):
         self._operation_active = True
         slot = self._get_slot(cur_lane.name)
         self._stop_feed_assist(slot)
-        self._start_unload_assist(slot)
-
-    def _start_unload_assist(self, slot: int) -> None:
-        """
-        Assist the cut and tip forming of an unload. The V1 ACE has no reverse
-        assist, so its slot stays stopped; the ACE 2 runs rollback assist.
-
-        :param slot: 0-based ACE slot index of the lane being unloaded.
-        """
 
     def finish_unload(self, lane: AFCLane) -> None:
         """
@@ -2481,7 +2576,8 @@ class afcACE(afcUnit):
         self._operation_active = False
         self._prev_states_stale = True
 
-    def _ace_unload_sequence(self, cur_lane: AFCLane, cur_extruder: Any, gcmd: AFCGcmd) -> bool:
+    def _ace_unload_sequence(self, cur_lane: AFCLane, cur_extruder: Any,
+                             net_reactive_retract: float = 0.0, *, gcmd: AFCGcmd) -> bool:
         """
         ACE unload transport, ACE serial unwind back to hub.
 
@@ -2489,12 +2585,15 @@ class afcACE(afcUnit):
 
         :param cur_lane: Lane to unload.
         :param cur_extruder: Extruder the lane is synced to.
+        :param net_reactive_retract: mm already retracted (positive) or fed
+            (negative) by the reactive assist during cut/tip-form; see
+            _ace_unload_inner.
         :param gcmd: command context this unload is running under, if any.
         :return bool: True on a successful unload transport.
         """
         self._operation_active = True
         try:
-            return self._ace_unload_inner(cur_lane, cur_extruder, gcmd=gcmd)
+            return self._ace_unload_inner(cur_lane, cur_extruder, net_reactive_retract, gcmd=gcmd)
         finally:
             self._operation_active = False
             self._prev_states_stale = True
@@ -2583,7 +2682,8 @@ class afcACE(afcUnit):
             self._wait_for_feed_complete(slot, retract_dist, self.retract_speed)
         return True
 
-    def _ace_unload_inner(self, cur_lane: AFCLane, cur_extruder: Any, gcmd: AFCGcmd) -> bool:
+    def _ace_unload_inner(self, cur_lane: AFCLane, cur_extruder: Any,
+                          net_reactive_retract: float = 0.0, *, gcmd: AFCGcmd) -> bool:
         """
         ACE custom unload, filament transport only.
 
@@ -2595,6 +2695,9 @@ class afcACE(afcUnit):
         :param cur_lane: Lane to unload.
         :param cur_extruder: Extruder the lane is synced to; used for the
             tool_stn_unload retract before the serial unwind.
+        :param net_reactive_retract: mm already retracted (positive) or fed
+            (negative) by the reactive assist; shortens the final unwind so
+            it lands at the hub instead of past it.
         :param gcmd: command context this unload is running under, if any.
         :return bool: True once filament is staged near the hub; False on
             failure (handled via handle_lane_failure).
@@ -2613,8 +2716,12 @@ class afcACE(afcUnit):
         hub = cur_lane.hub_obj
         bowden = (getattr(hub, 'afc_unload_bowden_length', getattr(hub, 'afc_bowden_length', 0))
                   if hub else 0)
-        # Retract the hub->toolhead distance to leave the tip staged at the hub
-        retract_dist = bowden
+        # A physical hub sensor's own hub-clear move already covers this; only
+        # add it ourselves for a virtual hub, which has no such move.
+        margin = hub.hub_clear_move_dis if (hub and hub.is_virtual_pin()) else 0
+        # Retract the hub->toolhead distance plus hub_clear_move_dis, minus what
+        # reactive assist already did.
+        retract_dist = max(bowden - net_reactive_retract + margin, 0.0)
         try:
             self._wait_for_ace_ready()
             # Clear the tip from the gears
