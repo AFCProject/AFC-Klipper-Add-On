@@ -1411,6 +1411,7 @@ class TestAfcAddMapping:
     def test_adds_single_mapping(self):
         spool = _make_spool()
         spool.enable_multiple_mapping = True
+        spool.sync_extruder_map_table = MagicMock()
         lane1 = _make_lane("lane1")
         lane1.map = ["T0"]
         spool.afc.lanes = {"lane1": lane1}
@@ -1422,6 +1423,9 @@ class TestAfcAddMapping:
         spool.function.register_tool_macro.assert_called_once_with("lane1", "T1")
         lane1.send_lane_data.assert_called_once()
         spool.afc.save_vars.assert_called_once()
+        # So snapmaker's print_task_config stops pointing the new T(n) at its
+        # old extruder target until some other sync happens to run.
+        spool.sync_extruder_map_table.assert_called_once_with()
 
     def test_adds_comma_separated_multiple_mappings(self):
         spool = _make_spool()
@@ -1493,6 +1497,7 @@ class TestAfcRemoveMapping:
     def test_removes_existing_mapping(self):
         spool = _make_spool()
         spool.enable_multiple_mapping = True
+        spool.sync_extruder_map_table = MagicMock()
         lane1 = _make_lane("lane1")
         lane1.map = ["T0", "T1"]
         spool.afc.lanes = {"lane1": lane1}
@@ -1506,6 +1511,9 @@ class TestAfcRemoveMapping:
         assert spool.gcode._commands.get("T1") is None
         assert "T1" in spool.gcode._commands
         spool.afc.save_vars.assert_called_once()
+        # So snapmaker's print_task_config stops pointing the removed T(n) at
+        # its old extruder target until some other sync happens to run.
+        spool.sync_extruder_map_table.assert_called_once_with()
 
     def test_removing_active_mapping_falls_back_to_next_remaining_entry(self):
         """lane_obj.current_map == m -> current_map is refreshed to the

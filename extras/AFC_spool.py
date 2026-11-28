@@ -652,6 +652,7 @@ class AFCSpool:
             self.function.register_tool_macro(lane, m)
         lane_obj.send_lane_data()
         self.afc.save_vars()
+        self.sync_extruder_map_table()
 
     cmd_AFC_REMOVE_MAPPING_help = (
         "Removes T(n) macro from specified lane, mapping can be passed in as comma separated list "
@@ -696,6 +697,7 @@ class AFCSpool:
                 lane_obj.send_lane_data()
             self.gcode.register_command(m, None)
         self.afc.save_vars()
+        self.sync_extruder_map_table()
 
     cmd_AFC_ENABLE_MULTIPLE_MAPPING_help = (
         "Enable ability to have multiple T(n) macros mapped to a single lane and enables use"
