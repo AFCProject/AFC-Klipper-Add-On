@@ -568,6 +568,7 @@ class TestResyncAfcMappingFromExtruderMapTable:
         spool.print_task_config_obj.print_task_config_2 = {
             "filament_used_g": [1.0] * 8, "filament_used_mm": [0.0] * 8}
         spool._set_map = MagicMock()
+        spool.sync_extruder_map_table = MagicMock()
         return spool
 
     def test_not_snapmaker_printer_does_nothing(self):
@@ -666,7 +667,7 @@ class TestResyncAfcMappingFromExtruderMapTable:
         spool.afc.tool_cmds = {"T2": "lane2"}
         spool.print_task_config_obj.print_task_config["extruder_map_table"][2] = 0
         spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
-        spool._set_map.assert_called_once_with(lane3, lane2, "T2")
+        spool._set_map.assert_called_once_with(lane3, lane2, "T2", sync=False)
 
     def _make_mismatch(self, spool):
         """Sets up T0 as a mismatch (lane1 -> extruder1 in AFC, but screen's table
@@ -888,7 +889,7 @@ class TestResyncAfcMappingFromExtruderMapTable:
         spool.print_task_config_obj.print_task_config["extruder_map_table"][0] = 1
         spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
         spool.afc.run_script.assert_not_called()
-        spool._set_map.assert_called_once_with(tc_lane, lane1, "T0")
+        spool._set_map.assert_called_once_with(tc_lane, lane1, "T0", sync=False)
 
     def test_standalone_extruder_loaded_applies_remap(self):
         """Independent coverage of the `load_state` operand: prep_state is False
@@ -907,7 +908,7 @@ class TestResyncAfcMappingFromExtruderMapTable:
         spool.print_task_config_obj.print_task_config["extruder_map_table"][0] = 1
         spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
         spool.afc.run_script.assert_not_called()
-        spool._set_map.assert_called_once_with(tc_lane, lane1, "T0")
+        spool._set_map.assert_called_once_with(tc_lane, lane1, "T0", sync=False)
 
     def test_standalone_extruder_resolving_to_same_lane_is_skipped(self):
         spool = self._make()
@@ -1000,7 +1001,7 @@ class TestResyncAfcMappingFromExtruderMapTable:
         spool.afc.tool_cmds = {"T0": "lane1"}
         spool.print_task_config_obj.print_task_config["extruder_map_table"][0] = 0
         spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
-        spool._set_map.assert_called_once_with(lane_new, lane1, "T0")
+        spool._set_map.assert_called_once_with(lane_new, lane1, "T0", sync=False)
 
     def test_calls_set_map_with_new_lane_when_extruder_nonzero(self):
         spool = self._make()
@@ -1014,7 +1015,7 @@ class TestResyncAfcMappingFromExtruderMapTable:
         spool.afc.tool_cmds = {"T0": "lane1"}
         spool.print_task_config_obj.print_task_config["extruder_map_table"][0] = 2
         spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
-        spool._set_map.assert_called_once_with(lane_new, lane1, "T0")
+        spool._set_map.assert_called_once_with(lane_new, lane1, "T0", sync=False)
 
     def test_logs_warning_message_describing_the_change(self):
         spool = self._make()
@@ -1034,6 +1035,7 @@ class TestResyncAfcMappingFromExtruderMapTable:
             "T0 was lane1 (extruder 0), now lane_new (extruder 2).\n"
             "AFC's mapping has been updated to match."
         )]
+        spool.sync_extruder_map_table.assert_called_once_with()
 
     def test_logs_one_warning_listing_all_changes_when_multiple_apply(self):
         spool = self._make()
@@ -1046,12 +1048,15 @@ class TestResyncAfcMappingFromExtruderMapTable:
             "T1 was lane1 (extruder 2), now lane_new1 (extruder 1).\n"
             "AFC's mapping has been updated to match."
         )]
+        # One config write for both adopted changes, not one per _set_map call.
+        spool.sync_extruder_map_table.assert_called_once_with()
 
     def test_no_warning_logged_when_there_are_no_changes_to_apply(self):
         spool = self._make()
         spool.afc.tool_cmds = {}
         spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
         spool._set_map.assert_not_called()
+        spool.sync_extruder_map_table.assert_not_called()
         assert spool.logger.messages == []
 
     def test_exception_logs_error_and_debug(self):
@@ -1122,7 +1127,7 @@ class TestResyncAfcMappingFromExtruderMapTable:
         assert spool._set_map.call_count == count
         for i in range(count):
             spool._set_map.assert_any_call(
-                spool.afc.lanes[f"lane_new{i}"], spool.afc.lanes[f"lane{i}"], f"T{i}")
+                spool.afc.lanes[f"lane_new{i}"], spool.afc.lanes[f"lane{i}"], f"T{i}", sync=False)
 
     def test_two_tool_swap_uses_the_real_set_map_without_corrupting_either_lane(self):
         """Regression test: screen swaps T0 and T1 between lane_a and lane_b in single-mapping
@@ -1217,7 +1222,44 @@ class TestResyncAfcMappingFromExtruderMapTable:
         spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
 
         spool.afc.run_script.assert_not_called()
-        spool._set_map.assert_called_once_with(lane_b, lane_a, "T0")
+        spool._set_map.assert_called_once_with(lane_b, lane_a, "T0", sync=False)
+
+    def test_two_used_commands_targeting_the_same_standalone_lane_cancels(self):
+        """Regression test: same collision as test_two_used_commands_targeting_the_
+        same_lane_cancels_in_single_mapping_mode, but through two standalone-extruder
+        resolutions instead of one shared-extruder resolution. T1's index already
+        matches its standalone extruder (hits `continue` before this fix recorded
+        anything), so the T0/T1 collision onto lane_b must still be caught."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+
+        lane_a = _make_lane("lane_a", extruder_name="extruder0", extruder_index=0)
+        lane_b = _make_lane("lane_b", extruder_name="extruder1", extruder_index=1)
+        spool.afc.lanes = {"lane_a": lane_a, "lane_b": lane_b}
+        spool.afc.tool_cmds = {"T0": "lane_a", "T1": "lane_b"}
+
+        extruder1 = MagicMock()
+        extruder1.is_standalone.return_value = True
+        extruder1.tc_lane = lane_b
+        spool.afc.tools = {"extruder1": extruder1}
+
+        # T0 was on lane_a; T1 already sits on lane_b, which the screen now also
+        # wants for T0.
+        spool.print_task_config_obj.print_task_config = {"extruder_map_table": [1, 1]}
+        spool.print_task_config_obj.print_task_config_2 = {
+            "filament_used_g": [1.0, 1.0], "filament_used_mm": [0.0, 0.0]}
+
+        spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
+
+        spool._set_map.assert_not_called()
+        spool.afc.run_script.assert_called_once_with("CANCEL_PRINT", gcmd="callback")
+        assert spool.logger.messages == [(
+            "error",
+            "T0, T1 mappings were changed from the printer's screen or slicer to the same lane, "
+            "which single-mapping mode can't represent. Cancelling this print, please restart "
+            "it from the printer's UI so the new mapping is picked up correctly, or run "
+            "AFC_ENABLE_MULTIPLE_MAPPING ENABLE=1 to allow multiple T(n) commands on one lane."
+        )]
 
 
 # ── cmd_AFC_SWAP_MAPPING ────────────────────────────────────────────────────────
@@ -2504,6 +2546,38 @@ class TestClearValues:
         lane.clear_lane_data = MagicMock()
         spool.clear_values(lane)
         assert lane.filament_id == ""
+
+    def test_drops_this_lane_from_unrecognized_material_warned_on_snapmaker(self):
+        """The ejected/unloaded spool's identity is gone, so a future spool
+        with the same unrecognized material on this lane must warn again."""
+        spool = _make_spool()
+        spool.afc.snapmaker_printer = True
+        lane = _make_lane("lane1")
+        other_lane = _make_lane("lane2")
+        spool._unrecognized_material_warned = {("lane1", "XYZ"), ("lane2", "XYZ")}
+        lane.clear_lane_data = MagicMock()
+        spool.clear_values(lane)
+        assert spool._unrecognized_material_warned == {("lane2", "XYZ")}
+
+    def test_no_warned_entries_for_this_lane_is_a_no_op_on_snapmaker(self):
+        spool = _make_spool()
+        spool.afc.snapmaker_printer = True
+        lane = _make_lane("lane1")
+        spool._unrecognized_material_warned = {("lane2", "XYZ")}
+        lane.clear_lane_data = MagicMock()
+        spool.clear_values(lane)
+        assert spool._unrecognized_material_warned == {("lane2", "XYZ")}
+
+    def test_not_snapmaker_printer_leaves_unrecognized_material_warned_untouched(self):
+        """_unrecognized_material_warned only ever gets populated on a snapmaker
+        printer, so skip the purge work entirely on any other printer."""
+        spool = _make_spool()
+        spool.afc.snapmaker_printer = False
+        lane = _make_lane("lane1")
+        spool._unrecognized_material_warned = {("lane1", "XYZ")}
+        lane.clear_lane_data = MagicMock()
+        spool.clear_values(lane)
+        assert spool._unrecognized_material_warned == {("lane1", "XYZ")}
 
 
 class TestGetSpoolmanExtra:
@@ -3875,6 +3949,72 @@ class TestSetSnapmakerFilamentParams:
             "Lane lane1: filament type 'XYZ' is not a snapmaker filament "
             "type, setting filament_type to NONE for this toolhead."
         )]
+
+    def test_unrecognized_type_warning_is_not_repeated_for_the_same_lane_and_material(self):
+        """A repeated sync or tool load with the same unrecognized material on the
+        same lane must not log the warning again, to avoid spamming it every time."""
+        from tests.conftest import _make_print_task_config, _make_filament_protocol_mock
+        import sys
+        sys.modules.setdefault("extras.print_task_config", _make_print_task_config())
+        sys.modules.setdefault("extras.filament_protocol", _make_filament_protocol_mock())
+        from extras.print_task_config import DEFAULT_PRINT_TASK_CONFIG
+        spool = _make_spool()
+        spool.afc.snapmaker_printer = True
+        spool.print_task_config_obj = MagicMock()
+        spool.print_task_config_obj.print_task_config = DEFAULT_PRINT_TASK_CONFIG
+        lane = _make_lane("lane1")
+        lane.color = "#123456"
+        lane.material = "XYZ123"
+        lane.tool_loaded = True
+        lane.extruder_obj.lane_loaded = lane.name
+        lane.multi_color = []
+        spool.printer = MagicMock()
+
+        spool.set_snapmaker_filament_params(lane)
+        spool.set_snapmaker_filament_params(lane)
+
+        print_task_config = spool.print_task_config_obj.print_task_config
+        assert print_task_config["filament_type"][0] == "NONE"
+        assert spool.logger.messages == [(
+            "warning",
+            "Lane lane1: filament type 'XYZ' is not a snapmaker filament "
+            "type, setting filament_type to NONE for this toolhead."
+        )]
+
+    def test_warning_fires_again_after_the_lane_is_cleared_eg_ejected(self):
+        """clear_values (run on eject/unload) drops this lane from the
+        dedup set, so a new spool with the same bad material still warns."""
+        from tests.conftest import _make_print_task_config, _make_filament_protocol_mock
+        import sys
+        sys.modules.setdefault("extras.print_task_config", _make_print_task_config())
+        sys.modules.setdefault("extras.filament_protocol", _make_filament_protocol_mock())
+        from extras.print_task_config import DEFAULT_PRINT_TASK_CONFIG
+        spool = _make_spool()
+        spool.afc.snapmaker_printer = True
+        spool.print_task_config_obj = MagicMock()
+        spool.print_task_config_obj.print_task_config = DEFAULT_PRINT_TASK_CONFIG
+        lane = _make_lane("lane1")
+        lane.color = "#123456"
+        lane.material = "XYZ123"
+        lane.tool_loaded = True
+        lane.extruder_obj.lane_loaded = lane.name
+        lane.multi_color = []
+        lane.clear_lane_data = MagicMock()
+        spool.printer = MagicMock()
+
+        spool.set_snapmaker_filament_params(lane)
+        spool.clear_values(lane)
+        lane.material = "XYZ123"
+        spool.set_snapmaker_filament_params(lane)
+
+        assert spool.logger.messages == [
+            ("warning",
+             "Lane lane1: filament type 'XYZ' is not a snapmaker filament "
+             "type, setting filament_type to NONE for this toolhead."),
+            ("warning",
+             "Lane lane1: filament type 'XYZ' is not a snapmaker filament "
+             "type, setting filament_type to NONE for this toolhead."),
+        ]
 
     def test_snapmaker_printer_extruder_no_material_defaults_to_none_without_warning(self):
         """An empty material, with no lane.material and no default_material_type, falls back to

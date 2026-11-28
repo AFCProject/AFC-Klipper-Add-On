@@ -48,6 +48,9 @@ class AFCSpool:
         # Per lane count of SET_FILAMENT_INFO FILAMENT_ID= edits, so a pending Spoolman
         # lookup can tell the id was set after it was sent
         self._filament_id_edits: dict[str, int] = {}
+        # (lane, material) pairs already warned about in set_snapmaker_filament_params,
+        # so a repeated sync/tool load doesn't log the same warning every time.
+        self._unrecognized_material_warned: set[tuple[str, str]] = set()
 
     def register_commands(self, afc: afc) -> None:
         """
@@ -132,13 +135,15 @@ class AFCSpool:
 
         :param lane: AFC lane to update correct toolhead with color, material, vendor, etc information.
         """
+        if (not self.afc.snapmaker_printer
+            or self.print_task_config_obj is None):
+            return
         is_toolhead_loaded: bool = (lane.tool_loaded
                                    and lane.name == lane.extruder_obj.lane_loaded)
         is_standalone_ready: bool = (lane.extruder_obj.is_standalone()
                                      and (lane.prep_state or lane.load_state))
-        if (self.afc.snapmaker_printer
-            and self.print_task_config_obj is not None
-            and (is_toolhead_loaded or is_standalone_ready)):
+        if (is_toolhead_loaded
+            or is_standalone_ready):
             try:
                 # Below could also be done with the following macro for multi color spools
                 # SET_PRINT_FILAMENT_CONFIG CONFIG_EXTRUDER=3 COLORS=123456,654321 COLOR_NUMS=2 MULTI_MODE=1
@@ -154,28 +159,37 @@ class AFCSpool:
                     or getattr(self.afc, "default_material_type", None)
                     or "NONE"
                 )
-                if material not in FILAMENT_PROTO_MAIN_TYPE_MAPPING:
+                # Match case-insensitively; FILAMENT_PROTO_MAIN_TYPE_MAPPING's own keys
+                # (e.g. "PLA") are the canonical casing snapmaker expects.
+                material_by_upper = {k.upper(): k for k in FILAMENT_PROTO_MAIN_TYPE_MAPPING}
+                material_key = material.upper()
+                if material_key not in material_by_upper:
                     # A slicer preset can append a trailing "+<n>" extruder/variant suffix, like
                     # "PETG-CF+1" or "PA6-CF+2". Strip only that suffix first, so a type whose own
                     # name carries a digit, such as "PA6-CF", isn't collapsed by the broader strip
                     # below into a different, also recognized type like "PA-CF".
-                    without_suffix = re.sub(r'\+\d+$', '', material)
-                    if without_suffix in FILAMENT_PROTO_MAIN_TYPE_MAPPING:
-                        material = without_suffix
+                    without_suffix = re.sub(r'\+\d+$', '', material_key)
+                    if without_suffix in material_by_upper:
+                        material_key = without_suffix
                     else:
-                        material = re.sub(r'[^A-Za-z-]', '', material) or "NONE"
-                # Only set a type snapmaker actually recognizes; warn and fall back to NONE
-                # otherwise, rather than sending an unrecognized value.
-                if (material == "NONE"
-                    or material in FILAMENT_PROTO_MAIN_TYPE_MAPPING):
-                    tmp_config['filament_type'][extruder_num] = material
+                        material_key = re.sub(r'[^A-Za-z-]', '', material_key) or "NONE"
+                # Only set a type snapmaker actually recognizes; warn (once per lane and
+                # material) and fall back to NONE otherwise, rather than sending an
+                # unrecognized value.
+                if (material_key == "NONE"
+                    or material_key in material_by_upper):
+                    tmp_config['filament_type'][extruder_num] = material_by_upper.get(
+                        material_key, "NONE")
                 else:
-                    warn_str = (
-                        f"Lane {lane.name}: filament type '{material}' is not a "
-                        "snapmaker filament type, setting filament_type to NONE "
-                        "for this toolhead."
-                    )
-                    self.logger.warning(warn_str)
+                    warn_key = (lane.name, material)
+                    if warn_key not in self._unrecognized_material_warned:
+                        self._unrecognized_material_warned.add(warn_key)
+                        warn_str = (
+                            f"Lane {lane.name}: filament type '{material_key}' is not a "
+                            "snapmaker filament type, setting filament_type to NONE "
+                            "for this toolhead."
+                        )
+                        self.logger.warning(warn_str)
                     tmp_config['filament_type'][extruder_num] = "NONE"
                 tmp_config['filament_sub_type'][extruder_num] = "NONE"
 
@@ -329,12 +343,13 @@ class AFCSpool:
                 if target_extruder.is_standalone():
                     # Exactly one lane is hardwired to it, so an index match suffices.
                     if index_already_matches:
-                        continue
-                    new_lane = target_extruder.tc_lane
-                    if (new_lane is None
-                        or not (new_lane.prep_state or new_lane.load_state)):
-                        unresolved.append(map_cmd)
-                        continue
+                        new_lane = cur_lane
+                    else:
+                        new_lane = target_extruder.tc_lane
+                        if (new_lane is None
+                            or not (new_lane.prep_state or new_lane.load_state)):
+                            unresolved.append(map_cmd)
+                            continue
                 else:
                     # Multiple lanes can feed it, so always resolve via whichever
                     # lane is currently loaded instead of trusting the index match.
@@ -346,8 +361,9 @@ class AFCSpool:
                     if new_lane is None:
                         unresolved.append(map_cmd)
                         continue
-                    if not self.enable_multiple_mapping:
-                        resolved_targets.setdefault(new_lane, []).append(map_cmd)
+
+                if not self.enable_multiple_mapping:
+                    resolved_targets.setdefault(new_lane, []).append(map_cmd)
 
                 if new_lane is cur_lane:
                     continue
@@ -404,8 +420,9 @@ class AFCSpool:
                     f"{map_cmd} was {cur_lane.name} (extruder {cur_lane.lane_extruder_index}), now "
                     f"{new_lane.name} (extruder {screen_extruder_index}).\n"
                 )
-                self._set_map(new_lane, live_owner, map_cmd)
+                self._set_map(new_lane, live_owner, map_cmd, sync=False)
             if warning_msg:
+                self.sync_extruder_map_table()
                 warning_msg = ("The following mappings were changed from the printer's screen "
                                "or slicer:\n" + warning_msg)
                 warning_msg += "AFC's mapping has been updated to match."
@@ -485,7 +502,8 @@ class AFCSpool:
 
         self._set_map(cur_lane, sw_lane, map_cmd)
 
-    def _set_map(self, cur_lane: AFCLane, sw_lane: AFCLane, map_cmd: str) -> None:
+    def _set_map(self, cur_lane: AFCLane, sw_lane: AFCLane, map_cmd: str, *,
+                sync: bool = True) -> None:
         """
         Core logic swapping `map_cmd`'s mapping from `sw_lane` to `cur_lane`.
 
@@ -493,6 +511,9 @@ class AFCSpool:
         :param sw_lane: Lane that currently holds `map_cmd`, which receives
                         `cur_lane`'s previous mapping in exchange
         :param map_cmd: T(n) command being reassigned
+        :param sync: Push the new mapping into snapmaker's print_task_config
+            immediately. False lets a caller batch several calls and sync
+            once afterward instead of writing the config file every time.
         """
         if self.enable_multiple_mapping:
             sw_lane.map = [c for c in sw_lane.map if c != map_cmd]
@@ -523,7 +544,8 @@ class AFCSpool:
         cur_lane.send_lane_data()
 
         self.afc.save_vars()
-        self.sync_extruder_map_table()
+        if sync:
+            self.sync_extruder_map_table()
 
     cmd_AFC_SWAP_MAPPING_help = "Swaps mapping between two lanes as provided with the FROM/TO variables"
     def cmd_AFC_SWAP_MAPPING(self, gcmd: GCodeCommand) -> None:
@@ -1047,6 +1069,11 @@ class AFCSpool:
         cur_lane.spool_vendor = ""
         cur_lane.filament_name = ""
         cur_lane.filament_id = ""
+        if self.afc.snapmaker_printer:
+            # The lane's previous spool identity is gone, so a future spool with
+            # the same unrecognized material string is a new warning, not a repeat.
+            self._unrecognized_material_warned = {
+                key for key in self._unrecognized_material_warned if key[0] != cur_lane.name}
 
     def set_spoolID(self, cur_lane: AFCLane, SpoolID: Optional[Union[int, str]],
                     save_vars: bool = True, on_done: Optional[Callable[[], None]] = None, *,
