@@ -13,7 +13,7 @@ Covers:
 
 from __future__ import annotations
 
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Tuple
 from unittest.mock import ANY, MagicMock, patch, call
 import pytest
 
@@ -544,6 +544,8 @@ def _make_calibration_func() -> Tuple[afcFunction, MagicMock]:
     loaded_lane = MagicMock()
     loaded_lane.name = "lane1"
     loaded_lane.extruder_obj = extruder
+    loaded_lane.tool_stn_starts_at_tool_end.return_value = False
+    loaded_lane.uses_standard_load.return_value = True
     afc.lanes["lane1"] = loaded_lane
     extruder.lanes = {"lane1": loaded_lane}
     return func, extruder
@@ -648,9 +650,16 @@ class TestResetStnCalibrationValues:
         func.stn_calibration_original = 34.0
         func.stn_calibration_extruder = "extruder"
         func.stn_calibration_lane = "lane1"
+        func.stn_calibration_buffer_off = True
+        lane = MagicMock()
+        lane.name = "lane1"
+        func.afc.lanes["lane1"] = lane
+        func.afc.current = "lane1"
 
         func._reset_stn_calibration_values()
 
+        lane.enable_buffer.assert_called_once_with()
+        assert func.stn_calibration_buffer_off is False
         assert func.stn_calibration_active is False
         assert func.stn_calibration_distance == 0.0
         assert func.stn_calibration_original == 0.0
@@ -3730,6 +3739,427 @@ class TestCmdAfcToolStnCalibration:
         assert any("Back 1mm" in message for message in raw_messages)
         assert any("Unload & Reload" in message for message in raw_messages)
         assert any("Moved 0.000mm" in message for message in raw_messages)
+
+    @staticmethod
+    def _raw(lines: List[str]) -> List[Tuple[str, str]]:
+        """
+        Wrap prompt action lines as the raw logger messages they produce.
+
+        :param lines: prompt action lines in order
+        :return list: expected (level, message) tuples in order
+        """
+        return [("raw", f"// action:{line}") for line in lines]
+
+    @classmethod
+    def _loading_messages(cls) -> List[Tuple[str, str]]:
+        """
+        Logger messages for the gear load that starts calibration on lane1.
+
+        :return list: expected (level, message) tuples in order
+        """
+        return cls._raw(["prompt_begin Loading Lane", "prompt_text Loading lane1 into toolhead",
+                         "prompt_show", "prompt_end"])
+
+    @classmethod
+    def _jog_messages(cls, moved: str, start: str) -> List[Tuple[str, str]]:
+        """
+        Logger messages for the jog prompt on lane1.
+
+        :param moved: distance shown in the prompt, already formatted (e.g. "5.000")
+        :param start: reference named in the jog prompt
+        :return list: expected (level, message) tuples in order
+        """
+        command = "AFC_TOOL_STN_CALIBRATION EXTRUDER=extruder LANE=lane1"
+        return cls._raw([
+            "prompt_begin tool_stn Calibration",
+            f"prompt_text Moved {moved}mm from {start}.",
+            "prompt_text Move forward slowly until filament just reaches the nozzle without "
+            "extruding. Use Unload & Reload to test the value, then adjust or save it.",
+            "prompt_button_group_start",
+            f"prompt_button Back 5mm|{command} MOVE=-5|secondary",
+            f"prompt_button Back 1mm|{command} MOVE=-1|secondary",
+            "prompt_button_group_end",
+            "prompt_button_group_start",
+            f"prompt_button Forward 1mm|{command} MOVE=1|primary",
+            f"prompt_button Forward 5mm|{command} MOVE=5|primary",
+            "prompt_button_group_end",
+            f"prompt_footer_button Cancel|{command} CANCEL=1|secondary",
+            f"prompt_footer_button Unload & Reload|{command} TEST=1|info",
+            f"prompt_footer_button Save|{command} SAVE=1|primary",
+            "prompt_show",
+        ])
+
+    @classmethod
+    def _start_messages(cls, start: str) -> List[Tuple[str, str]]:
+        """
+        Logger messages for a calibration start on lane1: the loading prompt, then the jog
+        prompt at 0mm naming where the measurement starts.
+
+        :param start: reference named in the jog prompt
+        :return list: expected (level, message) tuples in order
+        """
+        return cls._loading_messages() + cls._jog_messages("0.000", start)
+
+    @classmethod
+    def _reload_messages(cls) -> List[Tuple[str, str]]:
+        """
+        Logger messages for Unload & Reload on lane1, up to the new jog prompt.
+
+        :return list: expected (level, message) tuples in order
+        """
+        return cls._raw([
+            "prompt_begin Unloading Lane", "prompt_text Unloading lane1 from toolhead",
+            "prompt_show",
+            "prompt_begin Loading Lane", "prompt_text Loading lane1 into toolhead", "prompt_show",
+            "prompt_begin Checking toolhead temperature",
+            "prompt_text Checking toolhead temperature and waiting for toolhead to reach "
+            "temperature",
+            "prompt_show", "prompt_end", "prompt_end",
+        ])
+
+    @classmethod
+    def _cancelled_messages(cls) -> List[Tuple[str, str]]:
+        """
+        Logger messages for a cancelled calibration on extruder.
+
+        :return list: expected (level, message) tuples in order
+        """
+        return cls._raw(["prompt_begin tool_stn Calibration Cancelled",
+                         "prompt_text tool_stn calibration cancelled for extruder.",
+                         "prompt_footer_button Cancel|RESPOND TYPE=command "
+                         "MSG=action:prompt_end|warning",
+                         "prompt_show"])
+
+    def test_tool_end_loads_to_tool_end_before_zeroing(self) -> None:
+        func, extruder = _make_calibration_func()
+        func.afc.lanes["lane1"].tool_stn_starts_at_tool_end.return_value = True
+        func.afc.current = None
+        func.afc.TOOL_LOAD.side_effect = (
+            lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
+        state_at_call = {}
+
+        def _load_to_tool_end(lane, ext, **kwargs):
+            state_at_call["tool_stn"] = ext.tool_stn
+            state_at_call["active"] = func.stn_calibration_active
+            return True
+
+        func.afc.load_to_tool_end = MagicMock(side_effect=_load_to_tool_end)
+        gcmd = _make_gcmd(EXTRUDER="extruder", LANE="lane1")
+
+        func.cmd_AFC_TOOL_STN_CALIBRATION(gcmd)
+
+        func.afc.lanes["lane1"].tool_stn_starts_at_tool_end.assert_called_with()
+        func.afc.load_to_tool_end.assert_called_once_with(
+            func.afc.lanes["lane1"], extruder, gcmd=gcmd)
+        assert state_at_call == {"tool_stn": 72.0, "active": False}
+        assert func.stn_calibration_active is True
+        assert func.stn_calibration_distance == 0.0
+        assert func.stn_calibration_original == 72.0
+        assert extruder.tool_stn == 0.0
+        assert func.logger.messages == self._start_messages(
+            "where the load stopped after tool_end triggered")
+
+    def test_load_without_tool_end_stage_skips_load_to_tool_end(self) -> None:
+        func, extruder = _make_calibration_func()
+        func.afc.current = None
+        func.afc.TOOL_LOAD.side_effect = (
+            lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
+        func.afc.load_to_tool_end = MagicMock(return_value=True)
+
+        func.cmd_AFC_TOOL_STN_CALIBRATION(_make_gcmd(EXTRUDER="extruder", LANE="lane1"))
+
+        func.afc.lanes["lane1"].tool_stn_starts_at_tool_end.assert_called_with()
+        func.afc.load_to_tool_end.assert_not_called()
+        assert func.stn_calibration_active is True
+        assert extruder.tool_stn == 0.0
+        assert func.logger.messages == self._start_messages("the extruder gears or sensor")
+
+    def test_stops_when_tool_end_never_triggers(self) -> None:
+        func, extruder = _make_calibration_func()
+        func.afc.lanes["lane1"].tool_stn_starts_at_tool_end.return_value = True
+        func.afc.current = None
+        func.afc.TOOL_LOAD.side_effect = (
+            lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
+        func.afc.load_to_tool_end = MagicMock(return_value=False)
+
+        func.cmd_AFC_TOOL_STN_CALIBRATION(_make_gcmd(EXTRUDER="extruder", LANE="lane1"))
+
+        assert func.stn_calibration_active is False
+        assert func.stn_calibration_lane is None
+        assert extruder.tool_stn == 72.0
+        func.afc.error.AFC_error.assert_not_called()
+        assert func.logger.messages == self._loading_messages()
+
+    def test_buffer_off_before_tool_end_stage(self) -> None:
+        func, extruder = _make_calibration_func()
+        func.afc.lanes["lane1"].tool_stn_starts_at_tool_end.return_value = True
+        func.afc.current = None
+        func.afc.TOOL_LOAD.side_effect = (
+            lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
+        lane = func.afc.lanes["lane1"]
+        order = []
+        lane.disable_buffer.side_effect = lambda: order.append("disable_buffer")
+        lane.enable_buffer.side_effect = lambda **kwargs: order.append("enable_buffer")
+        func.afc.load_to_tool_end = MagicMock(
+            side_effect=lambda *args, **kwargs: order.append("load_to_tool_end") or True)
+
+        func.cmd_AFC_TOOL_STN_CALIBRATION(_make_gcmd(EXTRUDER="extruder", LANE="lane1"))
+
+        lane.uses_standard_load.assert_called_once_with()
+        assert order == ["disable_buffer", "load_to_tool_end"]
+        assert func.stn_calibration_active is True
+        assert func.stn_calibration_buffer_off is True
+        assert func.logger.messages == self._start_messages(
+            "where the load stopped after tool_end triggered")
+
+    def test_buffer_back_on_when_tool_end_never_triggers(self) -> None:
+        func, extruder = _make_calibration_func()
+        func.afc.lanes["lane1"].tool_stn_starts_at_tool_end.return_value = True
+        func.afc.current = None
+        func.afc.TOOL_LOAD.side_effect = (
+            lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
+        func.afc.load_to_tool_end = MagicMock(return_value=False)
+        lane = func.afc.lanes["lane1"]
+
+        func.cmd_AFC_TOOL_STN_CALIBRATION(_make_gcmd(EXTRUDER="extruder", LANE="lane1"))
+
+        lane.disable_buffer.assert_called_once_with()
+        lane.enable_buffer.assert_called_once_with()
+        assert func.stn_calibration_active is False
+        assert func.stn_calibration_buffer_off is False
+        assert func.logger.messages == self._loading_messages()
+
+    def test_buffer_back_on_when_tool_end_stage_raises(self) -> None:
+        func, extruder = _make_calibration_func()
+        lane = func.afc.lanes["lane1"]
+        lane.tool_stn_starts_at_tool_end.return_value = True
+        func.afc.current = None
+        func.afc.TOOL_LOAD.side_effect = (
+            lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
+        func.afc.load_to_tool_end = MagicMock(side_effect=RuntimeError("move rejected"))
+
+        with pytest.raises(RuntimeError, match="move rejected"):
+            func.cmd_AFC_TOOL_STN_CALIBRATION(_make_gcmd(EXTRUDER="extruder", LANE="lane1"))
+
+        lane.disable_buffer.assert_called_once_with()
+        lane.enable_buffer.assert_called_once_with()
+        assert func.stn_calibration_active is False
+        assert func.stn_calibration_buffer_off is False
+        assert extruder.tool_stn == 72.0
+        assert func.logger.messages == self._loading_messages()
+
+    def test_tool_end_failure_leaves_untouched_buffer_alone(self) -> None:
+        func, extruder = _make_calibration_func()
+        lane = func.afc.lanes["lane1"]
+        lane.tool_stn_starts_at_tool_end.return_value = True
+        lane.uses_standard_load.return_value = False
+        func.afc.current = None
+        func.afc.TOOL_LOAD.side_effect = (
+            lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
+        func.afc.load_to_tool_end = MagicMock(return_value=False)
+
+        func.cmd_AFC_TOOL_STN_CALIBRATION(_make_gcmd(EXTRUDER="extruder", LANE="lane1"))
+
+        func.afc.load_to_tool_end.assert_called_once()
+        lane.disable_buffer.assert_not_called()
+        lane.enable_buffer.assert_not_called()
+        assert func.stn_calibration_active is False
+        assert func.logger.messages == self._loading_messages()
+
+    def test_unit_loader_lane_keeps_its_buffer(self) -> None:
+        func, extruder = _make_calibration_func()
+        func.afc.lanes["lane1"].uses_standard_load.return_value = False
+        func.afc.current = None
+        func.afc.TOOL_LOAD.side_effect = (
+            lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
+        lane = func.afc.lanes["lane1"]
+
+        func.cmd_AFC_TOOL_STN_CALIBRATION(_make_gcmd(EXTRUDER="extruder", LANE="lane1"))
+        func.cmd_AFC_TOOL_STN_CALIBRATION(
+            _make_gcmd(EXTRUDER="extruder", LANE="lane1", CANCEL=1))
+
+        lane.disable_buffer.assert_not_called()
+        lane.enable_buffer.assert_not_called()
+        assert func.stn_calibration_buffer_off is False
+        assert func.logger.messages == (self._start_messages("the extruder gears or sensor")
+                                        + self._cancelled_messages())
+
+    def test_save_turns_buffer_back_on(self) -> None:
+        func, extruder = self._start()
+        lane = func.afc.lanes["lane1"]
+        lane.disable_buffer.assert_called_once_with()
+
+        func.cmd_AFC_TOOL_STN_CALIBRATION(
+            _make_gcmd(EXTRUDER="extruder", LANE="lane1", MOVE=5))
+        lane.enable_buffer.assert_not_called()
+        func.cmd_AFC_TOOL_STN_CALIBRATION(
+            _make_gcmd(EXTRUDER="extruder", LANE="lane1", SAVE=1))
+
+        lane.enable_buffer.assert_called_once_with()
+        assert func.stn_calibration_buffer_off is False
+        assert func.stn_calibration_active is False
+        start = "the extruder gears or sensor"
+        assert func.logger.messages == (
+            self._start_messages(start) + self._raw(["prompt_end"])
+            + self._jog_messages("5.000", start)
+            + self._raw(["prompt_begin tool_stn Calibration Complete",
+                         "prompt_text Saved tool_stn 5.000mm for extruder.",
+                         "prompt_footer_button Done|RESPOND TYPE=command "
+                         "MSG=action:prompt_end|info",
+                         "prompt_show"]))
+
+    def test_buffer_off_again_after_test_reload(self) -> None:
+        func, extruder = self._start()
+        lane = func.afc.lanes["lane1"]
+        func.afc.TOOL_UNLOAD.return_value = True
+        buffer_on = {"value": False}
+        lane.disable_buffer.side_effect = lambda: buffer_on.update(value=False)
+        lane.enable_buffer.side_effect = lambda **kwargs: buffer_on.update(value=True)
+
+        def _full_load(load_lane, **kwargs):
+            # A full load ends by enabling the buffer
+            load_lane.enable_buffer(disable_fault=True)
+            return True
+
+        func.afc.TOOL_LOAD.side_effect = _full_load
+
+        func.cmd_AFC_TOOL_STN_CALIBRATION(
+            _make_gcmd(EXTRUDER="extruder", LANE="lane1", TEST=1))
+
+        assert buffer_on["value"] is False
+        assert lane.disable_buffer.call_count == 2
+        assert func.stn_calibration_active is True
+        assert func.stn_calibration_buffer_off is True
+        start = "the extruder gears or sensor"
+        assert func.logger.messages == (self._start_messages(start) + self._reload_messages()
+                                        + self._jog_messages("0.000", start))
+
+    @classmethod
+    def _raised_reload_messages(cls) -> List[Tuple[str, str]]:
+        """
+        Logger messages for Unload & Reload on lane1 when the reload raises.
+
+        :return list: expected (level, message) tuples in order
+        """
+        return cls._raw([
+            "prompt_begin Unloading Lane", "prompt_text Unloading lane1 from toolhead",
+            "prompt_show",
+            "prompt_begin Loading Lane", "prompt_text Loading lane1 into toolhead", "prompt_show",
+            "prompt_end",
+        ])
+
+    def _raise_during_reload(self, unload_lane: bool) -> Tuple[afcFunction, MagicMock]:
+        """
+        Run Unload & Reload with a full load that enables the buffer, then raises, as a
+        failing post_load_macro does.
+
+        :param unload_lane: True to have the load leave lane1 unloaded before raising
+        :return tuple: calibration helper and lane1 mock
+        """
+        func, _ = self._start()
+        lane = func.afc.lanes["lane1"]
+        func.afc.TOOL_UNLOAD.return_value = True
+        lane.disable_buffer.reset_mock()
+
+        def _raising_load(load_lane, **kwargs):
+            load_lane.enable_buffer(disable_fault=True)
+            if unload_lane:
+                func.afc.current = None
+            raise RuntimeError("post_load_macro failed")
+
+        func.afc.TOOL_LOAD.side_effect = _raising_load
+
+        with pytest.raises(RuntimeError, match="post_load_macro failed"):
+            func.cmd_AFC_TOOL_STN_CALIBRATION(
+                _make_gcmd(EXTRUDER="extruder", LANE="lane1", TEST=1))
+
+        return func, lane
+
+    def test_buffer_off_again_when_test_reload_raises(self) -> None:
+        func, lane = self._raise_during_reload(unload_lane=False)
+
+        lane.disable_buffer.assert_called_once_with()
+        assert func.stn_calibration_active is True
+        assert func.stn_calibration_buffer_off is True
+        start = "the extruder gears or sensor"
+        assert func.logger.messages == (self._start_messages(start)
+                                        + self._raised_reload_messages())
+
+    def test_raised_test_reload_leaves_unloaded_lane_buffer_alone(self) -> None:
+        func, lane = self._raise_during_reload(unload_lane=True)
+
+        lane.disable_buffer.assert_not_called()
+        assert func.stn_calibration_buffer_off is True
+        start = "the extruder gears or sensor"
+        assert func.logger.messages == (self._start_messages(start)
+                                        + self._raised_reload_messages())
+
+    def test_unit_loader_buffer_untouched_when_test_reload_raises(self) -> None:
+        func, extruder = _make_calibration_func()
+        lane = func.afc.lanes["lane1"]
+        lane.uses_standard_load.return_value = False
+        func.afc.current = None
+        func.afc.TOOL_LOAD.side_effect = (
+            lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
+        func.afc.TOOL_UNLOAD.return_value = True
+        func.cmd_AFC_TOOL_STN_CALIBRATION(_make_gcmd(EXTRUDER="extruder", LANE="lane1"))
+        func.afc.TOOL_LOAD.side_effect = RuntimeError("post_load_macro failed")
+
+        with pytest.raises(RuntimeError, match="post_load_macro failed"):
+            func.cmd_AFC_TOOL_STN_CALIBRATION(
+                _make_gcmd(EXTRUDER="extruder", LANE="lane1", TEST=1))
+
+        lane.disable_buffer.assert_not_called()
+        assert func.stn_calibration_buffer_off is False
+        start = "the extruder gears or sensor"
+        assert func.logger.messages == (self._start_messages(start)
+                                        + self._raised_reload_messages())
+
+    def test_unit_loader_buffer_untouched_by_test_reload(self) -> None:
+        func, extruder = _make_calibration_func()
+        func.afc.lanes["lane1"].uses_standard_load.return_value = False
+        func.afc.current = None
+        func.afc.TOOL_LOAD.side_effect = (
+            lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
+        func.afc.TOOL_UNLOAD.return_value = True
+        lane = func.afc.lanes["lane1"]
+
+        func.cmd_AFC_TOOL_STN_CALIBRATION(_make_gcmd(EXTRUDER="extruder", LANE="lane1"))
+        func.cmd_AFC_TOOL_STN_CALIBRATION(
+            _make_gcmd(EXTRUDER="extruder", LANE="lane1", TEST=1))
+
+        lane.disable_buffer.assert_not_called()
+        assert func.stn_calibration_buffer_off is False
+        start = "the extruder gears or sensor"
+        assert func.logger.messages == (self._start_messages(start) + self._reload_messages()
+                                        + self._jog_messages("0.000", start))
+
+    def test_cancel_turns_buffer_back_on(self) -> None:
+        func, extruder = self._start()
+        lane = func.afc.lanes["lane1"]
+
+        func.cmd_AFC_TOOL_STN_CALIBRATION(
+            _make_gcmd(EXTRUDER="extruder", LANE="lane1", CANCEL=1))
+
+        lane.enable_buffer.assert_called_once_with()
+        assert func.stn_calibration_buffer_off is False
+        assert extruder.tool_stn == 72.0
+        assert func.logger.messages == (self._start_messages("the extruder gears or sensor")
+                                        + self._cancelled_messages())
+
+    def test_buffer_left_off_when_lane_no_longer_loaded(self) -> None:
+        func, extruder = self._start()
+        lane = func.afc.lanes["lane1"]
+        func.afc.current = None
+
+        func.cmd_AFC_TOOL_STN_CALIBRATION(
+            _make_gcmd(EXTRUDER="extruder", LANE="lane1", MOVE=1))
+
+        lane.enable_buffer.assert_not_called()
+        assert func.stn_calibration_buffer_off is False
+        assert func.stn_calibration_active is False
+        assert func.logger.messages == (self._start_messages("the extruder gears or sensor")
+                                        + self._raw(["prompt_end"]))
 
     def test_moves_forward_slowly_and_saves_measured_distance(self) -> None:
         func, extruder = self._start()
