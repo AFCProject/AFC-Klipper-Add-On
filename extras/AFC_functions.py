@@ -2531,7 +2531,16 @@ class afcFunction:
 
                 text = f"Loading {lane.name} into toolhead"
                 prompt.create_custom_p("Loading Lane", text, None, False, None, None)
-                if not self.afc.TOOL_LOAD(lane, restore_temp=False, gcmd=gcmd):
+                try:
+                    reloaded = self.afc.TOOL_LOAD(lane, restore_temp=False, gcmd=gcmd)
+                except Exception:
+                    # A raise after the load, such as from post_load_macro, leaves the lane
+                    # loaded with the buffer on
+                    if (self.stn_calibration_buffer_off
+                        and self.afc.current == lane.name):
+                        lane.disable_buffer()
+                    raise
+                if not reloaded:
                     extruder._update_tool_stn(self.stn_calibration_original)
                     self._reset_stn_calibration_values()
                     prompt.p_end()

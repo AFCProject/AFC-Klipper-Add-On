@@ -4034,6 +4034,87 @@ class TestCmdAfcToolStnCalibration:
         assert func.logger.messages == (self._start_messages(start) + self._reload_messages()
                                         + self._jog_messages("0.000", start))
 
+    @classmethod
+    def _raised_reload_messages(cls) -> List[Tuple[str, str]]:
+        """
+        Logger messages for Unload & Reload on lane1 when the reload raises.
+
+        :return list: expected (level, message) tuples in order
+        """
+        return cls._raw([
+            "prompt_begin Unloading Lane", "prompt_text Unloading lane1 from toolhead",
+            "prompt_show",
+            "prompt_begin Loading Lane", "prompt_text Loading lane1 into toolhead", "prompt_show",
+            "prompt_end",
+        ])
+
+    def _raise_during_reload(self, unload_lane: bool) -> Tuple[afcFunction, MagicMock]:
+        """
+        Run Unload & Reload with a full load that enables the buffer, then raises, as a
+        failing post_load_macro does.
+
+        :param unload_lane: True to have the load leave lane1 unloaded before raising
+        :return tuple: calibration helper and lane1 mock
+        """
+        func, _ = self._start()
+        lane = func.afc.lanes["lane1"]
+        func.afc.TOOL_UNLOAD.return_value = True
+        lane.disable_buffer.reset_mock()
+
+        def _raising_load(load_lane, **kwargs):
+            load_lane.enable_buffer(disable_fault=True)
+            if unload_lane:
+                func.afc.current = None
+            raise RuntimeError("post_load_macro failed")
+
+        func.afc.TOOL_LOAD.side_effect = _raising_load
+
+        with pytest.raises(RuntimeError, match="post_load_macro failed"):
+            func.cmd_AFC_TOOL_STN_CALIBRATION(
+                _make_gcmd(EXTRUDER="extruder", LANE="lane1", TEST=1))
+
+        return func, lane
+
+    def test_buffer_off_again_when_test_reload_raises(self) -> None:
+        func, lane = self._raise_during_reload(unload_lane=False)
+
+        lane.disable_buffer.assert_called_once_with()
+        assert func.stn_calibration_active is True
+        assert func.stn_calibration_buffer_off is True
+        start = "the extruder gears or sensor"
+        assert func.logger.messages == (self._start_messages(start)
+                                        + self._raised_reload_messages())
+
+    def test_raised_test_reload_leaves_unloaded_lane_buffer_alone(self) -> None:
+        func, lane = self._raise_during_reload(unload_lane=True)
+
+        lane.disable_buffer.assert_not_called()
+        assert func.stn_calibration_buffer_off is True
+        start = "the extruder gears or sensor"
+        assert func.logger.messages == (self._start_messages(start)
+                                        + self._raised_reload_messages())
+
+    def test_unit_loader_buffer_untouched_when_test_reload_raises(self) -> None:
+        func, extruder = _make_calibration_func()
+        lane = func.afc.lanes["lane1"]
+        lane.uses_standard_load.return_value = False
+        func.afc.current = None
+        func.afc.TOOL_LOAD.side_effect = (
+            lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
+        func.afc.TOOL_UNLOAD.return_value = True
+        func.cmd_AFC_TOOL_STN_CALIBRATION(_make_gcmd(EXTRUDER="extruder", LANE="lane1"))
+        func.afc.TOOL_LOAD.side_effect = RuntimeError("post_load_macro failed")
+
+        with pytest.raises(RuntimeError, match="post_load_macro failed"):
+            func.cmd_AFC_TOOL_STN_CALIBRATION(
+                _make_gcmd(EXTRUDER="extruder", LANE="lane1", TEST=1))
+
+        lane.disable_buffer.assert_not_called()
+        assert func.stn_calibration_buffer_off is False
+        start = "the extruder gears or sensor"
+        assert func.logger.messages == (self._start_messages(start)
+                                        + self._raised_reload_messages())
+
     def test_unit_loader_buffer_untouched_by_test_reload(self) -> None:
         func, extruder = _make_calibration_func()
         func.afc.lanes["lane1"].uses_standard_load.return_value = False
