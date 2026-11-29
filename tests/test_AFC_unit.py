@@ -1586,6 +1586,22 @@ class TestCmdUnitLaneCalibration:
         assert groups == [[("lane1", "CALIBRATE_AFC LANE=lane1", "primary")]]
         assert back == [("Back", "UNIT_CALIBRATION UNIT=Turtle_1", "info")]
 
+    def test_two_ready_lanes_show_all_lanes_button_using_the_unit_hook(self, monkeypatch):
+        unit = _make_unit()
+        unit.lanes = {
+            "lane1": _cal_lane("lane1", load=True),
+            "lane2": _cal_lane("lane2", load=True),
+        }
+        for lane in unit.lanes.values():
+            lane.is_direct_hub = MagicMock(return_value=False)
+        unit.lane_calibration_all_command = MagicMock(return_value="SENTINEL_ALL_COMMAND")
+
+        args = self._run(unit, monkeypatch).args
+
+        title, text, all_lanes, cancel, groups, back = args
+        assert all_lanes == [("All lanes", "SENTINEL_ALL_COMMAND", "default")]
+        unit.lane_calibration_all_command.assert_called_once_with()
+
     def test_no_ready_lane_says_so(self, monkeypatch):
         unit = _make_unit()
         unit.lanes = {"lane1": _cal_lane("lane1", load=False)}

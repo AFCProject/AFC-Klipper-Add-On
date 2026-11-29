@@ -3217,6 +3217,17 @@ class TestAfcACEPrepPostLoad:
 
         assert lane.loaded_to_hub is True
 
+    def test_suspended_by_hub_calibration_wizard_returns_early(self):
+        unit = ace_p1_unit(LaneSpec("lane0", prep=True))
+        lane = unit.lanes["lane0"]
+        unit._hub_calibration_saved_lane_load_to_hub = {"lane0": True}
+
+        unit.prep_post_load(lane, gcmd="callback")
+
+        assert lane.loaded_to_hub is False
+        assert unit._ace.commands == []
+        assert unit.logger.messages == []
+
     def test_not_prepped_returns_early(self):
         unit = ace_p1_unit(LaneSpec("lane0"))
         lane = unit.lanes["lane0"]
@@ -3333,6 +3344,32 @@ class TestAfcACEEjectLane:
         assert unit._hub_load_suppressed == set()
         assert unit.logger.messages == [self.UNWIND_LOG,
                                         ("error", "ACE eject failed for lane3: bad")]
+
+    def test_checked_returns_true_on_success(self):
+        unit, lane, wire = self._unit()
+
+        assert unit._eject_lane_checked(lane) is True
+
+    def test_checked_returns_false_on_exception(self):
+        unit, lane, wire = self._unit()
+        wire.fail("unwind_filament", RuntimeError("bad"))
+
+        assert unit._eject_lane_checked(lane) is False
+
+    def test_checked_returns_false_when_retract_does_not_complete(self):
+        unit, lane, wire = self._unit()
+        unit._wait_for_feed_complete = Recorder(result=False)
+
+        assert unit._eject_lane_checked(lane) is False
+        assert lane.loaded_to_hub is True
+        assert unit.logger.messages == [
+            self.UNWIND_LOG, ("error", "ACE eject failed for lane3: retract did not complete")]
+
+    def test_checked_returns_false_when_not_connected(self):
+        unit, lane, wire = self._unit()
+        unit._ace.connected = False
+
+        assert unit._eject_lane_checked(lane) is False
 
     def test_eject_suppresses_auto_reload(self):
         unit, lane, wire = self._unit()
@@ -3901,6 +3938,16 @@ class TestAfcACESystemTest:
         assert ok is True
         assert lane.prep_state is False
         assert lane.current_led_state == "not_ready"
+        assert unit._ace.commands == [("get_status", {})] * 3
+        assert unit.logger.messages == [
+            ("debug", "ACE get_status failed during PREP (attempt 1/3): ACE command "
+                      "'get_status' (id=0) timed out after 2.0s"),
+            ("debug", "ACE get_status failed during PREP (attempt 2/3): ACE command "
+                      "'get_status' (id=1) timed out after 2.0s"),
+            ("debug", "ACE get_status failed during PREP (attempt 3/3): ACE command "
+                      "'get_status' (id=2) timed out after 2.0s"),
+            ("info", "lane0 tool cmd: T0  <span class=success--text>EMPTY READY FOR "
+                     "SPOOL</span>")]
 
     @staticmethod
     def _restart(unit: afcACE, prep_reply: Any, connect_reply: Any) -> AFCLane:
@@ -4395,7 +4442,15 @@ class TestAfcACECalibrateBowdenInner:
 
         # A virtual hub's state is not a sensor, so it does not block the calibration.
         assert (ok, dist) == (True, 500.0)
-        assert wire.moves()[:10] == [self.STEP] * 10
+        assert msg == "afc_bowden_length calibration: 500.0mm (was 900.0mm)"
+        assert wire.moves() == [self.STEP] * 10 + [
+            ("unwind_filament", {"index": 0, "length": 505.0, "speed": 100.0,
+                                 "mode": "normal"})]
+        assert unit.logger.messages == [
+            ("raw", "Calibrating afc_bowden_length for lane0 (max 6000mm in 50.0mm steps)"),
+            ("info", "ACE calibration: sensor triggered at 500.0mm"),
+            ("info", "ACE calibrate: trigger at 500.0mm"),
+            ("info", "ACE calibrate: retracting 505mm")]
 
     def test_no_trigger_retracts_and_fails(self):
         unit, lane, wire = self._unit(trigger_at=None, calibration_step=3000)
@@ -4622,30 +4677,16 @@ class TestAfcACEHubCalibrationEligibleLanes:
 
 
 class TestAfcACERestoreHubCalibrationLoadToHub:
-    def test_noop_when_nothing_was_saved(self):
-        unit = ace_p1_unit("lane0")
-        unit._unit_load_to_hub = True
-        unit._pending_hub_calibration_lanes = ["lane0"]
-
-        unit._restore_hub_calibration_load_to_hub()
-
-        # Nothing was ever suspended, so neither value nor the pending list changed.
-        assert unit._unit_load_to_hub is True
-        assert unit._pending_hub_calibration_lanes == ["lane0"]
-
-    def test_restores_unit_and_lane_values_and_clears_state(self):
+    def test_restores_lane_values_and_clears_state(self):
         unit = ace_p1_unit(LaneSpec("lane0", prep=True), LaneSpec("lane1", prep=True))
         lane0, lane1 = unit.lanes["lane0"], unit.lanes["lane1"]
         lane0.load_to_hub = False
         lane1.load_to_hub = False
-        unit._unit_load_to_hub = False
-        unit._hub_calibration_prev_unit_load_to_hub = True
         unit._hub_calibration_saved_lane_load_to_hub = {"lane0": True, "lane1": False}
         unit._pending_hub_calibration_lanes = ["lane0", "lane1"]
 
         unit._restore_hub_calibration_load_to_hub()
 
-        assert unit._unit_load_to_hub is True
         assert lane0.load_to_hub is True
         assert lane1.load_to_hub is False
         assert unit._hub_calibration_saved_lane_load_to_hub == {}
@@ -4653,14 +4694,20 @@ class TestAfcACERestoreHubCalibrationLoadToHub:
 
     def test_unknown_lane_name_in_saved_dict_is_skipped_without_raising(self):
         unit = ace_p1_unit("lane0")
-        unit._unit_load_to_hub = False
-        unit._hub_calibration_prev_unit_load_to_hub = True
         unit._hub_calibration_saved_lane_load_to_hub = {"missing_lane": True}
         unit._pending_hub_calibration_lanes = ["missing_lane"]
 
         unit._restore_hub_calibration_load_to_hub()
 
-        assert unit._unit_load_to_hub is True
+        assert unit._hub_calibration_saved_lane_load_to_hub == {}
+        assert unit._pending_hub_calibration_lanes == []
+
+    def test_noop_when_nothing_was_saved_still_clears_pending(self):
+        unit = ace_p1_unit("lane0")
+        unit._pending_hub_calibration_lanes = ["lane0"]
+
+        unit._restore_hub_calibration_load_to_hub()
+
         assert unit._hub_calibration_saved_lane_load_to_hub == {}
         assert unit._pending_hub_calibration_lanes == []
 
@@ -4704,7 +4751,7 @@ class TestAfcACECmdCalibrateHubConfirmEject:
             "Ace_1 Hub Calibration",
             "lane0, lane1 will be ejected to begin hub calibration. Continue?",
             None, False, None,
-            [("Cancel", "RESPOND TYPE=command MSG=action:prompt_end", "warning"),
+            [("Cancel", "AFC_ACE_CALIBRATE_HUB_CANCEL UNIT=Ace_1", "warning"),
              ("Eject and Continue", "AFC_ACE_CALIBRATE_HUB_EJECT UNIT=Ace_1", "primary")])]
         assert unit.logger.messages == []
 
@@ -4745,14 +4792,15 @@ class TestAfcACECmdCalibrateHubConfirmEject:
 class TestAfcACECmdCalibrateHubEject:
     @staticmethod
     def _unit(*, loaded_to_hub: bool = False, tool_loaded: bool = False,
-              is_direct: bool = False) -> afcACE:
+              is_direct: bool = False, eject_result: bool = True) -> afcACE:
         """
-        lane0 on a real hub, pending for the wizard, with eject_lane mocked
-        so the test only observes whether it was called.
+        lane0 on a real hub, pending for the wizard, with _eject_lane_checked
+        mocked so the test only observes whether and how it was called.
 
         :param loaded_to_hub: lane0.loaded_to_hub
         :param tool_loaded: lane0.tool_loaded
         :param is_direct: lane0.is_direct_hub() result
+        :param eject_result: _eject_lane_checked's mocked return value
         :return afcACE: the unit
         """
         unit = ace_p1_unit(LaneSpec("lane0", prep=True))
@@ -4765,72 +4813,50 @@ class TestAfcACECmdCalibrateHubEject:
         if is_direct:
             lane.is_direct_hub = lambda: True
         unit._pending_hub_calibration_lanes = ["lane0"]
-        unit.eject_lane = Recorder()
+        unit._eject_lane_checked = Recorder(result=eject_result)
         return unit
 
     def test_no_pending_lanes_responds_and_skips_eject(self):
         unit = ace_p1_unit("lane0")
-        unit.eject_lane = Recorder()
+        unit._eject_lane_checked = Recorder()
         gcmd = make_gcmd()
 
         unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
 
         assert gcmd.messages == [("info", "No lanes selected for hub calibration")]
-        assert unit.eject_lane.calls == []
+        assert unit._eject_lane_checked.calls == []
 
     def test_loaded_to_hub_lane_alone_is_ejected(self):
         unit = self._unit(loaded_to_hub=True)
         lane = unit.lanes["lane0"]
-        gcmd = make_gcmd()
+        lane.load_to_hub = True
 
-        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
+        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(make_gcmd())
 
-        assert unit.eject_lane.calls == [((lane,), {"gcmd": gcmd})]
-
-    def test_tool_loaded_lane_alone_is_ejected(self):
-        unit = self._unit(tool_loaded=True)
-        lane = unit.lanes["lane0"]
-        gcmd = make_gcmd()
-
-        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
-
-        assert unit.eject_lane.calls == [((lane,), {"gcmd": gcmd})]
+        assert unit._eject_lane_checked.calls == [((lane,), {})]
+        assert unit._hub_calibration_saved_lane_load_to_hub == {"lane0": True}
+        assert lane.load_to_hub is False
 
     def test_direct_hub_lane_alone_is_ejected(self):
         unit = self._unit(is_direct=True)
         lane = unit.lanes["lane0"]
-        gcmd = make_gcmd()
-
-        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
-
-        assert unit.eject_lane.calls == [((lane,), {"gcmd": gcmd})]
-
-    def test_lane_with_none_of_the_three_conditions_is_not_ejected(self):
-        unit = self._unit()
+        lane.load_to_hub = True
 
         unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(make_gcmd())
 
-        assert unit.eject_lane.calls == []
+        assert unit._eject_lane_checked.calls == [((lane,), {})]
+        assert unit._hub_calibration_saved_lane_load_to_hub == {"lane0": True}
+        assert lane.load_to_hub is False
 
-    def test_missing_lane_name_is_skipped_without_raising(self):
-        unit = self._unit()
-        unit._pending_hub_calibration_lanes = ["missing_lane"]
-
-        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(make_gcmd())
-
-        assert unit.eject_lane.calls == []
-        assert unit._hub_calibration_saved_lane_load_to_hub == {}
-
-    def test_suspends_load_to_hub_the_first_time_through(self):
+    def test_lane_with_neither_condition_is_not_ejected(self):
         unit = self._unit()
         lane = unit.lanes["lane0"]
         lane.load_to_hub = True
-        unit._unit_load_to_hub = True
 
         unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(make_gcmd())
 
-        assert unit._hub_calibration_prev_unit_load_to_hub is True
-        assert unit._unit_load_to_hub is False
+        assert unit._eject_lane_checked.calls == []
+        # Not ejected, but staging is still suspended for the reinsert step.
         assert unit._hub_calibration_saved_lane_load_to_hub == {"lane0": True}
         assert lane.load_to_hub is False
 
@@ -4838,17 +4864,96 @@ class TestAfcACECmdCalibrateHubEject:
         unit = self._unit()
         lane = unit.lanes["lane0"]
         # A prior EJECT already suspended things to False; True is the real original.
-        unit._unit_load_to_hub = False
-        unit._hub_calibration_prev_unit_load_to_hub = True
         unit._hub_calibration_saved_lane_load_to_hub = {"lane0": True}
         lane.load_to_hub = False
 
         unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(make_gcmd())
 
-        # Neither value was re-captured from the already-suspended state.
-        assert unit._hub_calibration_prev_unit_load_to_hub is True
+        # The value was not re-captured from the already-suspended state.
         assert unit._hub_calibration_saved_lane_load_to_hub == {"lane0": True}
         assert lane.load_to_hub is False
+
+    def test_tool_loaded_lane_is_refused_not_ejected(self):
+        unit = self._unit(tool_loaded=True)
+        lane = unit.lanes["lane0"]
+        lane.load_to_hub = True
+        gcmd = make_gcmd()
+
+        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
+
+        assert unit._eject_lane_checked.calls == []
+        assert unit._pending_hub_calibration_lanes == []
+        assert unit._hub_calibration_saved_lane_load_to_hub == {}
+        # Refused before suspension even starts, so the lane's own value is untouched.
+        assert lane.load_to_hub is True
+        assert unit.afc.error.AFC_error.calls == [(
+            ("lane0 was loaded to the toolhead while this prompt was open, "
+             "unload it normally before calibrating its hub.",),
+            {"pause": False, "gcmd": gcmd})]
+
+    def test_tool_loaded_lane_refusal_reports_already_ejected_lanes(self):
+        unit = ace_p1_unit(LaneSpec("lane0", prep=True), LaneSpec("lane1", prep=True))
+        hub = unit.printer.add_hub("real_hub", switch_pin="PA1")
+        lane0, lane1 = unit.lanes["lane0"], unit.lanes["lane1"]
+        for lane in (lane0, lane1):
+            lane.hub_obj = hub
+            lane.hub = "real_hub"
+        lane0.loaded_to_hub = True
+        lane1.tool_loaded = True
+        unit._pending_hub_calibration_lanes = ["lane0", "lane1"]
+        unit._eject_lane_checked = Recorder(result=True)
+        gcmd = make_gcmd()
+
+        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
+
+        assert unit._eject_lane_checked.calls == [((lane0,), {})]
+        assert unit._pending_hub_calibration_lanes == []
+        assert unit.afc.error.AFC_error.calls == [(
+            ("lane1 was loaded to the toolhead while this prompt was open, "
+             "unload it normally before calibrating its hub. "
+             "lane0 already ejected and can be recovered without repeating.",),
+            {"pause": False, "gcmd": gcmd})]
+
+    def test_eject_failure_stops_and_reports_without_already_ejected(self):
+        unit = self._unit(loaded_to_hub=True, eject_result=False)
+        gcmd = make_gcmd()
+
+        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
+
+        assert unit._pending_hub_calibration_lanes == []
+        assert unit._hub_calibration_saved_lane_load_to_hub == {}
+        assert unit.afc.error.AFC_error.calls == [(
+            ("Failed to eject lane0 for hub calibration.",), {"pause": False, "gcmd": gcmd})]
+
+    def test_eject_failure_reports_already_ejected_lanes(self):
+        unit = ace_p1_unit(LaneSpec("lane0", prep=True), LaneSpec("lane1", prep=True))
+        hub = unit.printer.add_hub("real_hub", switch_pin="PA1")
+        lane0, lane1 = unit.lanes["lane0"], unit.lanes["lane1"]
+        for lane in (lane0, lane1):
+            lane.hub_obj = hub
+            lane.hub = "real_hub"
+            lane.loaded_to_hub = True
+        unit._pending_hub_calibration_lanes = ["lane0", "lane1"]
+        results = iter([True, False])
+        unit._eject_lane_checked = lambda lane: next(results)
+        gcmd = make_gcmd()
+
+        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
+
+        assert unit._pending_hub_calibration_lanes == []
+        assert unit.afc.error.AFC_error.calls == [(
+            ("Failed to eject lane1 for hub calibration. "
+             "lane0 already ejected and can be recovered without repeating.",),
+            {"pause": False, "gcmd": gcmd})]
+
+    def test_missing_lane_name_is_skipped_without_raising(self):
+        unit = self._unit()
+        unit._pending_hub_calibration_lanes = ["missing_lane"]
+
+        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(make_gcmd())
+
+        assert unit._eject_lane_checked.calls == []
+        assert unit._hub_calibration_saved_lane_load_to_hub == {}
 
     def test_prompts_to_reinsert_filament(self, monkeypatch):
         unit = self._unit()
@@ -4887,6 +4992,7 @@ class TestAfcACECmdCalibrateHubRun:
             lane.hub_obj = hub
             lane.hub = "real_hub"
         unit._pending_hub_calibration_lanes = list(lane_names)
+        unit._hub_calibration_saved_lane_load_to_hub = {n: False for n in lane_names}
         unit.calibrate_lane = Recorder(result=(True, "lane ok", 50.0))
         unit.calibrate_bowden = Recorder(result=(True, "bowden ok", 900.0))
         unit.afc.function._afc_cali_fail = Recorder()
@@ -4905,7 +5011,7 @@ class TestAfcACECmdCalibrateHubRun:
             lambda gcmd, logger: types.SimpleNamespace(p_end=lambda: calls.append("p_end")))
         return calls
 
-    def test_no_pending_lanes_still_closes_the_prompt_and_responds(self, monkeypatch):
+    def test_no_suspended_lanes_still_closes_the_prompt_and_responds(self, monkeypatch):
         unit = ace_p1_unit("lane0")
         prompt_calls = self._patched_prompt(monkeypatch)
         gcmd = make_gcmd()
@@ -4913,7 +5019,24 @@ class TestAfcACECmdCalibrateHubRun:
         unit.cmd_AFC_ACE_CALIBRATE_HUB_RUN(gcmd)
 
         assert prompt_calls == ["p_end"]
-        assert gcmd.messages == [("info", "No lanes selected for hub calibration")]
+        assert gcmd.messages == [
+            ("info", "No lanes have been ejected and reinserted for hub calibration")]
+
+    def test_pending_lanes_without_suspension_is_refused(self, monkeypatch):
+        """A stale _pending_hub_calibration_lanes from a cancelled confirm step,
+        with no eject ever having run, must not start calibration."""
+        unit = ace_p1_unit("lane0")
+        prompt_calls = self._patched_prompt(monkeypatch)
+        unit._pending_hub_calibration_lanes = ["lane0"]
+        unit.calibrate_lane = Recorder(result=(True, "lane ok", 50.0))
+        gcmd = make_gcmd()
+
+        unit.cmd_AFC_ACE_CALIBRATE_HUB_RUN(gcmd)
+
+        assert prompt_calls == ["p_end"]
+        assert gcmd.messages == [
+            ("info", "No lanes have been ejected and reinserted for hub calibration")]
+        assert unit.calibrate_lane.calls == []
 
     def test_direct_hub_lane_alone_dispatches_to_calibrate_bowden(self, monkeypatch):
         unit = self._unit()
@@ -4955,6 +5078,7 @@ class TestAfcACECmdCalibrateHubRun:
         unit = self._unit()
         self._patched_prompt(monkeypatch)
         unit._pending_hub_calibration_lanes = ["missing_lane"]
+        unit._hub_calibration_saved_lane_load_to_hub = {"missing_lane": False}
         gcmd = make_gcmd()
 
         unit.cmd_AFC_ACE_CALIBRATE_HUB_RUN(gcmd)
@@ -4963,16 +5087,14 @@ class TestAfcACECmdCalibrateHubRun:
         assert unit.calibrate_bowden.calls == []
         assert unit.afc.function._afc_cali_comp.calls == [
             (("", "Hub Calibration", ""), {"gcmd": gcmd})]
+        assert unit._pending_hub_calibration_lanes == []
+        assert unit._hub_calibration_saved_lane_load_to_hub == {}
 
-    def test_failure_stops_processing_restores_and_reports(self, monkeypatch):
+    def test_failure_stops_processing_clears_wizard_state_and_reports(self, monkeypatch):
         unit = self._unit(("lane0", "lane1"))
         self._patched_prompt(monkeypatch)
         lane0 = unit.lanes["lane0"]
         unit.calibrate_lane = Recorder(result=(False, "boom", 12.5))
-        unit._hub_calibration_saved_lane_load_to_hub = {"lane0": True}
-        unit._hub_calibration_prev_unit_load_to_hub = True
-        unit._unit_load_to_hub = False
-        lane0.load_to_hub = False
         lane0.hub_obj.state = True
         gcmd = make_gcmd()
 
@@ -4980,13 +5102,25 @@ class TestAfcACECmdCalibrateHubRun:
 
         # lane1 is never reached after lane0 fails.
         assert unit.calibrate_lane.calls == [((lane0, 1.0, gcmd), {})]
-        assert unit._unit_load_to_hub is True
+        assert unit._pending_hub_calibration_lanes == []
         assert unit._hub_calibration_saved_lane_load_to_hub == {}
-        assert lane0.load_to_hub is True
         assert unit.afc.function._afc_cali_fail.calls == [
             ((), {"cali": "lane0", "dis": 12.5, "reset_lane": True,
                   "title": "Hub Calibration Failed", "fail_message": "boom", "gcmd": gcmd})]
         assert unit.afc.function._afc_cali_comp.calls == []
+
+    def test_unexpected_raise_still_clears_wizard_state(self, monkeypatch):
+        """A try/finally around the loop clears state even on a raise, not just
+        the two `if not success` paths."""
+        unit = self._unit()
+        self._patched_prompt(monkeypatch)
+        unit.calibrate_lane = Recorder(raises=RuntimeError("boom"))
+
+        with pytest.raises(RuntimeError):
+            unit.cmd_AFC_ACE_CALIBRATE_HUB_RUN(make_gcmd())
+
+        assert unit._pending_hub_calibration_lanes == []
+        assert unit._hub_calibration_saved_lane_load_to_hub == {}
 
     def test_reset_lane_true_when_hub_triggered_and_distance_nonzero(self, monkeypatch):
         unit = self._unit()
@@ -5020,23 +5154,18 @@ class TestAfcACECmdCalibrateHubRun:
 
         assert unit.afc.function._afc_cali_fail.calls[0][1]["reset_lane"] is False
 
-    def test_success_for_all_lanes_restores_and_reports_completion(self, monkeypatch):
+    def test_success_for_all_lanes_clears_wizard_state_and_reports_completion(self, monkeypatch):
         unit = self._unit(("lane0", "lane1"))
         self._patched_prompt(monkeypatch)
         lane0, lane1 = unit.lanes["lane0"], unit.lanes["lane1"]
-        unit._hub_calibration_saved_lane_load_to_hub = {"lane0": True}
-        unit._hub_calibration_prev_unit_load_to_hub = True
-        unit._unit_load_to_hub = False
-        lane0.load_to_hub = False
         gcmd = make_gcmd()
 
         unit.cmd_AFC_ACE_CALIBRATE_HUB_RUN(gcmd)
 
         assert unit.calibrate_lane.calls == [((lane0, 1.0, gcmd), {}),
                                              ((lane1, 1.0, gcmd), {})]
-        assert unit._unit_load_to_hub is True
+        assert unit._pending_hub_calibration_lanes == []
         assert unit._hub_calibration_saved_lane_load_to_hub == {}
-        assert lane0.load_to_hub is True
         assert unit.afc.function._afc_cali_comp.calls == [
             (("lane0, lane1", "Hub Calibration", ""), {"gcmd": gcmd})]
         assert unit.afc.function._afc_cali_fail.calls == []
@@ -5046,8 +5175,6 @@ class TestAfcACECmdCalibrateHubCancel:
     def test_restores_load_to_hub_and_closes_the_prompt(self, monkeypatch):
         unit = ace_p1_unit(LaneSpec("lane0", prep=True))
         lane = unit.lanes["lane0"]
-        unit._unit_load_to_hub = False
-        unit._hub_calibration_prev_unit_load_to_hub = True
         unit._hub_calibration_saved_lane_load_to_hub = {"lane0": True}
         unit._pending_hub_calibration_lanes = ["lane0"]
         lane.load_to_hub = False
@@ -5058,13 +5185,12 @@ class TestAfcACECmdCalibrateHubCancel:
 
         unit.cmd_AFC_ACE_CALIBRATE_HUB_CANCEL(make_gcmd())
 
-        assert unit._unit_load_to_hub is True
         assert lane.load_to_hub is True
         assert unit._hub_calibration_saved_lane_load_to_hub == {}
         assert unit._pending_hub_calibration_lanes == []
         assert calls == ["p_end"]
 
-    def test_noop_restore_still_closes_the_prompt(self, monkeypatch):
+    def test_noop_clear_still_closes_the_prompt(self, monkeypatch):
         unit = ace_p1_unit("lane0")
         calls: List[str] = []
         monkeypatch.setattr(
@@ -9618,7 +9744,10 @@ class TestAfcACECalibrateHubInner:
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 4000.0mm steps)"),
             ("error", "ACE hub calibrate: retract failed: unwind boom")]
 
-    def test_triggered_retract_failure_is_still_a_success(self):
+    def test_triggered_retract_failure_reports_the_hub_as_still_occupied(self):
+        """dist_hub is saved from the measurement either way, but the caller must
+        learn the hub switch may still be occupied, not that this lane succeeded
+        cleanly."""
         unit = self._unit(values={"calibration_step": 60.0})
         lane = unit.lanes["lane1"]
         lane.hub_obj.hub_clear_move_dis = 40.0
@@ -9632,14 +9761,35 @@ class TestAfcACECalibrateHubInner:
 
         result = unit._calibrate_hub_inner(lane)
 
-        assert result == (True, "dist_hub calibration: 80.0mm, hub sensor at 120.0mm less "
-                                "40.0mm hub_clear_move_dis (was 10.0mm)", 80.0)
+        assert result == (False, "dist_hub calibration: 80.0mm (was 10.0mm), but the hub "
+                                 "sensor is still triggered. Clear the hub before calibrating "
+                                 "another lane.", 80.0)
         assert lane.dist_hub == 80.0
         assert unit.printer.logger.messages == [
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 60.0mm steps)"),
             ("info", "ACE hub calibrate: coarse trigger at 120.0mm"),
             ("info", "ACE hub calibrate: trigger at 120.0mm"),
             ("error", "ACE hub calibrate: retract failed: unwind boom")]
+
+    def test_triggered_retract_incomplete_without_raising_also_fails(self):
+        """_wait_for_feed_complete can return False with no exception (e.g. a
+        timeout), which must be treated the same as a raised retract failure."""
+        unit = self._unit(values={"calibration_step": 60.0})
+        lane = unit.lanes["lane1"]
+        lane.hub_obj.hub_clear_move_dis = 40.0
+
+        def trip_hub(method: str, params: Dict[str, Any]) -> None:
+            if len(wire.moves()) == 2:
+                lane.hub_obj.state = True
+        wire = AceP2Wire(unit, on_move=trip_hub)
+        unit._wait_for_feed_complete = Recorder(result=False)
+
+        result = unit._calibrate_hub_inner(lane)
+
+        assert result == (False, "dist_hub calibration: 80.0mm (was 10.0mm), but the hub "
+                                 "sensor is still triggered. Clear the hub before calibrating "
+                                 "another lane.", 80.0)
+        assert lane.dist_hub == 80.0
 
 
 class TestAfcACECalibrateHubInnerClearMove:
