@@ -516,8 +516,6 @@ def _make_calibration_func() -> Tuple[afcFunction, MagicMock]:
     afc.tool_cut_cmd = "AFC_CUT"
     afc.move_e_pos = MagicMock()
     afc.toolhead = MagicMock()
-    afc.tool_stn_starts_at_tool_end = MagicMock(return_value=False)
-    afc.uses_standard_load = MagicMock(return_value=True)
 
     extruder = MagicMock()
     extruder.name = "extruder"
@@ -546,6 +544,8 @@ def _make_calibration_func() -> Tuple[afcFunction, MagicMock]:
     loaded_lane = MagicMock()
     loaded_lane.name = "lane1"
     loaded_lane.extruder_obj = extruder
+    loaded_lane.tool_stn_starts_at_tool_end.return_value = False
+    loaded_lane.uses_standard_load.return_value = True
     afc.lanes["lane1"] = loaded_lane
     extruder.lanes = {"lane1": loaded_lane}
     return func, extruder
@@ -3776,7 +3776,7 @@ class TestCmdAfcToolStnCalibration:
 
     def test_tool_end_loads_to_tool_end_before_zeroing(self) -> None:
         func, extruder = _make_calibration_func()
-        func.afc.tool_stn_starts_at_tool_end.return_value = True
+        func.afc.lanes["lane1"].tool_stn_starts_at_tool_end.return_value = True
         func.afc.current = None
         func.afc.TOOL_LOAD.side_effect = (
             lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
@@ -3792,7 +3792,7 @@ class TestCmdAfcToolStnCalibration:
 
         func.cmd_AFC_TOOL_STN_CALIBRATION(gcmd)
 
-        func.afc.tool_stn_starts_at_tool_end.assert_called_with(func.afc.lanes["lane1"])
+        func.afc.lanes["lane1"].tool_stn_starts_at_tool_end.assert_called_with()
         func.afc.load_to_tool_end.assert_called_once_with(
             func.afc.lanes["lane1"], extruder, gcmd=gcmd)
         assert state_at_call == {"tool_stn": 72.0, "active": False}
@@ -3812,7 +3812,7 @@ class TestCmdAfcToolStnCalibration:
 
         func.cmd_AFC_TOOL_STN_CALIBRATION(_make_gcmd(EXTRUDER="extruder", LANE="lane1"))
 
-        func.afc.tool_stn_starts_at_tool_end.assert_called_with(func.afc.lanes["lane1"])
+        func.afc.lanes["lane1"].tool_stn_starts_at_tool_end.assert_called_with()
         func.afc.load_to_tool_end.assert_not_called()
         assert func.stn_calibration_active is True
         assert extruder.tool_stn == 0.0
@@ -3820,7 +3820,7 @@ class TestCmdAfcToolStnCalibration:
 
     def test_stops_when_tool_end_never_triggers(self) -> None:
         func, extruder = _make_calibration_func()
-        func.afc.tool_stn_starts_at_tool_end.return_value = True
+        func.afc.lanes["lane1"].tool_stn_starts_at_tool_end.return_value = True
         func.afc.current = None
         func.afc.TOOL_LOAD.side_effect = (
             lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
@@ -3837,7 +3837,7 @@ class TestCmdAfcToolStnCalibration:
 
     def test_buffer_off_before_tool_end_stage(self) -> None:
         func, extruder = _make_calibration_func()
-        func.afc.tool_stn_starts_at_tool_end.return_value = True
+        func.afc.lanes["lane1"].tool_stn_starts_at_tool_end.return_value = True
         func.afc.current = None
         func.afc.TOOL_LOAD.side_effect = (
             lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
@@ -3850,14 +3850,14 @@ class TestCmdAfcToolStnCalibration:
 
         func.cmd_AFC_TOOL_STN_CALIBRATION(_make_gcmd(EXTRUDER="extruder", LANE="lane1"))
 
-        func.afc.uses_standard_load.assert_called_once_with(lane)
+        lane.uses_standard_load.assert_called_once_with()
         assert order == ["disable_buffer", "load_to_tool_end"]
         assert func.stn_calibration_active is True
         assert func.stn_calibration_buffer_off is True
 
     def test_buffer_back_on_when_tool_end_never_triggers(self) -> None:
         func, extruder = _make_calibration_func()
-        func.afc.tool_stn_starts_at_tool_end.return_value = True
+        func.afc.lanes["lane1"].tool_stn_starts_at_tool_end.return_value = True
         func.afc.current = None
         func.afc.TOOL_LOAD.side_effect = (
             lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
@@ -3871,9 +3871,26 @@ class TestCmdAfcToolStnCalibration:
         assert func.stn_calibration_active is False
         assert func.stn_calibration_buffer_off is False
 
+    def test_tool_end_failure_leaves_untouched_buffer_alone(self) -> None:
+        func, extruder = _make_calibration_func()
+        lane = func.afc.lanes["lane1"]
+        lane.tool_stn_starts_at_tool_end.return_value = True
+        lane.uses_standard_load.return_value = False
+        func.afc.current = None
+        func.afc.TOOL_LOAD.side_effect = (
+            lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
+        func.afc.load_to_tool_end = MagicMock(return_value=False)
+
+        func.cmd_AFC_TOOL_STN_CALIBRATION(_make_gcmd(EXTRUDER="extruder", LANE="lane1"))
+
+        func.afc.load_to_tool_end.assert_called_once()
+        lane.disable_buffer.assert_not_called()
+        lane.enable_buffer.assert_not_called()
+        assert func.stn_calibration_active is False
+
     def test_unit_loader_lane_keeps_its_buffer(self) -> None:
         func, extruder = _make_calibration_func()
-        func.afc.uses_standard_load.return_value = False
+        func.afc.lanes["lane1"].uses_standard_load.return_value = False
         func.afc.current = None
         func.afc.TOOL_LOAD.side_effect = (
             lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)
@@ -3927,7 +3944,7 @@ class TestCmdAfcToolStnCalibration:
 
     def test_unit_loader_buffer_untouched_by_test_reload(self) -> None:
         func, extruder = _make_calibration_func()
-        func.afc.uses_standard_load.return_value = False
+        func.afc.lanes["lane1"].uses_standard_load.return_value = False
         func.afc.current = None
         func.afc.TOOL_LOAD.side_effect = (
             lambda lane, **kwargs: setattr(func.afc, "current", lane.name) or True)

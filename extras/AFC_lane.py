@@ -1903,6 +1903,29 @@ class AFCLane:
             return bool(fila_tool_start.runout_buttun_state)
         return self.extruder_obj.tool_start_state
 
+    def uses_standard_load(self) -> bool:
+        """
+        Whether this lane loads through `load_sequence`'s standard path, rather than a
+        `custom_load_cmd` or its unit's own `unit_load_lane`.
+
+        :return bool: True when the standard load path is used
+        """
+        return (not self.custom_load_cmd
+                and not hasattr(self.unit_obj, "unit_load_lane"))
+
+    def tool_stn_starts_at_tool_end(self) -> bool:
+        """
+        Whether a full load of this lane starts its `tool_stn` move where the `tool_end` stage
+        stops.
+
+        Only the standard load path steps to `tool_end`. A unit's own `unit_load_lane` counts
+        `tool_stn` from the toolhead sensor, and a `custom_load_cmd` replaces the load entirely.
+
+        :return bool: True when `tool_end` is configured and the standard load path is used
+        """
+        return (bool(self.extruder_obj.tool_end)
+                and self.uses_standard_load())
+
     def get_toolhead_endstop(self) -> str:
         """
         Helper method to lookup endstop type based on users config.

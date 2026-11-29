@@ -354,6 +354,51 @@ class TestSelectorCalDis:
         assert lane.selector_cal_dis == 1.5
 
 
+def _make_loader_lane(tool_end="PA2", custom_load_cmd=None, unit_loader=False):
+    """
+    Build a real lane with the given toolhead and loader setup.
+
+    :param tool_end: `pin_tool_end` value, None when not configured
+    :param custom_load_cmd: lane `custom_load_cmd`, None when not set
+    :param unit_loader: True when the lane's unit has its own `unit_load_lane`
+    :return AFCLane: lane under test
+    """
+    values = {"custom_load_cmd": custom_load_cmd} if custom_load_cmd else None
+    lane = _make_real_afc_lane(values=values)
+    spec = ["lane_loading", "unit_load_lane"] if unit_loader else ["lane_loading"]
+    lane.unit_obj = MagicMock(spec=spec)
+    lane.extruder_obj = MagicMock(tool_end=tool_end)
+    return lane
+
+
+class TestUsesStandardLoad:
+    def test_standard_lane_is_true(self):
+        assert _make_loader_lane().uses_standard_load() is True
+
+    def test_custom_load_cmd_is_false(self):
+        lane = _make_loader_lane(custom_load_cmd="MY_LOAD")
+        assert lane.custom_load_cmd == "MY_LOAD"
+        assert lane.uses_standard_load() is False
+
+    def test_unit_load_lane_is_false(self):
+        assert _make_loader_lane(unit_loader=True).uses_standard_load() is False
+
+
+class TestToolStnStartsAtToolEnd:
+    def test_standard_path_with_tool_end_is_true(self):
+        assert _make_loader_lane().tool_stn_starts_at_tool_end() is True
+
+    def test_no_tool_end_is_false(self):
+        assert _make_loader_lane(tool_end=None).tool_stn_starts_at_tool_end() is False
+
+    def test_custom_load_cmd_is_false(self):
+        lane = _make_loader_lane(custom_load_cmd="MY_LOAD")
+        assert lane.tool_stn_starts_at_tool_end() is False
+
+    def test_unit_load_lane_is_false(self):
+        assert _make_loader_lane(unit_loader=True).tool_stn_starts_at_tool_end() is False
+
+
 # ── _get_steppers: stepperless unit early return ─────────────────────────────
 # New branch: stepperless units (e.g. OpenAMS) have no drive stepper to set up,
 # so _get_steppers returns immediately after resolving the unit object.

@@ -2448,11 +2448,11 @@ class afcFunction:
             # A full load makes its tool_end and tool_stn moves with the buffer off and enables
             # it afterwards. The buffer's multiplier changes how far the lane pushes the tip
             # until the extruder gears grip it, so calibrate with the buffer off as well.
-            buffer_off = self.afc.uses_standard_load(lane)
+            buffer_off = lane.uses_standard_load()
             if buffer_off:
                 lane.disable_buffer()
             # Start where a full load of this lane starts its tool_stn move
-            if (self.afc.tool_stn_starts_at_tool_end(lane)
+            if (lane.tool_stn_starts_at_tool_end()
                 and not self.afc.load_to_tool_end(lane, extruder, gcmd=gcmd)):
                 # The lane stays loaded, so turn the buffer back on as other exits do
                 if buffer_off:
@@ -2566,7 +2566,7 @@ class afcFunction:
                   ("Unload & Reload", command + " TEST=1", "info"),
                   ("Save", command + " SAVE=1", "primary")]
         start = ("where the load stopped after tool_end triggered"
-                 if self.afc.tool_stn_starts_at_tool_end(lane)
+                 if lane.tool_stn_starts_at_tool_end()
                  else "the extruder gears or sensor")
         text = (f"{error_text}Moved {self.stn_calibration_distance:.3f}mm from {start}.\n"
                 "Move forward slowly until filament just reaches the nozzle without extruding. "
