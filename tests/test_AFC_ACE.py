@@ -4545,6 +4545,25 @@ class TestAfcACECalibrateBowdenInner:
             ("info", "ACE calibrate: retracting 505mm"),
             ("debug", "ACE: waiting for ready (status=busy, 0.0s/15s)")]
 
+    def test_retract_with_a_slot_error_fails_without_saving(self):
+        unit, lane, wire = self._unit(trigger_at=500.0)
+        hub = lane.hub_obj
+        feed_complete = unit._wait_for_feed_complete
+
+        def wait(slot: int, length: float, speed: float, *args: Any, **kwargs: Any) -> bool:
+            """The unwind reaches idle but the slot reported an error during it."""
+            done = feed_complete(slot, length, speed, *args, **kwargs)
+            if wire.moves()[-1][0] == "unwind_filament":
+                unit._last_move_error = "rollback_error"
+            return done
+        unit._wait_for_feed_complete = wait
+
+        ok, msg, dist = unit._calibrate_bowden_inner(lane, hub, 0)
+
+        assert (ok, msg, dist) == (False, self.RETRACT_FAILED_MSG, 500.0)
+        assert hub.afc_bowden_length == 900.0
+        assert unit.afc.function.ConfigRewrite.calls == []
+
     def test_unstaged_lane_with_zero_dist_hub_skips_the_subtraction(self):
         unit, lane, wire = self._unit(trigger_at=500.0)
         hub = lane.hub_obj
@@ -9764,6 +9783,31 @@ class TestAfcACECalibrateHubInner:
             ("info", "ACE hub calibrate: trigger at 60.0mm"),
             ("error", "ACE hub calibrate: retract failed: unwind boom")]
 
+    def test_refusal_retract_with_a_slot_error_returns_the_fed_distance(self):
+        unit = self._unit(values={"calibration_step": 60.0})
+        unit.stage_initial_dist = 500.0
+        lane = unit.lanes["lane1"]
+
+        def trip_hub(method: str, params: Dict[str, Any]) -> None:
+            """The first feed reaches the hub."""
+            lane.hub_obj.state = True
+        wire = AceP2Wire(unit, on_move=trip_hub)
+        feed_complete = unit._wait_for_feed_complete
+
+        def wait(slot: int, length: float, speed: float, *args: Any, **kwargs: Any) -> bool:
+            """The unwind reaches idle but the slot reported an error during it."""
+            done = feed_complete(slot, length, speed, *args, **kwargs)
+            if wire.moves()[-1][0] == "unwind_filament":
+                unit._last_move_error = "rollback_error"
+            return done
+        unit._wait_for_feed_complete = wait
+
+        result = unit._calibrate_hub_inner(lane)
+
+        assert result == (False, "Hub sensor triggered at 0.0mm, which is not past the hub's "
+                                 "hub_clear_move_dis of 0.0mm. dist_hub was not changed.", 60.0)
+        assert lane.dist_hub == 10.0
+
     def test_refusal_retract_failure_is_logged(self):
         unit = self._unit(values={"calibration_step": 60.0})
         lane = unit.lanes["lane1"]
@@ -9885,6 +9929,32 @@ class TestAfcACECalibrateHubInner:
                                  "another lane.", 80.0)
         assert lane.dist_hub == 80.0
 
+
+    def test_margin_retract_with_a_slot_error_also_fails(self):
+        unit = self._unit(values={"calibration_step": 60.0})
+        lane = unit.lanes["lane1"]
+        lane.hub_obj.hub_clear_move_dis = 40.0
+
+        def trip_hub(method: str, params: Dict[str, Any]) -> None:
+            if len(wire.moves()) == 2:
+                lane.hub_obj.state = True
+        wire = AceP2Wire(unit, on_move=trip_hub)
+        feed_complete = unit._wait_for_feed_complete
+
+        def wait(slot: int, length: float, speed: float, *args: Any, **kwargs: Any) -> bool:
+            """The unwind reaches idle but the slot reported an error during it."""
+            done = feed_complete(slot, length, speed, *args, **kwargs)
+            if wire.moves()[-1][0] == "unwind_filament":
+                unit._last_move_error = "rollback_error"
+            return done
+        unit._wait_for_feed_complete = wait
+
+        result = unit._calibrate_hub_inner(lane)
+
+        assert result == (False, "dist_hub calibration: 80.0mm (was 10.0mm), but the hub "
+                                 "sensor is still triggered. Clear the hub before calibrating "
+                                 "another lane.", 80.0)
+        assert lane.dist_hub == 80.0
 
 class TestAfcACECalibrateHubInnerClearMove:
     @staticmethod

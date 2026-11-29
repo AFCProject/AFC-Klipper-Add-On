@@ -2103,7 +2103,7 @@ class afcACE(afcUnit):
         try:
             self._wait_for_ace_ready()
             self._ace.unwind_filament(slot, retract_dist, self.retract_speed)
-            retract_ok = self._wait_for_feed_complete(slot, retract_dist, self.retract_speed)
+            retract_ok = self._retract_completed(slot, retract_dist)
             self._wait_for_ace_ready(timeout=15.0)
         except Exception as e:
             self.logger.error(f"ACE calibrate: retract failed: {e}")
@@ -4569,6 +4569,20 @@ class afcACE(afcUnit):
                           f"movement ({max_wait:.1f}s)")
         return False
 
+    def _retract_completed(self, slot_index: int, length_mm: float) -> bool:
+        """
+        Wait for a calibration retract and report whether it finished cleanly.
+        _wait_for_feed_complete returns True once the slot goes idle even when
+        the slot reported an error during the move, so a recorded move error
+        also counts as an incomplete retract.
+
+        :param slot_index: 0-based ACE slot index being retracted.
+        :param length_mm: Retract length in mm.
+        :return bool: True when the retract completed with no slot error.
+        """
+        return (self._wait_for_feed_complete(slot_index, length_mm, self.retract_speed)
+                and self._last_move_error is None)
+
     def _smart_load_retry(self, cur_lane: AFCLane, slot: int, feed_dist: float,
                           max_retries: int = 3) -> bool:
         """
@@ -4680,7 +4694,7 @@ class afcACE(afcUnit):
             try:
                 self._wait_for_ace_ready()
                 self._ace.unwind_filament(slot, distance, self.retract_speed)
-                retract_ok = self._wait_for_feed_complete(slot, distance, self.retract_speed)
+                retract_ok = self._retract_completed(slot, distance)
             except Exception as e:
                 self.logger.error(f"ACE hub calibrate: retract failed: {e}")
             msg = (f"Hub sensor triggered at {measured:.1f}mm, which is not past the hub's "
@@ -4701,7 +4715,7 @@ class afcACE(afcUnit):
             try:
                 self._wait_for_ace_ready()
                 self._ace.unwind_filament(slot, margin, self.retract_speed)
-                retract_ok = self._wait_for_feed_complete(slot, margin, self.retract_speed)
+                retract_ok = self._retract_completed(slot, margin)
             except Exception as e:
                 self.logger.error(f"ACE hub calibrate: retract failed: {e}")
 
