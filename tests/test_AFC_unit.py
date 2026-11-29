@@ -1487,6 +1487,42 @@ class TestLaneReadyForLaneCalibration:
         assert unit.lane_ready_for_lane_calibration(_cal_lane("lane2", load=False)) is False
 
 
+class TestLaneCalibrationCommand:
+    def test_default_lane_routes_to_lane_calibration(self):
+        unit = _make_unit()
+        lane = _cal_lane("lane1", load=True)
+
+        assert unit.lane_calibration_command(lane) == "CALIBRATE_AFC LANE=lane1"
+
+    def test_direct_hub_lane_alone_routes_to_bowden(self):
+        unit = _make_unit()
+        lane = _cal_lane("lane1", load=True)
+        lane.hub = "direct"
+
+        assert unit.lane_calibration_command(lane) == "CALIBRATE_AFC BOWDEN=lane1"
+
+    def test_use_dist_hub_alone_routes_to_bowden(self):
+        unit = _make_unit()
+        lane = _cal_lane("lane1", load=True)
+        lane.hub_obj.use_dist_hub = True
+
+        assert unit.lane_calibration_command(lane) == "CALIBRATE_AFC BOWDEN=lane1"
+
+    def test_missing_hub_obj_does_not_raise_and_routes_to_lane_calibration(self):
+        unit = _make_unit()
+        lane = _cal_lane("lane1", load=True)
+        lane.hub_obj = None
+
+        assert unit.lane_calibration_command(lane) == "CALIBRATE_AFC LANE=lane1"
+
+
+class TestLaneCalibrationAllCommand:
+    def test_formats_unit_name(self):
+        unit = _make_unit()
+
+        assert unit.lane_calibration_all_command() == "CALIBRATE_AFC LANE=all UNIT=Turtle_1"
+
+
 class TestGetCalibratedLanes:
     def test_disabled_returns_none(self):
         unit = _make_unit()

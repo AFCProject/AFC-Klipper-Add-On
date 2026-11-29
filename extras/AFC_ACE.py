@@ -57,6 +57,11 @@ try: from extras.AFC_unit import afcUnit
 except:
     error_str = ERROR_STR.format(import_lib="AFC_unit", trace=traceback.format_exc())
     raise error(error_str)
+
+try: from extras.AFC_respond import AFCprompt
+except:
+    error_str = ERROR_STR.format(import_lib="AFC_respond", trace=traceback.format_exc())
+    raise error(error_str)
 # Uncomment below for real RFID integration
 apply_filament_defaults = None
 rgb_array_to_hex = None
@@ -275,6 +280,12 @@ class afcACE(afcUnit):
         self._slot_inventory: List[Dict[str, Any]] = [{} for _ in range(self.SLOTS_PER_UNIT)]
         self._operation_active = False
 
+        # Hub calibration wizard: lanes selected for the current eject/reinsert
+        # run, and the load_to_hub values to restore once it ends.
+        self._pending_hub_calibration_lanes: List[str] = []
+        self._hub_calibration_prev_unit_load_to_hub: Optional[bool] = None
+        self._hub_calibration_saved_lane_load_to_hub: Dict[str, bool] = {}
+
         self._dry_rotate_timer: Any = None
         self._dry_rotate_started = 0.0
         self._dry_rotate_slot: Optional[int] = None
@@ -310,6 +321,18 @@ class afcACE(afcUnit):
         self.gcode.register_mux_command('AFC_ACE_CALIBRATE_HUB', "UNIT", self.name,
                                         self.cmd_AFC_ACE_CALIBRATE_HUB,
                                         desc=self.cmd_AFC_ACE_CALIBRATE_HUB_help)
+        self.gcode.register_mux_command('AFC_ACE_CALIBRATE_HUB_CONFIRM_EJECT', "UNIT", self.name,
+                                        self.cmd_AFC_ACE_CALIBRATE_HUB_CONFIRM_EJECT,
+                                        desc=self.cmd_AFC_ACE_CALIBRATE_HUB_CONFIRM_EJECT_help)
+        self.gcode.register_mux_command('AFC_ACE_CALIBRATE_HUB_EJECT', "UNIT", self.name,
+                                        self.cmd_AFC_ACE_CALIBRATE_HUB_EJECT,
+                                        desc=self.cmd_AFC_ACE_CALIBRATE_HUB_EJECT_help)
+        self.gcode.register_mux_command('AFC_ACE_CALIBRATE_HUB_RUN', "UNIT", self.name,
+                                        self.cmd_AFC_ACE_CALIBRATE_HUB_RUN,
+                                        desc=self.cmd_AFC_ACE_CALIBRATE_HUB_RUN_help)
+        self.gcode.register_mux_command('AFC_ACE_CALIBRATE_HUB_CANCEL', "UNIT", self.name,
+                                        self.cmd_AFC_ACE_CALIBRATE_HUB_CANCEL,
+                                        desc=self.cmd_AFC_ACE_CALIBRATE_HUB_CANCEL_help)
         self.gcode.register_mux_command('AFC_ACE_STATUS', "UNIT", self.name,
                                         self.cmd_AFC_ACE_STATUS, desc=self.cmd_AFC_ACE_STATUS_help)
         self.gcode.register_mux_command('AFC_ACE_LANE_RESET', "UNIT", self.name,
@@ -2111,15 +2134,40 @@ class afcACE(afcUnit):
 
     def lane_ready_for_lane_calibration(self, lane: AFCLane) -> bool:
         """
-        dist_hub is measured from where the unit grips the filament, so an ACE lane qualifies
-        once it is prepped and is neither staged at the hub nor loaded to the toolhead.
+        A lane qualifies once it is prepped, not tool loaded, and either has a real hub
+        sensor or is direct/direct_load. load_to_hub can stage a lane almost immediately
+        after it is prepped, so a staged lane still qualifies; ejecting it is handled later.
 
         :param lane: Lane to check
-        :return bool: True when the lane is prepped and is not staged or tool loaded
+        :return bool: True when the lane is prepped, not tool loaded, and has a hub to calibrate
         """
+        has_hub_to_calibrate = (lane.is_direct_hub()
+                                or (lane.hub_obj is not None and not lane.hub_obj.is_virtual_pin()))
         return (lane.prep_state
-                and not lane.loaded_to_hub
-                and not lane.tool_loaded)
+                and not lane.tool_loaded
+                and has_hub_to_calibrate)
+
+    def lane_calibration_command(self, lane: AFCLane) -> str:
+        """
+        Route a lane into the hub calibration wizard's eject-confirmation step.
+        A lane with use_dist_hub set keeps the base class's bowden routing instead,
+        since that lane's distance isn't affected by staging at a hub.
+
+        :param lane: Lane the button is for
+        :return str: gcode command string
+        """
+        if getattr(lane.hub_obj, "use_dist_hub", False):
+            return super().lane_calibration_command(lane)
+        return f"AFC_ACE_CALIBRATE_HUB_CONFIRM_EJECT UNIT={self.name} LANE={lane.name}"
+
+    def lane_calibration_all_command(self) -> str:
+        """
+        Route every eligible lane into the hub calibration wizard's
+        eject-confirmation step at once.
+
+        :return str: gcode command string
+        """
+        return f"AFC_ACE_CALIBRATE_HUB_CONFIRM_EJECT UNIT={self.name} LANE=all"
 
     def calibrate_lane(self, cur_lane: AFCLane, tol: float,
                        gcmd: GCodeCommand) -> Tuple[bool, str, float]:
@@ -2768,6 +2816,177 @@ class afcACE(afcUnit):
             return
         success, msg, dist = self.calibrate_lane(cur_lane, 1.0, gcmd)
         gcmd.respond_info(msg)
+
+    def _hub_calibration_eligible_lanes(self) -> List[AFCLane]:
+        """
+        Lanes in this unit the calibration wizard can run on.
+
+        :return list: eligible lanes.
+        """
+        return [lane for lane in self.lanes.values()
+                if self.lane_ready_for_lane_calibration(lane)]
+
+    def _restore_hub_calibration_load_to_hub(self) -> None:
+        """
+        Restore suspended load_to_hub values and clear the pending lane list.
+        A no-op if nothing was actually suspended, so a stray call can't
+        clobber a value it never really saved.
+        """
+        if not self._hub_calibration_saved_lane_load_to_hub:
+            return
+        self._unit_load_to_hub = self._hub_calibration_prev_unit_load_to_hub
+        for lane_name, prev in self._hub_calibration_saved_lane_load_to_hub.items():
+            lane = self.afc.lanes.get(lane_name)
+            if lane is not None:
+                lane.load_to_hub = prev
+        self._hub_calibration_saved_lane_load_to_hub.clear()
+        self._pending_hub_calibration_lanes = []
+
+    cmd_AFC_ACE_CALIBRATE_HUB_CONFIRM_EJECT_help = (
+        "Confirm ejecting the selected lanes before hub calibration")
+    cmd_AFC_ACE_CALIBRATE_HUB_CONFIRM_EJECT_options = {
+        "UNIT": {"type": "string", "default": ""},
+        "LANE": {"type": "string", "default": ""},
+    }
+    def cmd_AFC_ACE_CALIBRATE_HUB_CONFIRM_EJECT(self, gcmd: GCodeCommand) -> None:
+        """
+        Record the lane, or all eligible lanes, to calibrate, then prompt to
+        confirm ejecting them.
+
+        Usage
+        -------
+        `AFC_ACE_CALIBRATE_HUB_CONFIRM_EJECT UNIT=<unit> LANE=<lane|all>`
+        """
+        lane_name = gcmd.get('LANE', '')
+        eligible = self._hub_calibration_eligible_lanes()
+        if lane_name == 'all':
+            lanes = eligible
+        else:
+            lane = self.afc.lanes.get(lane_name)
+            lanes = [lane] if lane in eligible else []
+        if not lanes:
+            gcmd.respond_info("No valid lane selected for hub calibration")
+            return
+        self._pending_hub_calibration_lanes = [lane.name for lane in lanes]
+
+        prompt = AFCprompt(gcmd, self.logger)
+        title = f"{self.name} Hub Calibration"
+        lane_list = ", ".join(self._pending_hub_calibration_lanes)
+        text = f"{lane_list} will be ejected to begin hub calibration. Continue?"
+        footer = [
+            ("Cancel", "RESPOND TYPE=command MSG=action:prompt_end", "warning"),
+            ("Eject and Continue", f"AFC_ACE_CALIBRATE_HUB_EJECT UNIT={self.name}", "primary"),
+        ]
+        prompt.create_custom_p(title, text, None, False, None, footer)
+
+    cmd_AFC_ACE_CALIBRATE_HUB_EJECT_help = "Eject selected lanes and prepare for hub calibration"
+    cmd_AFC_ACE_CALIBRATE_HUB_EJECT_options = {"UNIT": {"type": "string", "default": ""}}
+    def cmd_AFC_ACE_CALIBRATE_HUB_EJECT(self, gcmd: GCodeCommand) -> None:
+        """
+        Eject every selected lane, suspend load_to_hub so a reinsert doesn't
+        re-stage them, then prompt the user to fully remove and reinsert
+        filament before running the actual calibration.
+
+        Usage
+        -------
+        `AFC_ACE_CALIBRATE_HUB_EJECT UNIT=<unit>`
+        """
+        if not self._pending_hub_calibration_lanes:
+            gcmd.respond_info("No lanes selected for hub calibration")
+            return
+
+        for lane_name in self._pending_hub_calibration_lanes:
+            lane = self.afc.lanes.get(lane_name)
+            if lane is None:
+                continue
+            # A direct lane has no loaded_to_hub signal to say whether it's
+            # already at the gripping point, so it's ejected unconditionally.
+            if (lane.is_direct_hub()
+                or lane.loaded_to_hub
+                or lane.tool_loaded):
+                self.eject_lane(lane, gcmd=gcmd)
+
+        # A re-entered wizard keeps its original saved value instead of
+        # capturing the already-suspended one.
+        if not self._hub_calibration_saved_lane_load_to_hub:
+            self._hub_calibration_prev_unit_load_to_hub = self._unit_load_to_hub
+            self._unit_load_to_hub = False
+        for lane_name in self._pending_hub_calibration_lanes:
+            lane = self.afc.lanes.get(lane_name)
+            if (lane is None
+                or lane_name in self._hub_calibration_saved_lane_load_to_hub):
+                continue
+            self._hub_calibration_saved_lane_load_to_hub[lane_name] = lane.load_to_hub
+            lane.load_to_hub = False
+
+        prompt = AFCprompt(gcmd, self.logger)
+        title = f"{self.name} Hub Calibration"
+        lane_list = ", ".join(self._pending_hub_calibration_lanes)
+        text = (f"Fully remove, then reinsert filament for {lane_list} until it stops. "
+               "Press Continue once done.")
+        footer = [
+            ("Cancel", f"AFC_ACE_CALIBRATE_HUB_CANCEL UNIT={self.name}", "warning"),
+            ("Continue", f"AFC_ACE_CALIBRATE_HUB_RUN UNIT={self.name}", "primary"),
+        ]
+        prompt.create_custom_p(title, text, None, False, None, footer)
+
+    cmd_AFC_ACE_CALIBRATE_HUB_RUN_help = "Run hub calibration for the selected, reinserted lanes"
+    cmd_AFC_ACE_CALIBRATE_HUB_RUN_options = {"UNIT": {"type": "string", "default": ""}}
+    def cmd_AFC_ACE_CALIBRATE_HUB_RUN(self, gcmd: GCodeCommand) -> None:
+        """
+        Run calibration for every selected lane, then restore load_to_hub.
+        Stops at the first failure and shows the same success/failure
+        prompts the generic multi-lane calibration flow does.
+
+        Usage
+        -------
+        `AFC_ACE_CALIBRATE_HUB_RUN UNIT=<unit>`
+        """
+        AFCprompt(gcmd, self.logger).p_end()
+
+        lanes = self._pending_hub_calibration_lanes
+        if not lanes:
+            gcmd.respond_info("No lanes selected for hub calibration")
+            return
+
+        calibrated: List[str] = []
+        for lane_name in lanes:
+            lane = self.afc.lanes.get(lane_name)
+            if lane is None:
+                continue
+            # A direct lane has no hub to measure dist_hub against, so it
+            # calibrates afc_bowden_length instead.
+            if (lane.is_direct_hub()
+                or getattr(lane.hub_obj, "use_dist_hub", False)):
+                success, msg, dist = self.calibrate_bowden(lane, self.calibration_step, 1.0, gcmd)
+            else:
+                success, msg, dist = self.calibrate_lane(lane, 1.0, gcmd)
+            if not success:
+                self._restore_hub_calibration_load_to_hub()
+                reset_lane = lane.hub_obj.state if lane.hub_obj is not None else False
+                self.afc.function._afc_cali_fail(
+                    cali=lane.name, dis=abs(dist), reset_lane=(dist != 0 and reset_lane),
+                    title="Hub Calibration Failed", fail_message=msg, gcmd=gcmd)
+                return
+            calibrated.append(lane.name)
+
+        self._restore_hub_calibration_load_to_hub()
+        self.afc.function._afc_cali_comp(", ".join(calibrated), "Hub Calibration", "", gcmd=gcmd)
+
+    cmd_AFC_ACE_CALIBRATE_HUB_CANCEL_help = (
+        "Cancel the hub calibration wizard and restore load_to_hub")
+    cmd_AFC_ACE_CALIBRATE_HUB_CANCEL_options = {"UNIT": {"type": "string", "default": ""}}
+    def cmd_AFC_ACE_CALIBRATE_HUB_CANCEL(self, gcmd: GCodeCommand) -> None:
+        """
+        Cancel the hub calibration wizard after lanes have been ejected,
+        restoring load_to_hub without running calibration.
+
+        Usage
+        -------
+        `AFC_ACE_CALIBRATE_HUB_CANCEL UNIT=<unit>`
+        """
+        self._restore_hub_calibration_load_to_hub()
+        AFCprompt(gcmd, self.logger).p_end()
 
     cmd_AFC_ACE_STATUS_help = "Query ACE hardware status"
     def cmd_AFC_ACE_STATUS(self, gcmd: GCodeCommand) -> None:
@@ -4410,29 +4629,42 @@ class afcACE(afcUnit):
         distance = coarse_fed
         self.logger.info(f"ACE hub calibrate: trigger at {distance:.1f}mm")
 
-        # Retract to where the measurement started, so a repeat run or a bowden
-        # calibration of this unstaged lane measures from the same point.
-        try:
-            self._wait_for_ace_ready()
-            self._ace.unwind_filament(slot, distance, self.retract_speed)
-            self._wait_for_feed_complete(slot, distance, self.retract_speed)
-        except Exception as e:
-            self.logger.error(f"ACE hub calibrate: retract failed: {e}")
+        # The commanded feed's first stage_initial_dist mm is dead travel taking
+        # up gripping slack before the filament actually starts toward the hub,
+        # so the real measured distance is net of that.
+        measured = max(distance - self.stage_initial_dist, 0.0)
 
         margin = hub.hub_clear_move_dis
-        new_dist = round(distance - margin, 2)
+        new_dist = round(measured - margin, 2)
         if new_dist <= 0:
-            msg = (f"Hub sensor triggered at {distance:.1f}mm, which is not past the hub's "
+            # Retract all the way back to where the measurement started, so a
+            # repeat run or a bowden calibration of this unstaged lane measures
+            # from the same point.
+            try:
+                self._wait_for_ace_ready()
+                self._ace.unwind_filament(slot, distance, self.retract_speed)
+                self._wait_for_feed_complete(slot, distance, self.retract_speed)
+            except Exception as e:
+                self.logger.error(f"ACE hub calibrate: retract failed: {e}")
+            msg = (f"Hub sensor triggered at {measured:.1f}mm, which is not past the hub's "
                    f"hub_clear_move_dis of {margin}mm. dist_hub was not changed.")
-            return False, msg, distance
+            return False, msg, measured
 
         old_dist = cur_lane.dist_hub
         cal_msg = f'\n dist_hub: New: {new_dist} Old: {old_dist}'
         cur_lane.dist_hub = new_dist
         self.afc.function.ConfigRewrite(cur_lane.fullname, "dist_hub", new_dist, cal_msg)
 
+        # Calibration succeeded, so there's no need to undo the full move: just
+        # retract clear of the hub sensor instead of all the way back to start.
         if margin:
-            msg = (f"dist_hub calibration: {new_dist}mm, hub sensor at {distance:.1f}mm less "
+            try:
+                self._wait_for_ace_ready()
+                self._ace.unwind_filament(slot, margin, self.retract_speed)
+                self._wait_for_feed_complete(slot, margin, self.retract_speed)
+            except Exception as e:
+                self.logger.error(f"ACE hub calibrate: retract failed: {e}")
+            msg = (f"dist_hub calibration: {new_dist}mm, hub sensor at {measured:.1f}mm less "
                    f"{margin}mm hub_clear_move_dis (was {old_dist}mm)")
         else:
             msg = f"dist_hub calibration: {new_dist}mm (was {old_dist}mm)"
