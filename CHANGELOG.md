@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [11-28-2026]
+### Fixed
+- ACE lane calibration for a lane with a hub sensor failed once load_to_hub staged it right after prep. Calibrating that lane (or "All lanes") now ejects the selected lane(s), prompts to fully remove and reinsert filament, then runs calibration once Continue is pressed.
+
 ## [11-27-2026]
 ### Added
 - Installer now support EMU-C boards.
