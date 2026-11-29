@@ -4600,8 +4600,6 @@ class TestAfcACECalibrateLane:
             (("AFC_lane lane0", "dist_hub", 50.0, "\n dist_hub: New: 50.0 Old: 60"), {})]
         assert unit.logger.messages == [
             ("raw", "Calibrating dist_hub for lane0 (max 4000mm in 50.0mm steps)"),
-            ("info", "ACE hub calibrate: lane0 is not staged, so the measurement starts "
-                     "at the filament tip's current position in the unit"),
             ("info", "ACE hub calibrate: coarse trigger at 50.0mm"),
             ("info", "ACE hub calibrate: trigger at 50.0mm")]
 
@@ -6409,8 +6407,6 @@ class TestAfcACECmdAFCACECalibrateHub:
             (("AFC_lane lane0", "dist_hub", 50.0, "\n dist_hub: New: 50.0 Old: 60"), {})]
         assert unit.logger.messages == [
             ("raw", "Calibrating dist_hub for lane0 (max 4000mm in 50.0mm steps)"),
-            ("info", "ACE hub calibrate: lane0 is not staged, so the measurement starts "
-                     "at the filament tip's current position in the unit"),
             ("info", "ACE hub calibrate: coarse trigger at 50.0mm"),
             ("info", "ACE hub calibrate: trigger at 50.0mm")]
 
@@ -9435,8 +9431,6 @@ class TestAfcACECalibrateHubInner:
             (("AFC_lane lane1", "dist_hub", 50.0, "\n dist_hub: New: 50.0 Old: 10.0"), {})]
         assert unit.printer.logger.messages == [
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 50.0mm steps)"),
-            ("info", "ACE hub calibrate: lane1 is not staged, so the measurement starts "
-                     "at the filament tip's current position in the unit"),
             ("info", "ACE hub calibrate: coarse trigger at 50.0mm"),
             ("info", "ACE hub calibrate: trigger at 50.0mm")]
 
@@ -9463,8 +9457,6 @@ class TestAfcACECalibrateHubInner:
             ("feed_filament", {"index": 0, "length": 60.0, "speed": 100.0})]
         assert unit.printer.logger.messages == [
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 60.0mm steps)"),
-            ("info", "ACE hub calibrate: lane1 is not staged, so the measurement starts "
-                     "at the filament tip's current position in the unit"),
             ("info", "ACE hub calibrate: coarse trigger at 120.0mm"),
             ("info", "ACE hub calibrate: trigger at 120.0mm")]
 
@@ -9527,8 +9519,6 @@ class TestAfcACECalibrateHubInner:
                                                         "speed": 100.0, "mode": "normal"})
         assert unit.printer.logger.messages == [
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 60.0mm steps)"),
-            ("info", "ACE hub calibrate: lane1 is not staged, so the measurement starts "
-                     "at the filament tip's current position in the unit"),
             ("info", "ACE hub calibrate: coarse trigger at 120.0mm"),
             ("info", "ACE hub calibrate: trigger at 120.0mm")]
 
@@ -9551,8 +9541,6 @@ class TestAfcACECalibrateHubInner:
         assert unit.printer.afc.function.ConfigRewrite.calls == []
         assert unit.printer.logger.messages == [
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 60.0mm steps)"),
-            ("info", "ACE hub calibrate: lane1 is not staged, so the measurement starts "
-                     "at the filament tip's current position in the unit"),
             ("info", "ACE hub calibrate: coarse trigger at 60.0mm"),
             ("info", "ACE hub calibrate: trigger at 60.0mm")]
 
@@ -9575,8 +9563,6 @@ class TestAfcACECalibrateHubInner:
         assert unit.printer.afc.function.ConfigRewrite.calls == []
         assert unit.printer.logger.messages == [
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 60.0mm steps)"),
-            ("info", "ACE hub calibrate: lane1 is not staged, so the measurement starts "
-                     "at the filament tip's current position in the unit"),
             ("info", "ACE hub calibrate: coarse trigger at 120.0mm"),
             ("info", "ACE hub calibrate: trigger at 120.0mm"),
             ("error", "ACE hub calibrate: retract failed: unwind boom")]
@@ -9598,9 +9584,7 @@ class TestAfcACECalibrateHubInner:
                                  "mode": "normal"})]
         assert unit.printer.afc.function.ConfigRewrite.calls == []
         assert unit.printer.logger.messages == [
-            ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 4000.0mm steps)"),
-            ("info", "ACE hub calibrate: lane1 is not staged, so the measurement starts "
-                     "at the filament tip's current position in the unit")]
+            ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 4000.0mm steps)")]
 
     def test_failed_feed_ends_the_pass(self):
         unit = self._unit()
@@ -9619,8 +9603,6 @@ class TestAfcACECalibrateHubInner:
         assert len(wire.moves()) == 1
         assert unit.printer.logger.messages == [
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 50.0mm steps)"),
-            ("info", "ACE hub calibrate: lane1 is not staged, so the measurement starts "
-                     "at the filament tip's current position in the unit"),
             ("error", "ACE hub calibrate: feed failed: FORBIDDEN")]
 
     def test_no_trigger_retract_failure_is_logged(self):
@@ -9634,8 +9616,6 @@ class TestAfcACECalibrateHubInner:
         assert result[0] is False
         assert unit.printer.logger.messages == [
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 4000.0mm steps)"),
-            ("info", "ACE hub calibrate: lane1 is not staged, so the measurement starts "
-                     "at the filament tip's current position in the unit"),
             ("error", "ACE hub calibrate: retract failed: unwind boom")]
 
     def test_triggered_retract_failure_is_still_a_success(self):
@@ -9657,8 +9637,6 @@ class TestAfcACECalibrateHubInner:
         assert lane.dist_hub == 80.0
         assert unit.printer.logger.messages == [
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 60.0mm steps)"),
-            ("info", "ACE hub calibrate: lane1 is not staged, so the measurement starts "
-                     "at the filament tip's current position in the unit"),
             ("info", "ACE hub calibrate: coarse trigger at 120.0mm"),
             ("info", "ACE hub calibrate: trigger at 120.0mm"),
             ("error", "ACE hub calibrate: retract failed: unwind boom")]
@@ -9712,8 +9690,6 @@ class TestAfcACECalibrateHubInnerClearMove:
                                                         "speed": 100.0, "mode": "normal"})
         assert unit.printer.logger.messages == [
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 60.0mm steps)"),
-            ("info", "ACE hub calibrate: lane1 is not staged, so the measurement starts "
-                     "at the filament tip's current position in the unit"),
             ("info", "ACE hub calibrate: coarse trigger at 120.0mm"),
             ("info", "ACE hub calibrate: trigger at 120.0mm")]
 
@@ -9733,8 +9709,6 @@ class TestAfcACECalibrateHubInnerClearMove:
                                                         "speed": 100.0, "mode": "normal"})
         assert unit.printer.logger.messages == [
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 60.0mm steps)"),
-            ("info", "ACE hub calibrate: lane1 is not staged, so the measurement starts "
-                     "at the filament tip's current position in the unit"),
             ("info", "ACE hub calibrate: coarse trigger at 120.0mm"),
             ("info", "ACE hub calibrate: trigger at 120.0mm")]
 
@@ -9755,8 +9729,6 @@ class TestAfcACECalibrateHubInnerClearMove:
                                                         "speed": 100.0, "mode": "normal"})
         assert unit.printer.logger.messages == [
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 60.0mm steps)"),
-            ("info", "ACE hub calibrate: lane1 is not staged, so the measurement starts "
-                     "at the filament tip's current position in the unit"),
             ("info", "ACE hub calibrate: coarse trigger at 120.0mm"),
             ("info", "ACE hub calibrate: trigger at 120.0mm")]
 

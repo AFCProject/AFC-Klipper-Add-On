@@ -1271,11 +1271,11 @@ class AFCLane:
 
         :return bool: True when the lane is loaded
         """
-        if ((self.unit_obj is not None
-             and self.unit_obj.lane_load_state_follows_staging(self))
-            or (self.hub_obj is not None
-                and hasattr(self.hub_obj, 'is_virtual_pin')
-                and self.hub_obj.is_virtual_pin())):
+        if ((self.hub_obj is not None
+            and hasattr(self.hub_obj, 'is_virtual_pin')
+            and self.hub_obj.is_virtual_pin())
+            or (self.unit_obj is not None
+                and self.unit_obj.lane_load_state_follows_staging(self))):
             return self.loaded_to_hub
         else:
             return bool(self._load_state)

@@ -4593,8 +4593,6 @@ class afcACE(afcUnit):
 
         self.logger.raw(f'Calibrating dist_hub for {cur_lane.name} '
                         f'(max {max_distance}mm in {step}mm steps)')
-        self.logger.info(f"ACE hub calibrate: {cur_lane.name} is not staged, so the measurement "
-                         "starts at the filament tip's current position in the unit")
 
         coarse_fed = 0.0
         triggered = False
