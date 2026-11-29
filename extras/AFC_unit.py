@@ -352,15 +352,10 @@ class afcUnit:
 
         # Create buttons for each lane and group every 4 lanes together
         for lane in self.lanes.values():
-            if (lane.load_state
+            if (self.lane_ready_for_lane_calibration(lane)
                 and not lane.tool_loaded):
                 button_label = "{}".format(lane)
-                # Do a bowden length calibration for direct hubs, dist_hub length gets set properly this way
-                if (lane.is_direct_hub()
-                    or getattr(lane.hub_obj, "use_dist_hub", False)):
-                    button_command = "CALIBRATE_AFC BOWDEN={}".format(lane)
-                else:
-                    button_command = "CALIBRATE_AFC LANE={}".format(lane)
+                button_command = self.lane_calibration_command(lane)
                 button_style = "primary" if index % 2 == 0 else "secondary"
                 group_buttons.append((button_label, button_command, button_style))
 
@@ -375,7 +370,7 @@ class afcUnit:
 
         total_buttons = sum(len(group) for group in buttons)
         if total_buttons > 1:
-            all_lanes = [('All lanes', 'CALIBRATE_AFC LANE=all UNIT={}'.format(self.name), 'default')]
+            all_lanes = [('All lanes', self.lane_calibration_all_command(), 'default')]
         else:
             all_lanes = None
         if total_buttons == 0:
@@ -899,10 +894,53 @@ class afcUnit:
         """
         lanes = None
         if self._eject_to_calibrate:
-            lanes = [ lane.name for lane in self.lanes.values() if (lane.load_state
-                                                                    and lane.calibrated_lane
-                                                                    and not lane.tool_loaded)]
+            lanes = [ lane.name for lane in self.lanes.values()
+                      if (self.lane_ready_for_lane_calibration(lane)
+                          and lane.calibrated_lane
+                          and not lane.tool_loaded)]
         return lanes
+
+    def lane_load_state_follows_staging(self, lane: AFCLane) -> bool:
+        """
+        Whether a lane's `load_state` is its staged (`loaded_to_hub`) flag on every hub type,
+        instead of its load sensor on a real hub. Units whose lanes have no load sensor
+        override this.
+
+        :param lane: Lane to check
+        :return bool: True when `load_state` follows `loaded_to_hub`
+        """
+        return False
+
+    def lane_ready_for_lane_calibration(self, lane: AFCLane) -> bool:
+        """
+        Whether a lane is in position for a dist_hub (lane) calibration. Units whose lanes
+        must start somewhere other than the load sensor override this.
+
+        :param lane: Lane to check
+        :return bool: True when the lane's load sensor sees filament
+        """
+        return lane.load_state
+
+    def lane_calibration_command(self, lane: AFCLane) -> str:
+        """
+        gcode command a UNIT_LANE_CALIBRATION button runs for this lane. Units
+        whose calibration needs its own flow override this.
+
+        :param lane: Lane the button is for
+        :return str: gcode command string
+        """
+        if (lane.is_direct_hub()
+            or getattr(lane.hub_obj, "use_dist_hub", False)):
+            return f"CALIBRATE_AFC BOWDEN={lane.name}"
+        return f"CALIBRATE_AFC LANE={lane.name}"
+
+    def lane_calibration_all_command(self) -> str:
+        """
+        gcode command the "All lanes" button in UNIT_LANE_CALIBRATION runs.
+
+        :return str: gcode command string
+        """
+        return f"CALIBRATE_AFC LANE=all UNIT={self.name}"
 
     def get_td1_data(self, cur_lane: AFCLane, compare_time: datetime, ignore_time: bool=False, *,
                      gcmd: AFCGcmd) -> bool:
