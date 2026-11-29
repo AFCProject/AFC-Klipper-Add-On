@@ -4279,7 +4279,10 @@ class TestLoadToToolEnd:
         :param triggers_after: number of moves before `tool_end` triggers, None for never
         :return tuple: afc, lane and extruder
         """
-        afc = _make_afc()
+        from tests.conftest import MockConfig, MockLogger, MockPrinter
+        afc_obj = afc(MockConfig(name="AFC", printer=MockPrinter()))
+        afc_obj.logger = MockLogger()
+        afc_obj.afcDeltaTime = MagicMock()
         lane = MagicMock()
         lane.name = "lane1"
         lane.short_move_dis = 10.0
@@ -4294,9 +4297,9 @@ class TestLoadToToolEnd:
                 and len(moves) >= triggers_after):
                 extruder.tool_end_state = True
 
-        afc.move_e_pos = MagicMock(side_effect=_move)
-        afc.function.in_print.return_value = False
-        return afc, lane, extruder
+        afc_obj.move_e_pos = MagicMock(side_effect=_move)
+        afc_obj.function.in_print.return_value = False
+        return afc_obj, lane, extruder
 
     @staticmethod
     def _failure_message(lane_name, in_print):
@@ -4357,6 +4360,7 @@ class TestLoadToToolEnd:
         assert afc.move_e_pos.call_count == 16
         afc.error.handle_lane_failure.assert_called_once_with(
             lane, self._failure_message("lane1", in_print=False), gcmd=gcmd)
+        assert afc.logger.messages == []
 
     def test_failure_in_print_adds_resume_hint(self):
         gcmd = MagicMock()
@@ -4368,6 +4372,7 @@ class TestLoadToToolEnd:
         assert result is False
         afc.error.handle_lane_failure.assert_called_once_with(
             lane, self._failure_message("lane1", in_print=True), gcmd=gcmd)
+        assert afc.logger.messages == []
 
 
 class TestLoadSequenceToolStartVirtualSkip:

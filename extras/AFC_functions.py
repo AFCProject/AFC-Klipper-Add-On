@@ -1401,14 +1401,15 @@ class afcFunction:
         """
         Clears tool_stn calibration session state, ending the session so a
         new AFC_TOOL_STN_CALIBRATION call starts fresh. Turns the buffer back on if
-        calibration turned it off and the lane is still loaded.
+        calibration turned it off and the lane is still loaded, keeping the fault sensitivity
+        the load left it with.
         """
         if self.stn_calibration_buffer_off:
             lane = (self.afc.lanes.get(self.stn_calibration_lane)
                     if self.stn_calibration_lane is not None else None)
             if (lane is not None
                 and self.afc.current == lane.name):
-                lane.enable_buffer(disable_fault=True)
+                lane.enable_buffer()
         self.stn_calibration_buffer_off = False
         self.stn_calibration_active = False
         self.stn_calibration_distance = 0.0
@@ -2452,12 +2453,18 @@ class afcFunction:
             if buffer_off:
                 lane.disable_buffer()
             # Start where a full load of this lane starts its tool_stn move
-            if (lane.tool_stn_starts_at_tool_end()
-                and not self.afc.load_to_tool_end(lane, extruder, gcmd=gcmd)):
-                # The lane stays loaded, so turn the buffer back on as other exits do
-                if buffer_off:
-                    lane.enable_buffer(disable_fault=True)
-                return
+            started = False
+            try:
+                if (lane.tool_stn_starts_at_tool_end()
+                    and not self.afc.load_to_tool_end(lane, extruder, gcmd=gcmd)):
+                    return
+                started = True
+            finally:
+                # A failed or raised tool_end stage leaves the lane loaded, so turn the buffer
+                # back on as the other exits do
+                if (buffer_off
+                    and not started):
+                    lane.enable_buffer()
 
             self.stn_calibration_active = True
             self.stn_calibration_buffer_off = buffer_off
