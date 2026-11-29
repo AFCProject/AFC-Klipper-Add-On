@@ -2212,6 +2212,11 @@ class afcACE(afcUnit):
         state = self._reactive_assist_state
         if state is None:
             return self.afc.reactor.NEVER
+        if not (self._ace
+                and self._ace.connected):
+            # Skip this poll rather than binding a move method on a disconnected
+            # or torn-down _ace, same as _reactive_pulse's own connection check.
+            return eventtime + self.reactive_unwind_poll_interval
         current = self.afc.function.get_extruder_pos(eventtime)
         moved = current - state["baseline"]
         slot = state["slot"]
