@@ -1264,9 +1264,18 @@ class AFCLane:
 
     @property
     def load_state(self) -> bool:
-        if (self.hub_obj is not None
+        """
+        Whether the lane holds filament ready to load. On a virtual hub, or when the unit says
+        its lanes' load state follows staging, this is `loaded_to_hub`; otherwise it is the load
+        sensor.
+
+        :return bool: True when the lane is loaded
+        """
+        if ((self.hub_obj is not None
             and hasattr(self.hub_obj, 'is_virtual_pin')
-            and self.hub_obj.is_virtual_pin()):
+            and self.hub_obj.is_virtual_pin())
+            or (self.unit_obj is not None
+                and self.unit_obj.lane_load_state_follows_staging(self))):
             return self.loaded_to_hub
         else:
             return bool(self._load_state)
@@ -1902,6 +1911,29 @@ class AFCLane:
             and hasattr(fila_tool_start, 'runout_buttun_state')):
             return bool(fila_tool_start.runout_buttun_state)
         return self.extruder_obj.tool_start_state
+
+    def uses_standard_load(self) -> bool:
+        """
+        Whether this lane loads through `load_sequence`'s standard path, rather than a
+        `custom_load_cmd` or its unit's own `unit_load_lane`.
+
+        :return bool: True when the standard load path is used
+        """
+        return (not self.custom_load_cmd
+                and not hasattr(self.unit_obj, "unit_load_lane"))
+
+    def tool_stn_starts_at_tool_end(self) -> bool:
+        """
+        Whether a full load of this lane starts its `tool_stn` move where the `tool_end` stage
+        stops.
+
+        Only the standard load path steps to `tool_end`. A unit's own `unit_load_lane` counts
+        `tool_stn` from the toolhead sensor, and a `custom_load_cmd` replaces the load entirely.
+
+        :return bool: True when `tool_end` is configured and the standard load path is used
+        """
+        return (bool(self.extruder_obj.tool_end)
+                and self.uses_standard_load())
 
     def get_toolhead_endstop(self) -> str:
         """

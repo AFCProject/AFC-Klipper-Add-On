@@ -86,10 +86,12 @@ def _make_real_spool():
     """Build a real AFCSpool via its actual __init__, for tests that need
     clear_values() to run for real rather than as a mocked call."""
     from extras.AFC_spool import AFCSpool
-    from tests.conftest import MockConfig, MockPrinter
+    from tests.conftest import MockAFC, MockConfig, MockPrinter
 
     config = MockConfig(printer=MockPrinter())
-    return AFCSpool(config)
+    spool = AFCSpool(config)
+    spool.afc = MockAFC()
+    return spool
 
 
 # ── Class constants ───────────────────────────────────────────────────────────
