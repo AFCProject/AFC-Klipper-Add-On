@@ -174,6 +174,7 @@ class afcFunction:
         self.stn_calibration_original: float = 0.0
         self.stn_calibration_extruder: Optional[str] = None
         self.stn_calibration_lane: Optional[str] = None
+        self.stn_calibration_buffer_off: bool = False
         self.button_calibration_active: bool = False
         self.button_calibration_queue: List[AFCButton] = []
         self.button_calibration_stage: str = ""
@@ -1400,8 +1401,17 @@ class afcFunction:
     def _reset_stn_calibration_values(self) -> None:
         """
         Clears tool_stn calibration session state, ending the session so a
-        new AFC_TOOL_STN_CALIBRATION call starts fresh.
+        new AFC_TOOL_STN_CALIBRATION call starts fresh. Turns the buffer back on if
+        calibration turned it off and the lane is still loaded, keeping the fault sensitivity
+        the load left it with.
         """
+        if self.stn_calibration_buffer_off:
+            lane = (self.afc.lanes.get(self.stn_calibration_lane)
+                    if self.stn_calibration_lane is not None else None)
+            if (lane is not None
+                and self.afc.current == lane.name):
+                lane.enable_buffer()
+        self.stn_calibration_buffer_off = False
         self.stn_calibration_active = False
         self.stn_calibration_distance = 0.0
         self.stn_calibration_original = 0.0
@@ -2371,7 +2381,9 @@ class afcFunction:
     }
     def cmd_AFC_TOOL_STN_CALIBRATION(self, gcmd: GCodeCommand) -> None:
         """
-        Measure tool_stn from the extruder gears or sensor to the nozzle.
+        Measure tool_stn to the nozzle from where a full load starts it: where the load stops
+        after `tool_end` triggers when the lane's load steps to it, otherwise the extruder gears
+        or sensor.
 
         Usage
         -------
@@ -2435,8 +2447,28 @@ class afcFunction:
                     return
             finally:
                 prompt.p_end()
+            # A full load makes its tool_end and tool_stn moves with the buffer off and enables
+            # it afterwards. The buffer's multiplier changes how far the lane pushes the tip
+            # until the extruder gears grip it, so calibrate with the buffer off as well.
+            buffer_off = lane.uses_standard_load()
+            if buffer_off:
+                lane.disable_buffer()
+            # Start where a full load of this lane starts its tool_stn move
+            started = False
+            try:
+                if (lane.tool_stn_starts_at_tool_end()
+                    and not self.afc.load_to_tool_end(lane, extruder, gcmd=gcmd)):
+                    return
+                started = True
+            finally:
+                # A failed or raised tool_end stage leaves the lane loaded, so turn the buffer
+                # back on as the other exits do
+                if (buffer_off
+                    and not started):
+                    lane.enable_buffer()
 
             self.stn_calibration_active = True
+            self.stn_calibration_buffer_off = buffer_off
             self.stn_calibration_distance = 0.0
             self.stn_calibration_original = extruder.tool_stn
             self.stn_calibration_extruder = extruder_name
@@ -2500,7 +2532,16 @@ class afcFunction:
 
                 text = f"Loading {lane.name} into toolhead"
                 prompt.create_custom_p("Loading Lane", text, None, False, None, None)
-                if not self.afc.TOOL_LOAD(lane, restore_temp=False, gcmd=gcmd):
+                try:
+                    reloaded = self.afc.TOOL_LOAD(lane, restore_temp=False, gcmd=gcmd)
+                except Exception:
+                    # A raise after the load, such as from post_load_macro, leaves the lane
+                    # loaded with the buffer on
+                    if (self.stn_calibration_buffer_off
+                        and self.afc.current == lane.name):
+                        lane.disable_buffer()
+                    raise
+                if not reloaded:
                     extruder._update_tool_stn(self.stn_calibration_original)
                     self._reset_stn_calibration_values()
                     prompt.p_end()
@@ -2508,6 +2549,9 @@ class afcFunction:
                         f"Lane '{lane_name}' did not reload; the original tool_stn was restored.",
                         pause=False, gcmd=gcmd)
                     return
+                # The full load enabled the buffer; keep it off until calibration ends
+                if self.stn_calibration_buffer_off:
+                    lane.disable_buffer()
                 self.afc.restore_pos()
                 # Following command is needed just in case someone has AFC setup to restore temperature
                 # after loading/unloading
@@ -2538,7 +2582,10 @@ class afcFunction:
         footer = [("Cancel", command + " CANCEL=1", "secondary"),
                   ("Unload & Reload", command + " TEST=1", "info"),
                   ("Save", command + " SAVE=1", "primary")]
-        text = (f"{error_text}Moved {self.stn_calibration_distance:.3f}mm from the extruder gears or sensor.\n"
+        start = ("where the load stopped after tool_end triggered"
+                 if lane.tool_stn_starts_at_tool_end()
+                 else "the extruder gears or sensor")
+        text = (f"{error_text}Moved {self.stn_calibration_distance:.3f}mm from {start}.\n"
                 "Move forward slowly until filament just reaches the nozzle without extruding. "
                 "Use Unload & Reload to test the value, then adjust or save it.")
         prompt.create_custom_p("tool_stn Calibration", text, None, False, groups, footer)
