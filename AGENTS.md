@@ -62,7 +62,7 @@
    directly bypasses that check and can deadlock Klipper or raise
    `CommandError` depending on whether the mutex happens to be held.
    `AFC.run_script`'s `gcmd` parameter is required and must be a real
-   `GCodeCommand`, or one of two literal strings (never `None`, never
+   `GCodeCommand`, or one of three literal strings (never `None`, never
    defaulted):
   - `"callback"` — a true async context with no held mutex: hardware/sensor
     callbacks, reactor timers, deferred HTTP/moonraker completion lambdas.
@@ -81,17 +81,25 @@
     merely happens to run while something else holds the mutex), can
     still fail a later recursive `run_script` call through the resulting
     legacy context.
+  - `"force_acquire"` — the same true-async, no-held-mutex context as
+    `"callback"`, but for a call site where plain `"callback"` could fall
+    through to the unsafe `run_script_from_command` legacy path on older
+    Kalico/Klipper that doesn't accept a gcmd there. Forces the always-
+    acquire-fresh `gcode.run_script()` path unconditionally instead.
+    Verify this with the same rigor as `"sub_command"`'s nesting claim,
+    rather than reaching for it as a default fix whenever `"callback"`
+    doesn't behave as expected.
 
    Thread the real `gcmd` through every method in the call chain down to
    `run_script` wherever a real command context is available (every `cmd_*`
    handler, and anything reachable synchronously from one). **The literal
-   `"callback"` or `"sub_command"` may only originate inside the actual
-   callback/event-handler function itself** (the function Klipper/Kalico
-   registers directly as a hardware/sensor callback, reactor timer
-   callback, deferred HTTP/moonraker completion lambda, or
+   `"callback"`, `"sub_command"`, or `"force_acquire"` may only originate
+   inside the actual callback/event-handler function itself** (the function
+   Klipper/Kalico registers directly as a hardware/sensor callback, reactor
+   timer callback, deferred HTTP/moonraker completion lambda, or
    `register_event_handler` target) **and must then be threaded down from
    there**, exactly like a real `gcmd` is threaded down from a `cmd_*`
-   handler. Never hardcode either literal inside an intermediate or
+   handler. Never hardcode any of these literals inside an intermediate or
    "ending" helper method partway down the chain, and never write a
    fallback like `gcmd if gcmd is not None else "callback"` — both let a
    method get called from a real synchronous context while still passing
@@ -99,10 +107,30 @@
    chain that isn't the callback/event-handler itself and isn't a `cmd_*`
    handler takes `gcmd: AFCGcmd` (the shared type alias defined once in
    `extras/AFC_utils.py` as `Union[GCodeCommand, Literal["callback",
-   "sub_command"]]`, imported from there rather than spelled out inline)
-   as a required parameter it only ever passes through, never originates.
+   "sub_command", "force_acquire"]]`, imported from there rather than
+   spelled out inline) as a required parameter it only ever passes
+   through, never originates.
 - **Keep comments short and succinct** — Keep comments succinct and to the point.
    They should only be used when the code does not adequately explain itself.
+- **Avoid parentheticals in comments and docstrings**: write the aside as its
+   own clause instead of tucking it in parentheses. Use sparingly, only when a
+   true aside (a cross-reference, a unit, an acronym expansion) can't be
+   folded into the sentence without hurting readability.
+
+   ```python
+   # Bad
+   # Also resyncs AFC's T(n) mapping (a no-op on non-snapmaker printers).
+
+   # Good
+   # Also resyncs AFC's T(n) mapping, which does nothing on non-snapmaker printers.
+   ```
+- **Don't document where a method is called from**: a comment or docstring
+   should describe what the code does and why, not name its callers ("called
+   from PREP", "runs as X's callback", "shared by Y and Z"). Caller lists rot
+   as the codebase evolves and a new caller is added without updating the
+   comment; `grep`/an IDE's "find references" already answers that question
+   accurately. Explain non-obvious call-time constraints, such as needing to
+   run off the gcode mutex, without naming who happens to call it today.
 - **No decorative dashes on section-divider comments** — write `# Calibration
    commands` rather than `# ── Calibration commands ──`. The label alone is
    enough; drop the surrounding dashes/banner characters.
