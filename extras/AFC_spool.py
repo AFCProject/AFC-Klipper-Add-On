@@ -64,6 +64,9 @@ class AFCSpool:
         # to the lane currently holding it.
         self._pending_lane_mapping_prompts: dict[str, AFCLane] = {}
         self._pending_lane_mapping_colors: dict[str, Optional[str]] = {}
+        # Lanes already confirmed as a destination by a completed lane-mapping prompt in
+        # the current single-mapping batch, so a later pick can't silently move them again.
+        self._confirmed_single_mapping_destinations: set[str] = set()
 
         # Temporary status variables
         self.next_spool_id: Optional[int] = None
@@ -126,6 +129,9 @@ class AFCSpool:
             self.gcode.register_command("AFC_SNAPMAKER_SELECT_LANE_MAP",
                                         self.cmd_AFC_SNAPMAKER_SELECT_LANE_MAP,
                                         desc=self.cmd_AFC_SNAPMAKER_SELECT_LANE_MAP_help)
+            self.gcode.register_command("AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING",
+                                        self.cmd_AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING,
+                                        desc=self.cmd_AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING_help)
 
     def register_lane_macros(self, lane_obj: AFCLane) -> None:
         """
@@ -256,6 +262,7 @@ class AFCSpool:
         if self._pending_lane_mapping_prompts:
             self._pending_lane_mapping_prompts = {}
             self._pending_lane_mapping_colors = {}
+            self._confirmed_single_mapping_destinations = set()
             AFCprompt(None, self.logger).p_end()
 
         self.sync_extruder_map_table()
@@ -512,7 +519,9 @@ class AFCSpool:
         ) -> None:
         """
         Pause the print and queue a lane-pick dialog per T(n), rather than adopting an
-        oversized change set automatically.
+        oversized change set automatically. Offers to switch to multiple mapping up
+        front instead, before any lane is picked, if single-mapping mode doesn't have
+        enough loaded lanes to cover every changed T(n) in this batch.
 
         :param changes: pending (map_cmd, cur_lane, default_lane, extruder_index,
             target_extruder, expected_color) resolutions from
@@ -524,10 +533,35 @@ class AFCSpool:
         changes = sorted(changes, key=lambda change: natural_sort_key(change[0]))
         self._pending_lane_mapping_prompts = {}
         self._pending_lane_mapping_colors = {}
+        self._confirmed_single_mapping_destinations = set()
         for map_cmd, cur_lane, _new_lane, _index, _target_extruder, color in changes:
             self._pending_lane_mapping_prompts[map_cmd] = cur_lane
             self._pending_lane_mapping_colors[map_cmd] = color
         self.afc.run_script("PAUSE", gcmd=gcmd)
+
+        eligible_count = sum(1 for lane in self.afc.lanes.values()
+                             if self._lane_eligible_for_mapping_prompt(lane))
+        if (not self.enable_multiple_mapping
+            and eligible_count < len(changes)):
+            self.logger.warning(
+                f"{len(changes)} T(n) mappings were changed from the printer's screen or "
+                f"slicer, but only {eligible_count} loaded lanes are available: "
+                "single-mapping mode doesn't have enough lanes to cover all of them.")
+            text = (
+                f"{len(changes)} T(n) mappings were changed, but only {eligible_count} "
+                "loaded lanes are available. Single-mapping mode doesn't have enough lanes "
+                "to cover all of them. Switch to multiple mapping to continue, or cancel "
+                "this print."
+            )
+            footer_buttons = [
+                ("Cancel", "CANCEL_PRINT", "warning"),
+                ("Switch to Multiple Mapping", "AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING",
+                 "primary"),
+            ]
+            AFCprompt(None, self.logger).create_custom_p(
+                "Not enough lanes for single mapping", text, None, False, None, footer_buttons)
+            return
+
         self._show_next_lane_mapping_prompt(None)
 
     def _lane_eligible_for_mapping_prompt(self, lane: AFCLane) -> bool:
@@ -543,7 +577,8 @@ class AFCSpool:
     def _show_next_lane_mapping_prompt(self, gcmd: Optional[GCodeCommand]) -> None:
         """
         Show the dialog for one remaining T(n), or close the prompt and resume once
-        all are resolved.
+        all are resolved. Offers to switch to multiple mapping instead if
+        single-mapping mode has run out of lanes to offer for this T(n).
 
         :param gcmd: command context to show the prompt through, or `None` when no real
             gcode command is available for this step
@@ -557,8 +592,26 @@ class AFCSpool:
         expected_color = self._pending_lane_mapping_colors.get(map_cmd)
         loaded_candidates = []
         for lane in self.afc.lanes.values():
-            if self._lane_eligible_for_mapping_prompt(lane):
+            if (self._lane_eligible_for_mapping_prompt(lane)
+                and (self.enable_multiple_mapping
+                     or lane.name not in self._confirmed_single_mapping_destinations)):
                 loaded_candidates.append(lane)
+
+        if (not loaded_candidates
+            and not self.enable_multiple_mapping):
+            self.logger.warning(
+                f"No loaded lane is left to offer for {map_cmd}: single-mapping mode "
+                "doesn't have enough lanes loaded to cover every changed T(n).")
+            text = (f"{map_cmd} has no loaded lane left to choose from in single-mapping "
+                   "mode. Switch to multiple mapping to continue, or cancel this print.")
+            footer_buttons = [
+                ("Cancel", "CANCEL_PRINT", "warning"),
+                ("Switch to Multiple Mapping", "AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING",
+                 "primary"),
+            ]
+            AFCprompt(gcmd, self.logger).create_custom_p(
+                f"No lane left for {map_cmd}", text, None, False, None, footer_buttons)
+            return
 
         prompt = AFCprompt(gcmd, self.logger)
         text = f"{map_cmd} was changed from the printer's screen or slicer. "
@@ -575,14 +628,20 @@ class AFCSpool:
             style = "primary" if index % 2 == 0 else "secondary"
             buttons.append((label, command, style))
 
-        prompt.create_custom_p(f"Select lane for {map_cmd}", text, buttons, True, None)
+        # A bare cancel=True button would only hide the dialog and leave the print
+        # paused with this batch still pending; cancelling the print instead lets
+        # snapmaker_sync_cb's print_stats:stop handler clear the batch for real.
+        footer_buttons = [("Cancel", "CANCEL_PRINT", "warning")]
+        prompt.create_custom_p(f"Select lane for {map_cmd}", text, buttons, False, None,
+                               footer_buttons)
 
     cmd_AFC_SNAPMAKER_SELECT_LANE_MAP_help = "Resolve a lane-mapping prompt from print start"
     def cmd_AFC_SNAPMAKER_SELECT_LANE_MAP(self, gcmd: GCodeCommand) -> None:
         """
         Resolve a pending lane-mapping prompt for one T(n), then show the next pending
         prompt or resume the print once none remain. Re-shows the same prompt instead
-        of advancing if the chosen lane no longer exists or isn't eligible.
+        of advancing if the chosen lane no longer exists, isn't eligible, or was already
+        confirmed as another T(n)'s destination in this single-mapping batch.
 
         Usage
         -----
@@ -599,15 +658,37 @@ class AFCSpool:
         if map_cmd not in self._pending_lane_mapping_prompts:
             return
         new_lane = self.afc.lanes.get(lane_name)
+        already_confirmed = (not self.enable_multiple_mapping
+                             and lane_name in self._confirmed_single_mapping_destinations)
         if (new_lane is None
-            or not self._lane_eligible_for_mapping_prompt(new_lane)):
+            or not self._lane_eligible_for_mapping_prompt(new_lane)
+            or already_confirmed):
             gcmd.respond_info(f"{lane_name} is not a valid lane for {map_cmd}, pick another.")
             self._show_next_lane_mapping_prompt(gcmd)
             return
         cur_lane = self._pending_lane_mapping_prompts.pop(map_cmd)
         self._pending_lane_mapping_colors.pop(map_cmd, None)
+        if not self.enable_multiple_mapping:
+            self._confirmed_single_mapping_destinations.add(new_lane.name)
         self._set_map(new_lane, cur_lane, map_cmd)
         self._show_next_lane_mapping_prompt(gcmd)
+
+    cmd_AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING_help = (
+        "Switch to multiple mapping and resume a stuck lane-mapping prompt")
+    def cmd_AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING(self, gcmd: GCodeCommand) -> None:
+        """
+        Enable multiple mapping, then resume the lane-mapping prompt that
+        single-mapping mode ran out of lanes for. Kept separate from
+        AFC_ENABLE_MULTIPLE_MAPPING itself, so that macro's own behavior
+        doesn't gain a side effect only this prompt button needs.
+
+        Usage
+        -----
+        `AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING`
+        """
+        self.afc.run_script("AFC_ENABLE_MULTIPLE_MAPPING ENABLE=1", gcmd=gcmd)
+        if self._pending_lane_mapping_prompts:
+            self._show_next_lane_mapping_prompt(gcmd)
 
     cmd_AFC_SET_SPOOL_TEMP_help = "Set spool temperatures for a lane"
     def cmd_AFC_SET_SPOOL_TEMP(self, gcmd: GCodeCommand) -> None:

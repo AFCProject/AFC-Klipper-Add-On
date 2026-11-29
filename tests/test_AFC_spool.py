@@ -464,6 +464,7 @@ class TestSnapmakerSyncCb:
         spool.sync_toolhead_filament = MagicMock()
         spool._pending_lane_mapping_prompts = {"T0": _make_lane("lane1")}
         spool._pending_lane_mapping_colors = {"T0": "#AABBCC"}
+        spool._confirmed_single_mapping_destinations = {"lane2"}
         with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
             mock_prompt = mock_prompt_cls.return_value
             spool.snapmaker_sync_cb()
@@ -471,6 +472,7 @@ class TestSnapmakerSyncCb:
         mock_prompt.p_end.assert_called_once()
         assert spool._pending_lane_mapping_prompts == {}
         assert spool._pending_lane_mapping_colors == {}
+        assert spool._confirmed_single_mapping_destinations == set()
         spool.sync_extruder_map_table.assert_called_once_with()
         spool.sync_toolhead_filament.assert_called_once_with()
 
@@ -1482,6 +1484,12 @@ class TestResyncAfcMappingFromExtruderMapTable:
         t4_change = next(change for change in changes if change[0] == "T4")
         assert t4_change[4].lane_loaded == "lane_new1"
         assert t4_change[5] == "#112233"
+        assert spool.logger.messages == [(
+            "warning",
+            f"{count} T(n) mappings were changed from the printer's screen or slicer, more than "
+            f"the {MAX_UNATTENDED_MAPPING_CHANGES} AFC will adopt automatically. Pausing so "
+            "T(n) macros can be correctly assigned to lanes via a popup prompt."
+        )]
 
     def test_expected_color_none_when_screen_extruder_index_out_of_range(self):
         """Independent coverage of the ternary's falsy side: no filament_color_rgba
@@ -1560,6 +1568,12 @@ class TestResyncAfcMappingFromExtruderMapTable:
         changes = spool._prompt_for_lane_mapping.call_args.args[0]
         assert len(changes) == 5
         assert {change[0] for change in changes} == {"T0", "T1", "T2", "T3", "T4"}
+        assert spool.logger.messages == [(
+            "warning",
+            f"5 T(n) mappings were changed from the printer's screen or slicer, more than "
+            f"the {MAX_UNATTENDED_MAPPING_CHANGES} AFC will adopt automatically. Pausing so "
+            "T(n) macros can be correctly assigned to lanes via a popup prompt."
+        )]
 
     def test_exactly_max_changes_applies_them_instead_of_cancelling(self):
         """count is a literal, independent of MAX_UNATTENDED_MAPPING_CHANGES: the current
@@ -1760,6 +1774,15 @@ class TestPromptForLaneMapping:
         spool._prompt_for_lane_mapping([self._make_change("T0", lane1)], gcmd="callback")
         assert spool._pending_lane_mapping_prompts == {"T0": lane1}
 
+    def test_clears_confirmed_destinations_from_any_earlier_batch(self):
+        """A fresh batch must start with no confirmed destinations carried
+        over from a previous resync's prompt sequence."""
+        spool = self._make()
+        spool._confirmed_single_mapping_destinations = {"stale_lane"}
+        lane1 = _make_lane("lane1")
+        spool._prompt_for_lane_mapping([self._make_change("T0", lane1)], gcmd="callback")
+        assert spool._confirmed_single_mapping_destinations == set()
+
     def test_populates_pending_colors_with_expected_color(self):
         spool = self._make()
         lane1 = _make_lane("lane1")
@@ -1775,8 +1798,93 @@ class TestPromptForLaneMapping:
 
     def test_shows_first_prompt_with_none_gcmd(self):
         spool = self._make()
+        # One loaded lane so eligible_count covers the one change below,
+        # keeping this test on the normal path rather than the separate
+        # "not enough lanes" prompt.
+        lane2 = _make_lane("lane2")
+        lane2.prep_state = True
+        lane2.load_state = True
+        spool.afc.lanes = {"lane2": lane2}
         spool._prompt_for_lane_mapping([self._make_change("T0", _make_lane("lane1"))],
                                        gcmd="callback")
+        spool._show_next_lane_mapping_prompt.assert_called_once_with(None)
+
+    def test_not_enough_lanes_in_single_mapping_mode_offers_switch_upfront(self):
+        """Independent coverage of the `eligible_count < len(changes)` operand:
+        two changed T(n) but only one loaded lane in single-mapping mode must
+        show the not-enough-lanes choice before any per-tool prompt, rather
+        than letting the user pick lanes one at a time until it runs out."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+        lane2 = _make_lane("lane2")
+        lane2.prep_state = True
+        lane2.load_state = True
+        spool.afc.lanes = {"lane2": lane2}
+        changes = [
+            self._make_change("T0", _make_lane("lane0")),
+            self._make_change("T1", _make_lane("lane1")),
+        ]
+        with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
+            mock_prompt = mock_prompt_cls.return_value
+            spool._prompt_for_lane_mapping(changes, gcmd="callback")
+        mock_prompt_cls.assert_called_once_with(None, spool.logger)
+        spool._show_next_lane_mapping_prompt.assert_not_called()
+        title, text, buttons, cancel, groups, footer_buttons = (
+            mock_prompt.create_custom_p.call_args.args)
+        assert title == "Not enough lanes for single mapping"
+        assert text == (
+            "2 T(n) mappings were changed, but only 1 loaded lanes are available. "
+            "Single-mapping mode doesn't have enough lanes to cover all of them. "
+            "Switch to multiple mapping to continue, or cancel this print.")
+        assert buttons is None
+        assert cancel is False
+        assert groups is None
+        assert footer_buttons == [
+            ("Cancel", "CANCEL_PRINT", "warning"),
+            ("Switch to Multiple Mapping", "AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING", "primary"),
+        ]
+        assert spool.logger.messages == [(
+            "warning",
+            "2 T(n) mappings were changed from the printer's screen or slicer, but only "
+            "1 loaded lanes are available: single-mapping mode doesn't have enough lanes "
+            "to cover all of them."
+        )]
+
+    def test_enough_lanes_in_single_mapping_mode_shows_the_first_prompt(self):
+        """Proves the `eligible_count < len(changes)` operand isn't always
+        true: exactly enough lanes in single-mapping mode must proceed
+        normally instead of showing the not-enough-lanes prompt."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+        lane_a = _make_lane("lane_a")
+        lane_a.prep_state = True
+        lane_a.load_state = True
+        lane_b = _make_lane("lane_b")
+        lane_b.prep_state = True
+        lane_b.load_state = True
+        spool.afc.lanes = {"lane_a": lane_a, "lane_b": lane_b}
+        changes = [
+            self._make_change("T0", _make_lane("lane0")),
+            self._make_change("T1", _make_lane("lane1")),
+        ]
+        spool._prompt_for_lane_mapping(changes, gcmd="callback")
+        spool._show_next_lane_mapping_prompt.assert_called_once_with(None)
+
+    def test_not_enough_lanes_in_multiple_mapping_mode_shows_the_first_prompt(self):
+        """Independent coverage of the `not self.enable_multiple_mapping`
+        operand: multiple-mapping mode can share lanes across T(n)s, so a
+        shortfall doesn't apply and the per-tool prompt proceeds normally."""
+        spool = self._make()
+        spool.enable_multiple_mapping = True
+        lane2 = _make_lane("lane2")
+        lane2.prep_state = True
+        lane2.load_state = True
+        spool.afc.lanes = {"lane2": lane2}
+        changes = [
+            self._make_change("T0", _make_lane("lane0")),
+            self._make_change("T1", _make_lane("lane1")),
+        ]
+        spool._prompt_for_lane_mapping(changes, gcmd="callback")
         spool._show_next_lane_mapping_prompt.assert_called_once_with(None)
 
 
@@ -1834,23 +1942,108 @@ class TestShowNextLaneMappingPrompt:
             spool._show_next_lane_mapping_prompt(None)
         spool.afc.run_script.assert_called_once_with("AFC_RESUME", gcmd="callback")
 
+    def test_no_candidates_in_single_mapping_mode_offers_switch_or_cancel(self):
+        """Independent coverage of the `not loaded_candidates` operand: with no
+        eligible lane left and single-mapping mode active, this must offer a
+        choice between switching to multiple mapping and cancelling, rather
+        than cancelling outright or showing a dialog with no buttons."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+        spool._pending_lane_mapping_prompts = {"T0": _make_lane("lane1")}
+        spool._pending_lane_mapping_colors = {"T0": None}
+        gcmd = _make_gcmd()
+        with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
+            mock_prompt = mock_prompt_cls.return_value
+            spool._show_next_lane_mapping_prompt(gcmd)
+        mock_prompt_cls.assert_called_once_with(gcmd, spool.logger)
+        mock_prompt.p_end.assert_not_called()
+        spool.afc.run_script.assert_not_called()
+        title, text, buttons, cancel, groups, footer_buttons = (
+            mock_prompt.create_custom_p.call_args.args)
+        assert title == "No lane left for T0"
+        assert text == (
+            "T0 has no loaded lane left to choose from in single-mapping mode. "
+            "Switch to multiple mapping to continue, or cancel this print.")
+        assert buttons is None
+        assert cancel is False
+        assert groups is None
+        assert footer_buttons == [
+            ("Cancel", "CANCEL_PRINT", "warning"),
+            ("Switch to Multiple Mapping", "AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING", "primary"),
+        ]
+        assert spool.logger.messages == [(
+            "warning",
+            "No loaded lane is left to offer for T0: single-mapping mode doesn't have "
+            "enough lanes loaded to cover every changed T(n)."
+        )]
+
+    def test_no_candidates_in_multiple_mapping_mode_shows_an_empty_dialog(self):
+        """Independent coverage of the `not self.enable_multiple_mapping`
+        operand: with no eligible lane left but multiple-mapping mode active,
+        this must still show the dialog (with no buttons) rather than
+        cancelling, since the "out of lanes" scenario only applies to
+        single-mapping mode."""
+        spool = self._make()
+        spool.enable_multiple_mapping = True
+        spool._pending_lane_mapping_prompts = {"T0": _make_lane("lane1")}
+        spool._pending_lane_mapping_colors = {"T0": None}
+        gcmd = _make_gcmd()
+        with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
+            mock_prompt = mock_prompt_cls.return_value
+            spool._show_next_lane_mapping_prompt(gcmd)
+        mock_prompt.create_custom_p.assert_called_once()
+        buttons = mock_prompt.create_custom_p.call_args.args[2]
+        assert buttons == []
+        spool.afc.run_script.assert_not_called()
+        assert spool.logger.messages == []
+
+    def test_with_candidates_in_single_mapping_mode_shows_the_dialog(self):
+        """Proves the `not loaded_candidates` operand isn't always true:
+        single-mapping mode with a real candidate must still show the
+        dialog rather than cancelling."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+        candidate = _make_lane("lane2")
+        candidate.prep_state = True
+        candidate.load_state = True
+        spool.afc.lanes = {"lane2": candidate}
+        spool._pending_lane_mapping_prompts = {"T0": _make_lane("lane1")}
+        spool._pending_lane_mapping_colors = {"T0": None}
+        gcmd = _make_gcmd()
+        with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
+            mock_prompt = mock_prompt_cls.return_value
+            spool._show_next_lane_mapping_prompt(gcmd)
+        mock_prompt.create_custom_p.assert_called_once()
+        buttons = mock_prompt.create_custom_p.call_args.args[2]
+        assert buttons == [
+            ("lane2", "AFC_SNAPMAKER_SELECT_LANE_MAP TOOL=T0 LANE=lane2", "primary")]
+        spool.afc.run_script.assert_not_called()
+        assert spool.logger.messages == []
+
     def test_title_and_text_for_first_pending_map_cmd(self):
         spool = self._make()
+        # Multiple-mapping mode so an empty candidate list (no lane in afc.lanes
+        # here) doesn't trip the single-mapping "out of lanes" cancel path this
+        # test isn't about.
+        spool.enable_multiple_mapping = True
         spool._pending_lane_mapping_prompts = {"T0": _make_lane("lane1")}
         spool._pending_lane_mapping_colors = {"T0": None}
         with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
             mock_prompt = mock_prompt_cls.return_value
             spool._show_next_lane_mapping_prompt(None)
-        title, text, _buttons, cancel, groups = mock_prompt.create_custom_p.call_args.args
+        title, text, _buttons, cancel, groups, footer_buttons = (
+            mock_prompt.create_custom_p.call_args.args)
         assert title == "Select lane for T0"
         assert text == (
             "T0 was changed from the printer's screen or slicer. "
             "Select which loaded lane should be used for it.")
-        assert cancel is True
+        assert cancel is False
         assert groups is None
+        assert footer_buttons == [("Cancel", "CANCEL_PRINT", "warning")]
 
     def test_text_includes_expected_color_when_set(self):
         spool = self._make()
+        spool.enable_multiple_mapping = True
         spool._pending_lane_mapping_prompts = {"T0": _make_lane("lane1")}
         spool._pending_lane_mapping_colors = {"T0": "#AABBCC"}
         with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
@@ -1863,6 +2056,10 @@ class TestShowNextLaneMappingPrompt:
             "Select which loaded lane should be used for it.")
 
     def _show_with_candidate(self, spool, prep_state, load_state):
+        # Multiple-mapping mode so the "neither prepped nor loaded" case (an
+        # empty candidate list) doesn't trip the single-mapping "out of
+        # lanes" cancel path; this helper is about eligibility, not mode.
+        spool.enable_multiple_mapping = True
         candidate = _make_lane("lane2")
         candidate.prep_state = prep_state
         candidate.load_state = load_state
@@ -1897,6 +2094,71 @@ class TestShowNextLaneMappingPrompt:
 
     def test_candidate_included_when_prepped_and_loaded(self):
         buttons = self._show_with_candidate(self._make(), prep_state=True, load_state=True)
+        assert buttons == [
+            ("lane2", "AFC_SNAPMAKER_SELECT_LANE_MAP TOOL=T0 LANE=lane2", "primary")]
+
+    def test_candidate_excluded_when_already_confirmed_in_single_mapping_mode(self):
+        """Independent coverage of the `not self.enable_multiple_mapping` operand:
+        a lane already confirmed as another T(n)'s destination in this batch must
+        not be offered again while single-mapping mode is active."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+        candidate = _make_lane("lane2")
+        candidate.prep_state = True
+        candidate.load_state = True
+        # A second, un-confirmed eligible lane, so the candidate list isn't
+        # driven all the way to empty: that's the separate "out of lanes"
+        # cancel path, not this exclusion check.
+        other = _make_lane("lane3")
+        other.prep_state = True
+        other.load_state = True
+        spool.afc.lanes = {"lane2": candidate, "lane3": other}
+        spool._pending_lane_mapping_prompts = {"T0": _make_lane("lane1")}
+        spool._pending_lane_mapping_colors = {"T0": None}
+        spool._confirmed_single_mapping_destinations = {"lane2"}
+        with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
+            mock_prompt = mock_prompt_cls.return_value
+            spool._show_next_lane_mapping_prompt(None)
+        buttons = mock_prompt.create_custom_p.call_args.args[2]
+        assert buttons == [
+            ("lane3", "AFC_SNAPMAKER_SELECT_LANE_MAP TOOL=T0 LANE=lane3", "primary")]
+
+    def test_candidate_included_when_confirmed_but_multiple_mapping_enabled(self):
+        """Independent coverage of the `lane.name not in
+        self._confirmed_single_mapping_destinations` operand: a lane already
+        confirmed is still offered once multiple-mapping mode allows sharing."""
+        spool = self._make()
+        spool.enable_multiple_mapping = True
+        candidate = _make_lane("lane2")
+        candidate.prep_state = True
+        candidate.load_state = True
+        spool.afc.lanes = {"lane2": candidate}
+        spool._pending_lane_mapping_prompts = {"T0": _make_lane("lane1")}
+        spool._pending_lane_mapping_colors = {"T0": None}
+        spool._confirmed_single_mapping_destinations = {"lane2"}
+        with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
+            mock_prompt = mock_prompt_cls.return_value
+            spool._show_next_lane_mapping_prompt(None)
+        buttons = mock_prompt.create_custom_p.call_args.args[2]
+        assert buttons == [
+            ("lane2", "AFC_SNAPMAKER_SELECT_LANE_MAP TOOL=T0 LANE=lane2", "primary")]
+
+    def test_candidate_included_when_not_confirmed_in_single_mapping_mode(self):
+        """Proves the confirmed-destination check doesn't just always exclude:
+        an un-confirmed lane is still offered in single-mapping mode."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+        candidate = _make_lane("lane2")
+        candidate.prep_state = True
+        candidate.load_state = True
+        spool.afc.lanes = {"lane2": candidate}
+        spool._pending_lane_mapping_prompts = {"T0": _make_lane("lane1")}
+        spool._pending_lane_mapping_colors = {"T0": None}
+        spool._confirmed_single_mapping_destinations = set()
+        with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
+            mock_prompt = mock_prompt_cls.return_value
+            spool._show_next_lane_mapping_prompt(None)
+        buttons = mock_prompt.create_custom_p.call_args.args[2]
         assert buttons == [
             ("lane2", "AFC_SNAPMAKER_SELECT_LANE_MAP TOOL=T0 LANE=lane2", "primary")]
 
@@ -2007,6 +2269,76 @@ class TestCmdAfcSnapmakerSelectLaneMap:
         assert spool._pending_lane_mapping_prompts == {}
         assert spool._pending_lane_mapping_colors == {}
 
+    def test_valid_pick_in_single_mapping_mode_confirms_the_destination(self):
+        """Independent coverage of the `not self.enable_multiple_mapping` operand
+        of the confirm-tracking write: single-mapping mode must record the
+        destination so a later pick can't reuse it."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+        cur_lane = _make_lane("lane1")
+        new_lane = _make_lane("lane2")
+        spool.afc.lanes = {"lane2": new_lane}
+        spool._pending_lane_mapping_prompts = {"T0": cur_lane}
+        spool._pending_lane_mapping_colors = {"T0": "#AABBCC"}
+        gcmd = _make_gcmd(TOOL="T0", LANE="lane2")
+        spool.cmd_AFC_SNAPMAKER_SELECT_LANE_MAP(gcmd)
+        assert spool._confirmed_single_mapping_destinations == {"lane2"}
+
+    def test_valid_pick_in_multiple_mapping_mode_does_not_confirm_the_destination(self):
+        """Independent coverage of the other operand: multiple-mapping mode
+        allows sharing a destination, so nothing needs to be tracked."""
+        spool = self._make()
+        spool.enable_multiple_mapping = True
+        cur_lane = _make_lane("lane1")
+        new_lane = _make_lane("lane2")
+        spool.afc.lanes = {"lane2": new_lane}
+        spool._pending_lane_mapping_prompts = {"T0": cur_lane}
+        spool._pending_lane_mapping_colors = {"T0": "#AABBCC"}
+        gcmd = _make_gcmd(TOOL="T0", LANE="lane2")
+        spool.cmd_AFC_SNAPMAKER_SELECT_LANE_MAP(gcmd)
+        assert spool._confirmed_single_mapping_destinations == set()
+
+    def test_already_confirmed_destination_is_rejected_in_single_mapping_mode(self):
+        """Regression test for the double-selection bug: T0 already confirmed
+        lane2 as its destination, so T1 picking lane2 too must be rejected
+        instead of _set_map silently moving T0's confirmed mapping away."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+        cur_lane = _make_lane("lane_t1")
+        new_lane = _make_lane("lane2")
+        spool.afc.lanes = {"lane2": new_lane}
+        spool._pending_lane_mapping_prompts = {"T1": cur_lane}
+        spool._pending_lane_mapping_colors = {"T1": "#AABBCC"}
+        spool._confirmed_single_mapping_destinations = {"lane2"}
+        gcmd = _make_gcmd(TOOL="T1", LANE="lane2")
+        spool.cmd_AFC_SNAPMAKER_SELECT_LANE_MAP(gcmd)
+        spool._set_map.assert_not_called()
+        gcmd.respond_info.assert_called_once_with(
+            "lane2 is not a valid lane for T1, pick another.")
+        spool._show_next_lane_mapping_prompt.assert_called_once_with(gcmd)
+        assert spool._pending_lane_mapping_prompts == {"T1": cur_lane}
+        assert spool._pending_lane_mapping_colors == {"T1": "#AABBCC"}
+        # Still confirmed for T0, untouched by the rejection.
+        assert spool._confirmed_single_mapping_destinations == {"lane2"}
+
+    def test_already_confirmed_destination_is_allowed_in_multiple_mapping_mode(self):
+        """Proves the rejection doesn't just always fire: multiple-mapping mode
+        allows reusing a destination even though it's in the confirmed set
+        (which single-mapping mode would have left behind from an earlier,
+        since-disabled batch)."""
+        spool = self._make()
+        spool.enable_multiple_mapping = True
+        cur_lane = _make_lane("lane_t1")
+        new_lane = _make_lane("lane2")
+        spool.afc.lanes = {"lane2": new_lane}
+        spool._pending_lane_mapping_prompts = {"T1": cur_lane}
+        spool._pending_lane_mapping_colors = {"T1": "#AABBCC"}
+        spool._confirmed_single_mapping_destinations = {"lane2"}
+        gcmd = _make_gcmd(TOOL="T1", LANE="lane2")
+        spool.cmd_AFC_SNAPMAKER_SELECT_LANE_MAP(gcmd)
+        spool._set_map.assert_called_once_with(new_lane, cur_lane, "T1")
+        spool._show_next_lane_mapping_prompt.assert_called_once_with(gcmd)
+
     def test_unknown_map_cmd_returns_without_advancing_queue(self):
         """If the pending entry for TOOL has already been resolved/removed, this
         must not touch _set_map or re-show the queue."""
@@ -2055,6 +2387,45 @@ class TestCmdAfcSnapmakerSelectLaneMap:
         spool._show_next_lane_mapping_prompt.assert_called_once_with(gcmd)
         assert spool._pending_lane_mapping_prompts == {"T0": cur_lane}
         assert spool._pending_lane_mapping_colors == {"T0": "#AABBCC"}
+
+
+# ── cmd_AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING ─────────────────────────────
+
+class TestCmdAfcSnapmakerSwitchToMultipleMapping:
+    def _make(self):
+        spool = _make_spool()
+        spool.afc.run_script = MagicMock()
+        spool._show_next_lane_mapping_prompt = MagicMock()
+        return spool
+
+    def test_enables_multiple_mapping_via_the_real_macro(self):
+        """Dispatches through AFC_ENABLE_MULTIPLE_MAPPING itself (not a
+        duplicated flag flip), so that macro's own persistence/logging stays
+        the single source of truth for what "enabled" means."""
+        spool = self._make()
+        spool._pending_lane_mapping_prompts = {}
+        gcmd = _make_gcmd()
+        spool.cmd_AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING(gcmd)
+        spool.afc.run_script.assert_called_once_with(
+            "AFC_ENABLE_MULTIPLE_MAPPING ENABLE=1", gcmd=gcmd)
+
+    def test_resumes_the_prompt_when_a_batch_is_pending(self):
+        """Independent coverage of the `self._pending_lane_mapping_prompts`
+        operand: a stuck batch must be resumed after switching."""
+        spool = self._make()
+        spool._pending_lane_mapping_prompts = {"T0": _make_lane("lane1")}
+        gcmd = _make_gcmd()
+        spool.cmd_AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING(gcmd)
+        spool._show_next_lane_mapping_prompt.assert_called_once_with(gcmd)
+
+    def test_does_not_resume_the_prompt_when_no_batch_is_pending(self):
+        """Proves the resume isn't unconditional: nothing to resume when no
+        batch is pending."""
+        spool = self._make()
+        spool._pending_lane_mapping_prompts = {}
+        gcmd = _make_gcmd()
+        spool.cmd_AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING(gcmd)
+        spool._show_next_lane_mapping_prompt.assert_not_called()
 
 
 # ── cmd_AFC_SWAP_MAPPING ────────────────────────────────────────────────────────
@@ -2431,6 +2802,7 @@ class TestAfcEnableMultipleMapping:
         gcmd = _make_gcmd(ENABLE=1)
         spool.cmd_AFC_ENABLE_MULTIPLE_MAPPING(gcmd)
         spool._reset_mapping.assert_not_called()
+
 
 
 # ── register_commands ─────────────────────────────────────────────────────────
@@ -3280,6 +3652,28 @@ class TestHandleConnect:
         spool.register_commands(afc)
         spool.handle_connect()
         assert "AFC_SNAPMAKER_SELECT_LANE_MAP" not in afc.gcode._commands
+
+    def test_registers_switch_to_multiple_mapping_when_snapmaker_printer(self):
+        from tests.conftest import MockAFC, MockConfig, MockPrinter
+        afc = MockAFC()
+        afc.snapmaker_printer = True
+        printer = MockPrinter(afc=afc)
+        config = MockConfig(name="AFC_Spool", printer=printer)
+        spool = AFCSpool(config)
+        spool.register_commands(afc)
+        spool.handle_connect()
+        assert "AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING" in afc.gcode._commands
+
+    def test_does_not_register_switch_to_multiple_mapping_when_not_snapmaker_printer(self):
+        from tests.conftest import MockAFC, MockConfig, MockPrinter
+        afc = MockAFC()
+        afc.snapmaker_printer = False
+        printer = MockPrinter(afc=afc)
+        config = MockConfig(name="AFC_Spool", printer=printer)
+        spool = AFCSpool(config)
+        spool.register_commands(afc)
+        spool.handle_connect()
+        assert "AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING" not in afc.gcode._commands
 
 
 class TestRegisterLaneMacros:
