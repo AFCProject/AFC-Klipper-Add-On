@@ -201,6 +201,7 @@ def _make_afc_lane(fullname="AFC_stepper lane1"):
     lane.afc = MagicMock()
     lane.unit = "Turtle_1"
     lane.unit_obj = MagicMock()
+    lane.unit_obj.lane_load_state_follows_staging.return_value = False
     lane.hub_obj = None
     lane.buffer_obj = None
     lane.extruder_obj = MagicMock()
@@ -337,6 +338,72 @@ def _make_real_afc_lane(name="lane1", values=None):
         return AFCLane(config)
 
 
+class TestAFCLaneLoadState:
+    @staticmethod
+    def _lane(load_pin=None, follows=None, hub_pin=None):
+        values = {"load": load_pin} if load_pin else {}
+        lane = _make_real_afc_lane(values=values)
+        if follows is not None:
+            lane.unit_obj = MagicMock()
+            lane.unit_obj.lane_load_state_follows_staging.return_value = follows
+        lane.hub_obj = (None if hub_pin is None
+                        else MagicMock(is_virtual_pin=MagicMock(return_value=hub_pin == "virtual")))
+        return lane
+
+    def test_no_unit_yet_reads_the_load_sensor(self):
+        lane = self._lane(load_pin="PA1", hub_pin="PB1")
+        assert lane.unit_obj is None
+        lane._load_state = True
+        lane.loaded_to_hub = False
+        assert lane.load_state is True
+
+    def test_unit_that_does_not_follow_staging_reads_the_load_sensor(self):
+        lane = self._lane(load_pin="PA1", follows=False, hub_pin="PB1")
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is False
+        lane.unit_obj.lane_load_state_follows_staging.assert_called_with(lane)
+
+    def test_real_hub_reads_the_load_sensor(self):
+        lane = self._lane(load_pin="PA1", hub_pin="PB1")
+        lane._load_state = True
+        lane.loaded_to_hub = False
+        assert lane.load_state is True
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is False
+
+    def test_no_hub_reads_the_load_sensor(self):
+        lane = self._lane(load_pin="PA1")
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is False
+
+    def test_virtual_hub_follows_loaded_to_hub(self):
+        lane = self._lane(load_pin="PA1", hub_pin="virtual")
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is True
+        lane._load_state = True
+        lane.loaded_to_hub = False
+        assert lane.load_state is False
+
+    def test_follows_staging_on_a_real_hub(self):
+        lane = self._lane(follows=True, hub_pin="PB1")
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is True
+        lane._load_state = True
+        lane.loaded_to_hub = False
+        assert lane.load_state is False
+
+    def test_follows_staging_with_no_hub(self):
+        lane = self._lane(follows=True)
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is True
+
+
 class TestSelectorCalDis:
     def test_defaults_to_zero_when_selector_not_configured(self):
         lane = _make_real_afc_lane()
@@ -352,6 +419,51 @@ class TestSelectorCalDis:
     def test_reads_from_config_when_selector_also_configured(self):
         lane = _make_real_afc_lane(values={"selector": "PA5", "selector_cal_distance": 1.5})
         assert lane.selector_cal_dis == 1.5
+
+
+def _make_loader_lane(tool_end="PA2", custom_load_cmd=None, unit_loader=False):
+    """
+    Build a real lane with the given toolhead and loader setup.
+
+    :param tool_end: `pin_tool_end` value, None when not configured
+    :param custom_load_cmd: lane `custom_load_cmd`, None when not set
+    :param unit_loader: True when the lane's unit has its own `unit_load_lane`
+    :return AFCLane: lane under test
+    """
+    values = {"custom_load_cmd": custom_load_cmd} if custom_load_cmd else None
+    lane = _make_real_afc_lane(values=values)
+    spec = ["lane_loading", "unit_load_lane"] if unit_loader else ["lane_loading"]
+    lane.unit_obj = MagicMock(spec=spec)
+    lane.extruder_obj = MagicMock(tool_end=tool_end)
+    return lane
+
+
+class TestUsesStandardLoad:
+    def test_standard_lane_is_true(self):
+        assert _make_loader_lane().uses_standard_load() is True
+
+    def test_custom_load_cmd_is_false(self):
+        lane = _make_loader_lane(custom_load_cmd="MY_LOAD")
+        assert lane.custom_load_cmd == "MY_LOAD"
+        assert lane.uses_standard_load() is False
+
+    def test_unit_load_lane_is_false(self):
+        assert _make_loader_lane(unit_loader=True).uses_standard_load() is False
+
+
+class TestToolStnStartsAtToolEnd:
+    def test_standard_path_with_tool_end_is_true(self):
+        assert _make_loader_lane().tool_stn_starts_at_tool_end() is True
+
+    def test_no_tool_end_is_false(self):
+        assert _make_loader_lane(tool_end=None).tool_stn_starts_at_tool_end() is False
+
+    def test_custom_load_cmd_is_false(self):
+        lane = _make_loader_lane(custom_load_cmd="MY_LOAD")
+        assert lane.tool_stn_starts_at_tool_end() is False
+
+    def test_unit_load_lane_is_false(self):
+        assert _make_loader_lane(unit_loader=True).tool_stn_starts_at_tool_end() is False
 
 
 # ── _get_steppers: stepperless unit early return ─────────────────────────────
@@ -1088,9 +1200,10 @@ class TestGetTd1DataUnitHook:
 
     def test_hook_returns_none_falls_through_to_default_logic(self):
         lane = self._make_no_device()
-        lane.unit_obj = MagicMock(spec=["capture_td1_data"])
+        lane.unit_obj = MagicMock(spec=["capture_td1_data", "lane_load_state_follows_staging"])
         lane.unit_obj.capture_td1_data.return_value = None
         gcmd = MagicMock()
+        lane.unit_obj.lane_load_state_follows_staging.return_value = False
 
         status, msg = lane.get_td1_data(gcmd)
 
@@ -1102,7 +1215,8 @@ class TestGetTd1DataUnitHook:
 
     def test_no_hook_falls_through_to_default_logic(self):
         lane = self._make_no_device()
-        lane.unit_obj = MagicMock(spec=[])
+        lane.unit_obj = MagicMock(spec=["lane_load_state_follows_staging"])
+        lane.unit_obj.lane_load_state_follows_staging.return_value = False
 
         status, msg = lane.get_td1_data(MagicMock())
 

@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Moving back afc bowden length + `hub_clear_move_dis` to make sure hub is really cleared when not using a sensor
+- ACE lane calibration for a lane with a hub sensor failed once load_to_hub staged it right after prep. Calibrating that lane (or "All lanes") now ejects the selected lane(s), prompts to fully remove and reinsert filament, then runs calibration once Continue is pressed.
+- `AFC_TOOL_STN_CALIBRATION` now starts measuring where the load stops after the `tool_end` sensor triggers when the lane's full load steps to it (standard load path with `pin_tool_end`), matching where that load starts `tool_stn`. It previously started at the `tool_start` sensor, so the saved `tool_stn` was too long by the `tool_end` load steps. (#935)
+- `AFC_TOOL_STN_CALIBRATION` now keeps the buffer off from the gear load until calibration ends, as a full load does until its `tool_stn` move is done. With the buffer on, its multiplier changed how far the lane pushed the tip before the extruder gears gripped it, so the measured `tool_stn` depended on the buffer's state (with `pin_tool_end`, the load could stop a step early; with `pin_tool_start` only, the first jog moves would overshoot). (#935)
 
 ## [11-27-2026]
 ### Added
@@ -67,6 +70,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after that push..
 - Fixed ACE feed assist staying off after a `LANE_MOVE` on the loaded lane: the unit ends assist on
   a slot it moves, so AFC now stops it before the move and restarts it after.
+
+## [11-23-2026]
+### Fixed
+- Anycubic ACE lanes can be loaded with a physical hub sensor (`switch_pin` on the
+  `[AFC_hub]`). ACE lanes have no load sensor, so a staged lane now counts as loaded on any
+  hub type, not only a virtual one.
+- `AFC_ACE_CALIBRATE` stores `afc_bowden_length` as the distance from where a lane parks to
+  the toolhead sensor. It no longer adds `dist_hub` to a staged lane's measurement, and it
+  subtracts `dist_hub` from an unstaged lane's. Re-run it if you shortened
+  `afc_bowden_length` by hand to make loads work.
+- ACE lane calibration only offers lanes that are prepped and not staged, and
+  `AFC_ACE_CALIBRATE_HUB` refuses a staged lane.
+- A restart where the ACE does not answer `get_status` in time no longer re-stages a lane
+  that was saved as staged or loaded.
 
 ## [11-22-2026]
 ### Updated
