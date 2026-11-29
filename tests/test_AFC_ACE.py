@@ -892,6 +892,8 @@ class TestAfcACEHandleConnect:
 
         assert [lane._load_state for lane in unit.lanes.values()] == [False, False]
 
+
+class TestAfcACELaneLoadStateFollowsStaging:
     def test_lane_load_state_follows_staging(self):
         unit = ace_p1_unit("lane0")
 
@@ -3345,32 +3347,6 @@ class TestAfcACEEjectLane:
         assert unit.logger.messages == [self.UNWIND_LOG,
                                         ("error", "ACE eject failed for lane3: bad")]
 
-    def test_checked_returns_true_on_success(self):
-        unit, lane, wire = self._unit()
-
-        assert unit._eject_lane_checked(lane) is True
-
-    def test_checked_returns_false_on_exception(self):
-        unit, lane, wire = self._unit()
-        wire.fail("unwind_filament", RuntimeError("bad"))
-
-        assert unit._eject_lane_checked(lane) is False
-
-    def test_checked_returns_false_when_retract_does_not_complete(self):
-        unit, lane, wire = self._unit()
-        unit._wait_for_feed_complete = Recorder(result=False)
-
-        assert unit._eject_lane_checked(lane) is False
-        assert lane.loaded_to_hub is True
-        assert unit.logger.messages == [
-            self.UNWIND_LOG, ("error", "ACE eject failed for lane3: retract did not complete")]
-
-    def test_checked_returns_false_when_not_connected(self):
-        unit, lane, wire = self._unit()
-        unit._ace.connected = False
-
-        assert unit._eject_lane_checked(lane) is False
-
     def test_eject_suppresses_auto_reload(self):
         unit, lane, wire = self._unit()
 
@@ -3459,6 +3435,47 @@ class TestAfcACEEjectLane:
 
         assert unit._operation_active is False
         assert unit._prev_states_stale is True
+        assert unit.logger.messages == [self.UNWIND_LOG]
+
+
+class TestAfcACEEjectLaneChecked:
+    _unit = staticmethod(TestAfcACEEjectLane._unit)
+    UNWIND = TestAfcACEEjectLane.UNWIND
+    UNWIND_LOG = TestAfcACEEjectLane.UNWIND_LOG
+
+    def test_checked_returns_true_on_success(self):
+        unit, lane, wire = self._unit()
+
+        assert unit._eject_lane_checked(lane) is True
+
+    def test_checked_returns_false_on_exception(self):
+        unit, lane, wire = self._unit()
+        wire.fail("unwind_filament", RuntimeError("bad"))
+
+        assert unit._eject_lane_checked(lane) is False
+
+    def test_checked_returns_false_when_retract_does_not_complete(self):
+        unit, lane, wire = self._unit()
+        unit._wait_for_feed_complete = Recorder(result=False)
+
+        assert unit._eject_lane_checked(lane) is False
+        assert lane.loaded_to_hub is True
+        assert unit.logger.messages == [
+            self.UNWIND_LOG, ("error", "ACE eject failed for lane3: retract did not complete")]
+
+    def test_checked_returns_false_when_not_connected(self):
+        unit, lane, wire = self._unit()
+        unit._ace.connected = False
+
+        assert unit._eject_lane_checked(lane) is False
+
+    def test_checked_leaves_a_flag_another_operation_holds(self):
+        unit, lane, wire = self._unit(operation_active=True)
+
+        assert unit._eject_lane_checked(lane) is True
+
+        assert wire.moves() == [self.UNWIND]
+        assert unit._operation_active is True
         assert unit.logger.messages == [self.UNWIND_LOG]
 
 
@@ -4485,22 +4502,48 @@ class TestAfcACECalibrateBowdenInner:
             ("info", "ACE calibrate: retracting 6000mm"),
             ("error", "ACE calibrate: retract failed: unwind boom")]
 
-    def test_success_retract_failure_is_logged(self):
+    RETRACT_FAILED_MSG = ("Retract after the toolhead sensor triggered at 500mm did not "
+                          "complete, filament may still be in the toolhead. "
+                          "afc_bowden_length was not changed.")
+
+    def test_retract_failure_fails_without_saving(self):
         unit, lane, wire = self._unit(trigger_at=500.0)
         hub = lane.hub_obj
         unit._ace.unwind_filament = Recorder(raises=RuntimeError("unwind boom"))
 
         ok, msg, dist = unit._calibrate_bowden_inner(lane, hub, 0)
 
-        assert (ok, dist) == (True, 440.0)
+        assert (ok, msg, dist) == (False, self.RETRACT_FAILED_MSG, 500.0)
+        assert hub.afc_bowden_length == 900.0
+        assert hub.afc_unload_bowden_length == 900.0
+        assert unit.afc.function.ConfigRewrite.calls == []
         assert unit.logger.messages == [
             ("raw", "Calibrating afc_bowden_length for lane0 (max 6000mm in 50.0mm steps)"),
             ("info", "ACE calibration: sensor triggered at 500.0mm"),
             ("info", "ACE calibrate: trigger at 500.0mm"),
             ("info", "ACE calibrate: retracting 505mm"),
-            ("error", "ACE calibrate: retract failed: unwind boom"),
-            ("info", "ACE calibrate: lane not staged, subtracting dist_hub=60mm from "
-                     "measured 500.0mm")]
+            ("error", "ACE calibrate: retract failed: unwind boom")]
+
+    def test_retract_that_does_not_complete_fails_without_saving(self):
+        unit, lane, wire = self._unit(trigger_at=500.0)
+        hub = lane.hub_obj
+        feed_complete = unit._wait_for_feed_complete
+        # Only the 505mm retract fails to complete; the calibration feeds still do.
+        unit._wait_for_feed_complete = (
+            lambda slot, length, speed, *args, **kwargs:
+            length != 505.0 and feed_complete(slot, length, speed, *args, **kwargs))
+
+        ok, msg, dist = unit._calibrate_bowden_inner(lane, hub, 0)
+
+        assert (ok, msg, dist) == (False, self.RETRACT_FAILED_MSG, 500.0)
+        assert hub.afc_bowden_length == 900.0
+        assert unit.afc.function.ConfigRewrite.calls == []
+        assert unit.logger.messages == [
+            ("raw", "Calibrating afc_bowden_length for lane0 (max 6000mm in 50.0mm steps)"),
+            ("info", "ACE calibration: sensor triggered at 500.0mm"),
+            ("info", "ACE calibrate: trigger at 500.0mm"),
+            ("info", "ACE calibrate: retracting 505mm"),
+            ("debug", "ACE: waiting for ready (status=busy, 0.0s/15s)")]
 
     def test_unstaged_lane_with_zero_dist_hub_skips_the_subtraction(self):
         unit, lane, wire = self._unit(trigger_at=500.0)
@@ -4559,6 +4602,15 @@ class TestAfcACELaneReadyForLaneCalibration:
 
         assert lane.hub_obj.is_virtual_pin() is True
         assert unit.lane_ready_for_lane_calibration(lane) is False
+
+    def test_use_dist_hub_lane_on_a_virtual_hub_is_ready(self):
+        unit = ace_p1_unit(LaneSpec("lane0", prep=True))
+        lane = unit.lanes["lane0"]
+        lane.tool_loaded = False
+        lane.hub_obj.use_dist_hub = True
+
+        assert lane.hub_obj.is_virtual_pin() is True
+        assert unit.lane_ready_for_lane_calibration(lane) is True
 
     def test_missing_hub_obj_alone_is_not_ready(self):
         unit, lane = self._real_hub_lane(prep=True, tool_loaded=False)
@@ -5037,6 +5089,23 @@ class TestAfcACECmdCalibrateHubRun:
         assert gcmd.messages == [
             ("info", "No lanes have been ejected and reinserted for hub calibration")]
         assert unit.calibrate_lane.calls == []
+
+    def test_loaded_toolhead_is_refused_and_keeps_the_session(self, monkeypatch):
+        unit = self._unit()
+        prompt_calls = self._patched_prompt(monkeypatch)
+        unit.afc.current = "lane3"
+        gcmd = make_gcmd()
+
+        unit.cmd_AFC_ACE_CALIBRATE_HUB_RUN(gcmd)
+
+        assert prompt_calls == []
+        assert unit.afc.error.AFC_error.calls == [(
+            ("lane3 is loaded to the toolhead. Unload it, then press Continue again, "
+             "or Cancel the hub calibration.",), {"pause": False, "gcmd": gcmd})]
+        assert unit.calibrate_lane.calls == []
+        assert unit.calibrate_bowden.calls == []
+        assert unit._pending_hub_calibration_lanes == ["lane0"]
+        assert unit._hub_calibration_saved_lane_load_to_hub == {"lane0": False}
 
     def test_direct_hub_lane_alone_dispatches_to_calibrate_bowden(self, monkeypatch):
         unit = self._unit()
@@ -9670,6 +9739,31 @@ class TestAfcACECalibrateHubInner:
             ("info", "ACE hub calibrate: coarse trigger at 60.0mm"),
             ("info", "ACE hub calibrate: trigger at 60.0mm")]
 
+    def test_unconfirmed_refusal_retract_returns_the_fed_distance(self):
+        # A clamped 0mm measurement would hide the Reset button, so the fed
+        # distance comes back while filament may still sit at the hub.
+        unit = self._unit(values={"calibration_step": 60.0})
+        unit.stage_initial_dist = 500.0
+        lane = unit.lanes["lane1"]
+
+        def trip_hub(method: str, params: Dict[str, Any]) -> None:
+            """The first feed reaches the hub."""
+            lane.hub_obj.state = True
+        AceP2Wire(unit, on_move=trip_hub)
+        unit._ace.unwind_filament = Recorder(raises=RuntimeError("unwind boom"))
+
+        result = unit._calibrate_hub_inner(lane)
+
+        assert result == (False, "Hub sensor triggered at 0.0mm, which is not past the hub's "
+                                 "hub_clear_move_dis of 0.0mm. dist_hub was not changed.", 60.0)
+        assert lane.dist_hub == 10.0
+        assert unit.printer.afc.function.ConfigRewrite.calls == []
+        assert unit.printer.logger.messages == [
+            ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 60.0mm steps)"),
+            ("info", "ACE hub calibrate: coarse trigger at 60.0mm"),
+            ("info", "ACE hub calibrate: trigger at 60.0mm"),
+            ("error", "ACE hub calibrate: retract failed: unwind boom")]
+
     def test_refusal_retract_failure_is_logged(self):
         unit = self._unit(values={"calibration_step": 60.0})
         lane = unit.lanes["lane1"]
@@ -9838,6 +9932,23 @@ class TestAfcACECalibrateHubInnerClearMove:
         # Success retracts only the margin, not the full measured distance.
         assert wire.moves()[-1] == ("unwind_filament", {"index": 0, "length": 40.0,
                                                         "speed": 100.0, "mode": "normal"})
+        assert unit.printer.logger.messages == [
+            ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 60.0mm steps)"),
+            ("info", "ACE hub calibrate: coarse trigger at 120.0mm"),
+            ("info", "ACE hub calibrate: trigger at 120.0mm")]
+
+    def test_failed_config_write_still_clears_the_hub_first(self):
+        unit = self._unit(40.0, values={"calibration_step": 60.0})
+        lane = unit.lanes["lane1"]
+        wire = self._trip_hub_on_move(unit, 2)
+        unit.printer.afc.function.ConfigRewrite = Recorder(raises=RuntimeError("write boom"))
+
+        with pytest.raises(RuntimeError, match="write boom"):
+            unit._calibrate_hub_inner(lane)
+
+        assert wire.moves()[-1] == ("unwind_filament", {"index": 0, "length": 40.0,
+                                                        "speed": 100.0, "mode": "normal"})
+        assert lane.dist_hub == 10.0
         assert unit.printer.logger.messages == [
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 60.0mm steps)"),
             ("info", "ACE hub calibrate: coarse trigger at 120.0mm"),

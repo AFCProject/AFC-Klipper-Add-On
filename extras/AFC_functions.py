@@ -1145,7 +1145,8 @@ class afcFunction:
             previous_rotation_distance = lane.reset_drive_stepper()
             try:
                 # Calibrate the specific lane, call calibrate_bowden if lane is direct hub
-                if lane.is_direct_hub():
+                # or its hub has use_dist_hub set
+                if lane.is_direct_dist():
                     checked, msg, pos = lane.unit_obj.calibrate_bowden(lane, dis, tol, gcmd=gcmd)
                 else:
                     checked, msg, pos = lane.unit_obj.calibrate_lane(lane, tol, gcmd=gcmd)
