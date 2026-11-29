@@ -454,6 +454,38 @@ class TestSnapmakerSyncCb:
         spool.snapmaker_sync_cb()
         assert call_order == ["extruder_map_table", "toolhead_filament"]
 
+    def test_pending_batch_is_cleared_and_dialog_closed(self):
+        """A print stopping while a lane-mapping prompt batch is still pending
+        must clear that state and close the dialog, or the next print's own
+        resync stays blocked by resync_afc_mapping_from_extruder_map_table's
+        own pending-batch guard forever."""
+        spool = _make_spool()
+        spool.sync_extruder_map_table = MagicMock()
+        spool.sync_toolhead_filament = MagicMock()
+        spool._pending_lane_mapping_prompts = {"T0": _make_lane("lane1")}
+        spool._pending_lane_mapping_colors = {"T0": "#AABBCC"}
+        with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
+            mock_prompt = mock_prompt_cls.return_value
+            spool.snapmaker_sync_cb()
+        mock_prompt_cls.assert_called_once_with(None, spool.logger)
+        mock_prompt.p_end.assert_called_once()
+        assert spool._pending_lane_mapping_prompts == {}
+        assert spool._pending_lane_mapping_colors == {}
+        spool.sync_extruder_map_table.assert_called_once_with()
+        spool.sync_toolhead_filament.assert_called_once_with()
+
+    def test_empty_pending_batch_does_not_touch_the_prompt(self):
+        """Proves the guard actually distinguishes the branch: the normal,
+        no-pending-batch case must not construct or close any dialog."""
+        spool = _make_spool()
+        spool.sync_extruder_map_table = MagicMock()
+        spool.sync_toolhead_filament = MagicMock()
+        spool._pending_lane_mapping_prompts = {}
+        spool._pending_lane_mapping_colors = {}
+        with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
+            spool.snapmaker_sync_cb()
+        mock_prompt_cls.assert_not_called()
+
 
 # ── sync_toolhead_filament ────────────────────────────────────────────────────
 
@@ -800,14 +832,27 @@ class TestResyncAfcMappingFromExtruderMapTable:
     def test_pending_lane_mapping_prompts_blocks_resync(self):
         """Independent coverage of the `self._pending_lane_mapping_prompts` guard
         operand: while a lane-pick dialog batch is still pending resolution, a
-        second resync pass must be a no-op rather than racing it."""
+        second resync pass must be a no-op rather than racing it. Uses a real
+        resolvable mismatch (the same fixture test_mismatch_without_pending_
+        entry_calls_set_map uses without the pending entry) so this test would
+        fail if the guard were removed, not just because nothing else in the
+        fixture would have called _set_map anyway."""
         spool = self._make()
-        spool._pending_lane_mapping_prompts = {"T0": _make_lane("lane1")}
-        spool.afc.tool_cmds = {"T0": "lane1"}
+        self._make_mismatch(spool)
+        spool._pending_lane_mapping_prompts = {"T0": spool.afc.lanes["lane1"]}
         spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
         spool._set_map.assert_not_called()
         spool.afc.run_script.assert_not_called()
         assert spool.logger.messages == []
+
+    def test_mismatch_without_pending_entry_calls_set_map(self):
+        """The other half of the proof above: the identical mismatch fixture,
+        with no pending batch, must actually call _set_map."""
+        spool = self._make()
+        self._make_mismatch(spool)
+        spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
+        spool._set_map.assert_called_once_with(
+            spool.afc.lanes["lane_new"], spool.afc.lanes["lane1"], "T0", sync=False)
 
     def test_skips_non_integer_t_suffix(self):
         spool = self._make()
@@ -1418,6 +1463,26 @@ class TestResyncAfcMappingFromExtruderMapTable:
         changes = spool._prompt_for_lane_mapping.call_args.args[0]
         assert all(change[5] == "#AABBCC" for change in changes)
 
+    def test_expected_color_reads_by_physical_slot_not_logical_index(self):
+        """T4 (logical index 4) is mapped to physical extruder 1, with each
+        physical slot given a distinct color. T4 must get slot 1's color, not
+        slot 0's (the default-ish first entry) and not None (what a buggy
+        logical-index-4 lookup would get, since filament_color_rgba only has
+        4 entries)."""
+        spool = self._make()
+        spool.u1_outside_map_enable = True
+        spool._prompt_for_lane_mapping = MagicMock()
+        count = MAX_UNATTENDED_MAPPING_CHANGES + 1
+        self._make_many_changes(spool, count)
+        spool.print_task_config_obj.print_task_config["extruder_map_table"][4] = 1
+        spool.print_task_config_obj.print_task_config["filament_color_rgba"] = (
+            ["aabbcc00", "11223300", "44556600", "77889900"])
+        spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
+        changes = spool._prompt_for_lane_mapping.call_args.args[0]
+        t4_change = next(change for change in changes if change[0] == "T4")
+        assert t4_change[4].lane_loaded == "lane_new1"
+        assert t4_change[5] == "#112233"
+
     def test_expected_color_none_when_screen_extruder_index_out_of_range(self):
         """Independent coverage of the ternary's falsy side: no filament_color_rgba
         entry exists for this screen_extruder_index."""
@@ -1453,6 +1518,48 @@ class TestResyncAfcMappingFromExtruderMapTable:
             f"the {MAX_UNATTENDED_MAPPING_CHANGES} AFC will adopt automatically. Pausing so "
             "T(n) macros can be correctly assigned to lanes via a popup prompt."
         )]
+
+    def test_oversized_batch_reaches_prompt_before_single_mapping_collision_check(self):
+        """Regression test: single-mapping mode, u1_outside_map_enable on, five
+        changed tools targeting the U1's four physical extruders as [0, 1, 2, 3, 0]
+        so T0 and T4 share a physical target. The oversized-batch prompt must be
+        reached before the single-mapping collision check would otherwise cancel
+        the print for that shared target."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+        spool.u1_outside_map_enable = True
+        spool._prompt_for_lane_mapping = MagicMock()
+
+        targets = [0, 1, 2, 3, 0]
+        lanes = {}
+        tools = {}
+        tool_cmds = {}
+        for i in range(5):
+            cur_lane = _make_lane(f"lane{i}", extruder_index=99)
+            lanes[cur_lane.name] = cur_lane
+            tool_cmds[f"T{i}"] = cur_lane.name
+        for physical_index in range(4):
+            new_lane = _make_lane(f"lane_new{physical_index}", extruder_index=0)
+            lanes[new_lane.name] = new_lane
+            target_extruder = MagicMock()
+            target_extruder.is_standalone.return_value = False
+            target_extruder.lane_loaded = new_lane.name
+            th_name = "extruder" if physical_index == 0 else f"extruder{physical_index}"
+            tools[th_name] = target_extruder
+        spool.print_task_config_obj.print_task_config = {"extruder_map_table": targets}
+        spool.print_task_config_obj.print_task_config_2 = {
+            "filament_used_g": [1.0] * 5, "filament_used_mm": [0.0] * 5}
+        spool.afc.lanes = lanes
+        spool.afc.tools = tools
+        spool.afc.tool_cmds = tool_cmds
+
+        spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
+
+        spool.afc.run_script.assert_not_called()
+        spool._prompt_for_lane_mapping.assert_called_once()
+        changes = spool._prompt_for_lane_mapping.call_args.args[0]
+        assert len(changes) == 5
+        assert {change[0] for change in changes} == {"T0", "T1", "T2", "T3", "T4"}
 
     def test_exactly_max_changes_applies_them_instead_of_cancelling(self):
         """count is a literal, independent of MAX_UNATTENDED_MAPPING_CHANGES: the current
@@ -1673,6 +1780,35 @@ class TestPromptForLaneMapping:
         spool._show_next_lane_mapping_prompt.assert_called_once_with(None)
 
 
+# ── _lane_eligible_for_mapping_prompt ────────────────────────────────────────
+
+class TestLaneEligibleForMappingPrompt:
+    def test_eligible_when_only_prepped(self):
+        """Independent coverage of the `prep_state` operand of `prep_state or
+        load_state`."""
+        spool = _make_spool()
+        lane = _make_lane("lane1")
+        lane.prep_state = True
+        lane.load_state = False
+        assert spool._lane_eligible_for_mapping_prompt(lane) is True
+
+    def test_eligible_when_only_loaded(self):
+        """Independent coverage of the `load_state` operand."""
+        spool = _make_spool()
+        lane = _make_lane("lane1")
+        lane.prep_state = False
+        lane.load_state = True
+        assert spool._lane_eligible_for_mapping_prompt(lane) is True
+
+    def test_ineligible_when_neither(self):
+        """Proves the `or` doesn't just always pass."""
+        spool = _make_spool()
+        lane = _make_lane("lane1")
+        lane.prep_state = False
+        lane.load_state = False
+        assert spool._lane_eligible_for_mapping_prompt(lane) is False
+
+
 # ── _show_next_lane_mapping_prompt ───────────────────────────────────────────
 
 class TestShowNextLaneMappingPrompt:
@@ -1710,7 +1846,7 @@ class TestShowNextLaneMappingPrompt:
         assert text == (
             "T0 was changed from the printer's screen or slicer. "
             "Select which loaded lane should be used for it.")
-        assert cancel is False
+        assert cancel is True
         assert groups is None
 
     def test_text_includes_expected_color_when_set(self):
@@ -1723,7 +1859,7 @@ class TestShowNextLaneMappingPrompt:
         text = mock_prompt.create_custom_p.call_args.args[1]
         assert text == (
             "T0 was changed from the printer's screen or slicer. "
-            "It should be loaded with #AABBCC filament. "
+            "The extruder currently has #AABBCC filament loaded. "
             "Select which loaded lane should be used for it.")
 
     def _show_with_candidate(self, spool, prep_state, load_state):
@@ -1738,16 +1874,25 @@ class TestShowNextLaneMappingPrompt:
             spool._show_next_lane_mapping_prompt(None)
         return mock_prompt.create_custom_p.call_args.args[2]
 
-    def test_candidate_excluded_when_only_prepped(self):
-        """Independent coverage of the `load_state` operand of `prep_state and
-        load_state`: prep alone must not be enough to offer a lane."""
+    def test_candidate_included_when_only_prepped(self):
+        """Independent coverage of the `prep_state` operand of `prep_state or
+        load_state`: prep alone must be enough to offer a lane, matching the
+        resolver's own standalone-lane readiness rule."""
         buttons = self._show_with_candidate(self._make(), prep_state=True, load_state=False)
-        assert buttons == []
+        assert buttons == [
+            ("lane2", "AFC_SNAPMAKER_SELECT_LANE_MAP TOOL=T0 LANE=lane2", "primary")]
 
-    def test_candidate_excluded_when_only_loaded(self):
-        """Independent coverage of the `prep_state` operand: load alone must not
+    def test_candidate_included_when_only_loaded(self):
+        """Independent coverage of the `load_state` operand: load alone must
         be enough to offer a lane."""
         buttons = self._show_with_candidate(self._make(), prep_state=False, load_state=True)
+        assert buttons == [
+            ("lane2", "AFC_SNAPMAKER_SELECT_LANE_MAP TOOL=T0 LANE=lane2", "primary")]
+
+    def test_candidate_excluded_when_neither_prepped_nor_loaded(self):
+        """Proves the `or` doesn't just always pass: neither operand true
+        must exclude the lane."""
+        buttons = self._show_with_candidate(self._make(), prep_state=False, load_state=False)
         assert buttons == []
 
     def test_candidate_included_when_prepped_and_loaded(self):
@@ -1873,7 +2018,9 @@ class TestCmdAfcSnapmakerSelectLaneMap:
         spool._set_map.assert_not_called()
         spool._show_next_lane_mapping_prompt.assert_not_called()
 
-    def test_unknown_lane_skips_set_map_but_still_advances_queue(self):
+    def test_unknown_lane_keeps_tool_pending_and_re_shows_prompt(self):
+        """An invalid LANE must not consume the pending entry: it stays
+        queued so the same T(n) is re-offered for a retry."""
         spool = self._make()
         cur_lane = _make_lane("lane1")
         spool.afc.lanes = {}
@@ -1882,8 +2029,32 @@ class TestCmdAfcSnapmakerSelectLaneMap:
         gcmd = _make_gcmd(TOOL="T0", LANE="ghost")
         spool.cmd_AFC_SNAPMAKER_SELECT_LANE_MAP(gcmd)
         spool._set_map.assert_not_called()
+        gcmd.respond_info.assert_called_once_with(
+            "ghost is not a valid lane for T0, pick another.")
         spool._show_next_lane_mapping_prompt.assert_called_once_with(gcmd)
-        assert spool._pending_lane_mapping_prompts == {}
+        assert spool._pending_lane_mapping_prompts == {"T0": cur_lane}
+        assert spool._pending_lane_mapping_colors == {"T0": "#AABBCC"}
+
+    def test_ineligible_lane_keeps_tool_pending_and_re_shows_prompt(self):
+        """A lane that exists but lost its filament after the dialog rendered
+        (neither prepped nor loaded) must be rejected the same way as a
+        nonexistent one."""
+        spool = self._make()
+        cur_lane = _make_lane("lane1")
+        chosen = _make_lane("lane2")
+        chosen.prep_state = False
+        chosen.load_state = False
+        spool.afc.lanes = {"lane2": chosen}
+        spool._pending_lane_mapping_prompts = {"T0": cur_lane}
+        spool._pending_lane_mapping_colors = {"T0": "#AABBCC"}
+        gcmd = _make_gcmd(TOOL="T0", LANE="lane2")
+        spool.cmd_AFC_SNAPMAKER_SELECT_LANE_MAP(gcmd)
+        spool._set_map.assert_not_called()
+        gcmd.respond_info.assert_called_once_with(
+            "lane2 is not a valid lane for T0, pick another.")
+        spool._show_next_lane_mapping_prompt.assert_called_once_with(gcmd)
+        assert spool._pending_lane_mapping_prompts == {"T0": cur_lane}
+        assert spool._pending_lane_mapping_colors == {"T0": "#AABBCC"}
 
 
 # ── cmd_AFC_SWAP_MAPPING ────────────────────────────────────────────────────────

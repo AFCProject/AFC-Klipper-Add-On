@@ -249,7 +249,15 @@ class AFCSpool:
         Pushes mapping and loaded filament info back into snapmaker's print_task_config. Needed
         any time print_task_config may have reset to its identity default, which happens at the
         end of every print whether it completed, errored, or was cancelled.
+
+        Also clears any lane-mapping prompt batch still pending from that print and closes its
+        dialog without resuming, so a stopped print doesn't block the next print's resync.
         """
+        if self._pending_lane_mapping_prompts:
+            self._pending_lane_mapping_prompts = {}
+            self._pending_lane_mapping_colors = {}
+            AFCprompt(None, self.logger).p_end()
+
         self.sync_extruder_map_table()
 
         self.sync_toolhead_filament()
@@ -426,23 +434,6 @@ class AFCSpool:
                 changes.append((map_cmd, cur_lane, new_lane, screen_extruder_index,
                                 target_extruder, expected_color))
 
-            if not self.enable_multiple_mapping:
-                colliding_cmds = sorted(
-                    (cmd for cmds in resolved_targets.values() if len(cmds) > 1 for cmd in cmds),
-                    key=natural_sort_key)
-                if colliding_cmds:
-                    warn_str = (
-                        f"{', '.join(colliding_cmds)} mappings were changed from the printer's "
-                        "screen or slicer to the same lane, which single-mapping mode can't "
-                        "represent. Cancelling this print, please restart it from the printer's "
-                        "UI so the new mapping is picked up correctly, or run "
-                        "AFC_ENABLE_MULTIPLE_MAPPING ENABLE=1 to allow multiple T(n) commands "
-                        "on one lane."
-                    )
-                    self.logger.error(warn_str)
-                    self.afc.run_script("CANCEL_PRINT", gcmd=gcmd)
-                    return
-
             if unresolved:
                 warn_str = (
                     f"{', '.join(unresolved)} mapping was changed from the printer's screen "
@@ -473,6 +464,23 @@ class AFCSpool:
                         "get a popup for picking each mapping instead.")
                     self.afc.run_script("CANCEL_PRINT", gcmd=gcmd)
                 return
+
+            if not self.enable_multiple_mapping:
+                colliding_cmds = sorted(
+                    (cmd for cmds in resolved_targets.values() if len(cmds) > 1 for cmd in cmds),
+                    key=natural_sort_key)
+                if colliding_cmds:
+                    warn_str = (
+                        f"{', '.join(colliding_cmds)} mappings were changed from the printer's "
+                        "screen or slicer to the same lane, which single-mapping mode can't "
+                        "represent. Cancelling this print, please restart it from the printer's "
+                        "UI so the new mapping is picked up correctly, or run "
+                        "AFC_ENABLE_MULTIPLE_MAPPING ENABLE=1 to allow multiple T(n) commands "
+                        "on one lane."
+                    )
+                    self.logger.error(warn_str)
+                    self.afc.run_script("CANCEL_PRINT", gcmd=gcmd)
+                    return
 
             for (map_cmd, cur_lane, new_lane, screen_extruder_index,
                 _target_extruder, _color) in changes:
@@ -522,6 +530,16 @@ class AFCSpool:
         self.afc.run_script("PAUSE", gcmd=gcmd)
         self._show_next_lane_mapping_prompt(None)
 
+    def _lane_eligible_for_mapping_prompt(self, lane: AFCLane) -> bool:
+        """
+        Whether a lane has filament ready to use for a lane-mapping prompt choice,
+        matching the resolver's own prepped-or-loaded standalone-lane rule.
+
+        :param lane: Lane to check
+        :return bool: True when the lane is prepped or loaded
+        """
+        return lane.prep_state or lane.load_state
+
     def _show_next_lane_mapping_prompt(self, gcmd: Optional[GCodeCommand]) -> None:
         """
         Show the dialog for one remaining T(n), or close the prompt and resume once
@@ -539,13 +557,13 @@ class AFCSpool:
         expected_color = self._pending_lane_mapping_colors.get(map_cmd)
         loaded_candidates = []
         for lane in self.afc.lanes.values():
-            if lane.prep_state and lane.load_state:
+            if self._lane_eligible_for_mapping_prompt(lane):
                 loaded_candidates.append(lane)
 
         prompt = AFCprompt(gcmd, self.logger)
         text = f"{map_cmd} was changed from the printer's screen or slicer. "
         if expected_color is not None:
-            text += f"It should be loaded with {expected_color} filament. "
+            text += f"The extruder currently has {expected_color} filament loaded. "
         text += "Select which loaded lane should be used for it."
 
         buttons = []
@@ -557,13 +575,14 @@ class AFCSpool:
             style = "primary" if index % 2 == 0 else "secondary"
             buttons.append((label, command, style))
 
-        prompt.create_custom_p(f"Select lane for {map_cmd}", text, buttons, False, None)
+        prompt.create_custom_p(f"Select lane for {map_cmd}", text, buttons, True, None)
 
     cmd_AFC_SNAPMAKER_SELECT_LANE_MAP_help = "Resolve a lane-mapping prompt from print start"
     def cmd_AFC_SNAPMAKER_SELECT_LANE_MAP(self, gcmd: GCodeCommand) -> None:
         """
         Resolve a pending lane-mapping prompt for one T(n), then show the next pending
-        prompt or resume the print once none remain.
+        prompt or resume the print once none remain. Re-shows the same prompt instead
+        of advancing if the chosen lane no longer exists or isn't eligible.
 
         Usage
         -----
@@ -577,13 +596,17 @@ class AFCSpool:
         """
         map_cmd = gcmd.get("TOOL")
         lane_name = gcmd.get("LANE")
-        cur_lane = self._pending_lane_mapping_prompts.pop(map_cmd, None)
-        self._pending_lane_mapping_colors.pop(map_cmd, None)
-        if cur_lane is None:
+        if map_cmd not in self._pending_lane_mapping_prompts:
             return
         new_lane = self.afc.lanes.get(lane_name)
-        if new_lane is not None:
-            self._set_map(new_lane, cur_lane, map_cmd)
+        if (new_lane is None
+            or not self._lane_eligible_for_mapping_prompt(new_lane)):
+            gcmd.respond_info(f"{lane_name} is not a valid lane for {map_cmd}, pick another.")
+            self._show_next_lane_mapping_prompt(gcmd)
+            return
+        cur_lane = self._pending_lane_mapping_prompts.pop(map_cmd)
+        self._pending_lane_mapping_colors.pop(map_cmd, None)
+        self._set_map(new_lane, cur_lane, map_cmd)
         self._show_next_lane_mapping_prompt(gcmd)
 
     cmd_AFC_SET_SPOOL_TEMP_help = "Set spool temperatures for a lane"
