@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Park and Poop skip the safe-Y approach (`safe_loc_y`) when already at the target XY and
   X and Y are homed. Poop still exits to `safe_loc_y` after purging.
+- ACE no longer breaks filament during tip forming and is more reactive to forwards/backwards moves during tip forming and toolhead cutting.
+
+### Added
+- Moving back afc bowden length + `hub_clear_move_dis` to make sure hub is really cleared when not using a sensor
 
 ## [11-27-2026]
 ### Added
