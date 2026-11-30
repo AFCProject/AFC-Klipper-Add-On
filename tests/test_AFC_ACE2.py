@@ -3139,7 +3139,7 @@ class TestAfcACE2UnloadRollbackAssist:
                 if kind in ("move_e_pos", "send_command")
                 and args[0] != "get_status"]
 
-    def test_unload_retracts_under_rollback_assist_then_stops_it_for_the_unwind(self):
+    def test_unload_stops_rollback_assist_between_the_retracts_with_nothing_moving(self):
         unit = self._unit()
         lane = unit.lanes["lane1"]
         lane.extruder_obj.tool_stn_unload = 100.0
@@ -3150,10 +3150,10 @@ class TestAfcACE2UnloadRollbackAssist:
 
         assert self._sequence(unit) == [
             ("move_e_pos", (-50.0, 25.0, "ACE STN unload", True)),
-            ("move_e_pos", (-100.0, 25.0, "ACE STN unload", False)),
             ("send_command", ("stop_feed_assist", {"index": 0})),
             ("send_command", ("unwind_filament", {"index": 0, "length": 900.0,
-                                                  "speed": 100.0, "mode": "normal"}))]
+                                                  "speed": 100.0, "mode": "normal"})),
+            ("move_e_pos", (-100.0, 25.0, "ACE STN unload", False))]
         assert unit._rollback_assist_active == set()
         assert unit.afc.error.handle_lane_failure.calls == []
 

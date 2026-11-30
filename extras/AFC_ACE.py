@@ -2745,13 +2745,17 @@ class afcACE(afcUnit):
                 self._log_delta('ACE unload: retracting tool_stn_unload/2 (pre-unwind)')
                 afc.move_e_pos(cur_extruder.tool_stn_unload * -0.5, cur_extruder.tool_unload_speed,
                                "ACE STN unload", wait_tool=True)
-                self._log_delta('ACE unload: retracting tool_stn_unload (overlaps unwind)')
-                afc.move_e_pos(cur_extruder.tool_stn_unload * -1, cur_extruder.tool_unload_speed,
-                               "ACE STN unload", wait_tool=False)
-            # Unload assist runs through the retracts, a stopped ACE 2 holds the strand
+            # A stopped ACE 2 holds the strand, so the extruder retracts only while
+            # the unload assist or the unwind is running. The assist stops here,
+            # with nothing moving, and the next retract is queued after the unwind
+            # starts so the two overlap.
             self._stop_feed_assist(slot)
             self._wait_for_ace_ready()
             self._ace.unwind_filament(slot, retract_dist, self.retract_speed)
+            if cur_extruder.tool_stn_unload > 0:
+                self._log_delta('ACE unload: retracting tool_stn_unload (overlaps unwind)')
+                afc.move_e_pos(cur_extruder.tool_stn_unload * -1, cur_extruder.tool_unload_speed,
+                               "ACE STN unload", wait_tool=False)
             self._wait_for_feed_complete(slot, retract_dist, self.retract_speed)
             if cur_extruder.tool_stn_unload > 0:
                 afc.function.log_toolhead_pos("ACE STN unload after ")

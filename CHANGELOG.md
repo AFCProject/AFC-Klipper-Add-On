@@ -12,9 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ACE lane calibration for a lane with a hub sensor failed once load_to_hub staged it right after prep. Calibrating that lane (or "All lanes") now ejects the selected lane(s), prompts to fully remove and reinsert filament, then runs calibration once Continue is pressed.
 - `AFC_TOOL_STN_CALIBRATION` now starts measuring where the load stops after the `tool_end` sensor triggers when the lane's full load steps to it (standard load path with `pin_tool_end`), matching where that load starts `tool_stn`. It previously started at the `tool_start` sensor, so the saved `tool_stn` was too long by the `tool_end` load steps. (#935)
 - `AFC_TOOL_STN_CALIBRATION` now keeps the buffer off from the gear load until calibration ends, as a full load does until its `tool_stn` move is done. With the buffer on, its multiplier changed how far the lane pushed the tip before the extruder gears gripped it, so the measured `tool_stn` depended on the buffer's state (with `pin_tool_end`, the load could stop a step early; with `pin_tool_start` only, the first jog moves would overshoot). (#935)
-- Fixed ACE 2 unloads grinding the filament: the rollback assist now stays on through the
-  `tool_stn_unload` retracts and stops just before the ACE unwind, instead of stopping first and
-  leaving the extruder to retract against a held strand.
+- Fixed ACE 2 unloads grinding the filament: the extruder no longer retracts against a stopped
+  ACE. The first `tool_stn_unload` retract runs under the rollback assist, the assist stops with
+  nothing moving, and the second retract is sent after the ACE unwind starts so the two overlap.
 
 ## [11-27-2026]
 ### Added

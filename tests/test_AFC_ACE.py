@@ -5315,7 +5315,7 @@ class TestAfcACEUnitUnloadLane:
     #: The hub's afc_unload_bowden_length 900 at retract_speed 100.
     UNWIND = ("unwind_filament", {"index": 0, "length": 900.0, "speed": 100.0,
                                   "mode": "normal"})
-    #: The two tool_stn_unload retracts, timed before the unwind.
+    #: The two tool_stn_unload retracts, timed before and after the unwind starts.
     RETRACT_DELTAS = [("debug", "ACE unload: retracting tool_stn_unload/2 (pre-unwind)"),
                       ("debug", "ACE unload: retracting tool_stn_unload (overlaps unwind)")]
     UNWOUND_DELTA = ("debug", "ACE unwind complete")
@@ -5376,8 +5376,10 @@ class TestAfcACEUnitUnloadLane:
         assert unit.afc.save_vars.call_count == 1
         assert unit._operation_active is False
         assert unit._prev_states_stale is True
-        # The unwind failed, so it was never timed as complete.
-        assert unit.afc.afcDeltaTime.messages == self.RETRACT_DELTAS
+        # The unwind failed, so the overlapping retract was never sent and the
+        # unwind was never timed as complete.
+        assert unit.afc.move_e_pos.calls == self.MOVES[:2]
+        assert unit.afc.afcDeltaTime.messages == self.RETRACT_DELTAS[:1]
         assert unit.logger.messages == []
 
     def test_cut_exception_still_clears_operation_flag(self):
@@ -6128,7 +6130,7 @@ class TestAfcACEPrepareUnload:
 
 
 class TestAfcACEAceUnloadSequence:
-    #: The two tool_stn_unload retracts, timed before the unwind.
+    #: The two tool_stn_unload retracts, timed before and after the unwind starts.
     RETRACT_DELTAS = [("debug", "ACE unload: retracting tool_stn_unload/2 (pre-unwind)"),
                       ("debug", "ACE unload: retracting tool_stn_unload (overlaps unwind)")]
 
@@ -6162,7 +6164,8 @@ class TestAfcACEAceUnloadSequence:
 
         assert unit._operation_active is False
         assert unit._prev_states_stale is True
-        assert unit.afc.afcDeltaTime.messages == self.RETRACT_DELTAS
+        # No retract overlaps an unwind that never started.
+        assert unit.afc.afcDeltaTime.messages == self.RETRACT_DELTAS[:1]
         assert unit.afc.error.handle_lane_failure.calls == [
             ((lane, "ACE unwind failed for lane0: jam"), {"pause": False, "gcmd": gcmd})]
         assert unit.logger.messages == []
@@ -6247,18 +6250,18 @@ class TestAfcACEAceUnloadInner:
         assert unit.afc.move_e_pos.calls == [
             ((-30.0, 25.0, "ACE STN unload"), {"wait_tool": True}),
             ((-60.0, 25.0, "ACE STN unload"), {"wait_tool": False})]
-        # Both retracts go out with assist still on, then the assist stop and the
-        # unwind (each preceded by a readiness check), so the async retract
-        # overlaps the unwind. The last three get_status are the unwind's
-        # completion polls.
+        # The blocking retract runs with assist on. The assist stop and the unwind
+        # (each preceded by a readiness check) come next, with nothing moving, and
+        # the async retract is queued after the unwind starts so the two overlap.
+        # The last three get_status are the unwind's completion polls.
         assert unit.printer.timeline == [
             ("send_command", ("get_status", {})),
             ("move_e_pos", (-30.0, 25.0, "ACE STN unload", True)),
-            ("move_e_pos", (-60.0, 25.0, "ACE STN unload", False)),
             ("send_command", ("get_status", {})),
             ("send_command", ("stop_feed_assist", {"index": 3})),
             ("send_command", ("get_status", {})),
             ("send_command", self.UNWIND),
+            ("move_e_pos", (-60.0, 25.0, "ACE STN unload", False)),
             ("send_command", ("get_status", {})),
             ("send_command", ("get_status", {})),
             ("send_command", ("get_status", {}))]
