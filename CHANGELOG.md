@@ -5,13 +5,106 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [11-24-2026]
+## [11-28-2026]
 ### Added
 - `LANE_UNLOAD LANE=<lane> FULL=1` on ACE units unwinds the strand past the unit's drive
   gears so it can be pulled out by hand. A plain `LANE_UNLOAD` on an ACE 2 leaves the strand
   gripped about 25 mm inside the unit. The full eject unwinds `dist_hub` plus the longer of
   `stage_initial_dist` and `eject_buffer`, plus 50 mm, and does not auto-reload the lane.
   Units without support refuse `FULL=1` with a warning.
+
+### Fixed
+- Park and Poop skip the safe-Y approach (`safe_loc_y`) when already at the target XY and
+  X and Y are homed. Poop still exits to `safe_loc_y` after purging.
+- ACE lane calibration for a lane with a hub sensor failed once load_to_hub staged it right after prep. Calibrating that lane (or "All lanes") now ejects the selected lane(s), prompts to fully remove and reinsert filament, then runs calibration once Continue is pressed.
+- `AFC_TOOL_STN_CALIBRATION` now starts measuring where the load stops after the `tool_end` sensor triggers when the lane's full load steps to it (standard load path with `pin_tool_end`), matching where that load starts `tool_stn`. It previously started at the `tool_start` sensor, so the saved `tool_stn` was too long by the `tool_end` load steps. (#935)
+- `AFC_TOOL_STN_CALIBRATION` now keeps the buffer off from the gear load until calibration ends, as a full load does until its `tool_stn` move is done. With the buffer on, its multiplier changed how far the lane pushed the tip before the extruder gears gripped it, so the measured `tool_stn` depended on the buffer's state (with `pin_tool_end`, the load could stop a step early; with `pin_tool_start` only, the first jog moves would overshoot). (#935)
+
+## [11-27-2026]
+### Added
+- Installer now support EMU-C boards.
+
+### Updated
+- `AFC_ACE_FEED_ASSIST` macro now does not require `ENABLE` and instead return the status of if the assist is active or not.
+
+### Fixed
+- When `UNSET_LANE_LOADED` is ran, ACE assist is now properly turned off.
+
+## [11-26-2026]
+### Added
+- Added Creality CFS to the installer. Additional CFS units join the first box's chain: the installer
+  writes their config with the shared hub, the next free `box_addr` and lane numbers, and a `box_uid`
+  placeholder, and asks for the first box's uid if it has none.
+
+## [11-25-2026]
+### Fixed
+- Buffers getting enabled when a lane is loaded and toolhead is docked during PREP
+
+### Added
+- Resetting steppers rotation distance when performing calibration to make sure correct rotation distance is being used while calibrating.
+- Lanes keep a multi-color filament's colors and how they run. `SET_COLOR` takes
+  `COLORS=<color>,<color>,...` and `COLOR_MODE=gradient|coaxial`, and a Spoolman spool's
+  `multi_color_hexes` and `multi_color_direction` set them. `lane_data` gains `colors` (every
+  color as `#RRGGBB`) and `color_mode` (`solid`, `gradient` or `coaxial`), and the lane's
+  status gains `color_mode`. Both are saved across restarts. `SET_COLOR COLOR=` alone returns
+  the lane to one color.
+
+## [11-24-2026]
+### Added
+- Lanes carry a slicer `filament_id`, set with `SET_FILAMENT_INFO LANE=<lane> FILAMENT_ID=<id>`, saved
+  across restarts, cleared with the spool's other values and published in `lane_data` and the lane's
+  status. OrcaSlicer matches a lane's `filament_id` to pick the exact filament preset before falling
+  back to the generic preset for its material.
+
+### Changed
+- `AFC_ACE_CALIBRATE_HUB` stores the measured lane to hub sensor distance less the hub's
+  `hub_clear_move_dis` as `dist_hub`, so a staged ACE lane parks short of a hub sensor that sits
+  past the point where the tubes merge. Recalibrate ACE lanes with a hub sensor after updating.
+
+### Fixed
+- Fixed a switched buffer and toolhead detection resulting in a bad multiplier when jam detection is enabled; resulting in false clog state. (#928)
+- A print whose file Moonraker doesn't have, such as the virtual job Kalico's `PRINT_PA_TOWER`
+  runs, no longer reports "Error getting data from moonraker" to the console at print start. The
+  404 is logged as a debug message and the print continues with no toolchange count, as before.
+  Other Moonraker failures are still reported as errors.
+- Fixed ACE loads leaving the filament tip short of the extruder gears when the toolhead sensor
+  sits above them: the unit now keeps feeding `load_gear_push` mm (default 20) past the sensor,
+  at `tool_load_speed` alongside the extruder's `tool_stn` advance, and starts feed assist
+  after that push..
+- Fixed ACE feed assist staying off after a `LANE_MOVE` on the loaded lane: the unit ends assist on
+  a slot it moves, so AFC now stops it before the move and restarts it after.
+
+## [11-23-2026]
+### Fixed
+- Anycubic ACE lanes can be loaded with a physical hub sensor (`switch_pin` on the
+  `[AFC_hub]`). ACE lanes have no load sensor, so a staged lane now counts as loaded on any
+  hub type, not only a virtual one.
+- `AFC_ACE_CALIBRATE` stores `afc_bowden_length` as the distance from where a lane parks to
+  the toolhead sensor. It no longer adds `dist_hub` to a staged lane's measurement, and it
+  subtracts `dist_hub` from an unstaged lane's. Re-run it if you shortened
+  `afc_bowden_length` by hand to make loads work.
+- ACE lane calibration only offers lanes that are prepped and not staged, and
+  `AFC_ACE_CALIBRATE_HUB` refuses a staged lane.
+- A restart where the ACE does not answer `get_status` in time no longer re-stages a lane
+  that was saved as staged or loaded.
+
+## [11-22-2026]
+### Updated
+- Updated Park.cfg, Poop.cfg and Brush.cfg macros to support interacting with the Creality K1 CFS Upgrade Kit Poop Chute
+
+### Added
+- Added support for loading only to gear when doing tool_stn calibration for units that use the `unit_load_lane` path, fixes issue #876.
+
+### Fixes
+- When running tool_stn calibration, now only showing lanes that are loaded instead of all possible lanes for the selected extruder.
+
+## [11-21-2026]
+### Added
+- Filtering of message that get logged to AFC_ACE_serial.log, before it was very chatty and would constantly log to file. Logging that has been suppressed can be turned back on by adding `debug: True` into your unit config.
+
+### Fixed
+- Fixed buffer not getting enabled when `SET_LANE_LOADED` macro is used.
+- Fixed Snapmaker U1/Snorca power-loss-resume potentially targeting the wrong toolhead or temperature after the lane mapping was changed from the printer's screen mid-print. AFC now pushes its T(n) mapping into snapmaker's print_task_config `extruder_map_table` during PREP and after a successful `SET_MAP` change, and resyncs AFC's own mapping from that table at the start of every print. (#824)
 
 ## [11-15-2026]
 ### Added
@@ -23,9 +116,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [11-14-2026]
 ### Added
 - Added a Compensator buffer, with support in the installer and an `adc_min_val`/`adc_max_val` pair so PSF-type buffers whose ADC values don't span the full 0.0-1.0 range are scaled to the correct FPS value.
+- Added the ability to use ADC pins as buttons(multiple buttons on a single ADC pin) for AFC_button configs.
+- Added the ability to run button calibration when AFC_button is setup to use ADC buttons.
 
 ### Changed
 - `QUERY_BUFFER` now reports the raw, prescaled ADC value for PSF-type buffers.
+
+### Fixed
+- Fixed filament sensor debounce raising a `TypeError` for Snapmaker's and Kalico's `force`/`immediate` calling conventions.
+- Fixed a signature-probing fallback that could invoke a filament sensor callback a second time when it failed for an unrelated reason.
 
 ## [11-13-2026]
 ### Updated
