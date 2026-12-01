@@ -72,7 +72,8 @@ class AFCSpool:
         # multiple mapping after a single-mapping lane collision, instead of
         # discarding them by cancelling outright.
         self._pending_collision_changes: list[
-            tuple[str, Optional[AFCLane], AFCLane, int, AFCExtruder, Optional[str]]] = []
+            tuple[str, Optional[AFCLane], Optional[AFCLane], int, AFCExtruder,
+                 Optional[str]]] = []
 
         # Temporary status variables
         self.next_spool_id: Optional[int] = None
@@ -332,11 +333,13 @@ class AFCSpool:
 
     def _resolve_new_lane_for_remap(self, cur_lane: Optional[AFCLane], screen_extruder_index: int,
                                     map_cmd: str, unresolved: list[str]
-                                    ) -> Optional[tuple[AFCLane, AFCExtruder]]:
+                                    ) -> Optional[tuple[Optional[AFCLane], AFCExtruder]]:
         """
         Resolve which lane `map_cmd` should point at for `screen_extruder_index`, or
         append `map_cmd` to `unresolved` and return None when that can't be determined.
-        The returned lane may be the same lane `map_cmd` already points at.
+        The returned lane may be the same lane `map_cmd` already points at, or None when
+        a shared extruder with nothing currently loaded still needs a user pick rather
+        than being dropped silently.
 
         :param cur_lane: lane `map_cmd` currently points at, or None when it was never
             mapped to a lane before this resync
@@ -376,7 +379,11 @@ class AFCSpool:
             if target_extruder.lane_loaded is None:
                 if not index_already_matches:
                     unresolved.append(map_cmd)
-                return None
+                    return None
+                # Index already matches, but nothing is currently loaded at this
+                # shared extruder: surface this as needing a user pick with no
+                # suggested destination, rather than dropping it silently.
+                return None, target_extruder
             new_lane = self.afc.lanes.get(target_extruder.lane_loaded)
             if new_lane is None:
                 unresolved.append(map_cmd)
@@ -399,6 +406,8 @@ class AFCSpool:
         - Single-mapping mode doesn't have enough loaded lanes for every used T(n).
         - Two or more changed T(n) merge onto the same lane while multiple mapping is
           enabled and the print uses more than `MAX_UNATTENDED_MAPPING_CHANGES` T(n).
+        - A changed T(n) is on a shared extruder with nothing currently loaded, so
+          there's no lane to suggest for it.
 
         Also offers a switch to multiple mapping, instead of cancelling outright, when
         two or more used T(n) resolve to the same lane in single-mapping mode and
@@ -422,12 +431,14 @@ class AFCSpool:
                 'filament_color_rgba', [])
 
             changes: list[
-                tuple[str, Optional[AFCLane], AFCLane, int, AFCExtruder, Optional[str]]] = []
+                tuple[str, Optional[AFCLane], Optional[AFCLane], int, AFCExtruder,
+                     Optional[str]]] = []
             # Every used command, changed or not, so once the lane-mapping prompt
             # triggers it can force the user to confirm or remap all of them, not
             # just the ones that already changed from the screen.
             used_commands: list[
-                tuple[str, Optional[AFCLane], AFCLane, int, AFCExtruder, Optional[str]]] = []
+                tuple[str, Optional[AFCLane], Optional[AFCLane], int, AFCExtruder,
+                     Optional[str]]] = []
             unresolved: list[str] = []
             # Every used command's resolved target lane, including ones already matching, so
             # two commands wanting the same lane in single-mapping mode can be caught below
@@ -460,7 +471,8 @@ class AFCSpool:
                     continue
                 new_lane, target_extruder = resolved
 
-                if not self.enable_multiple_mapping:
+                if (not self.enable_multiple_mapping
+                    and new_lane is not None):
                     resolved_targets.setdefault(new_lane, []).append(map_cmd)
 
                 expected_color = (_format_color_hex(filament_color_rgba[screen_extruder_index])
@@ -504,14 +516,23 @@ class AFCSpool:
                 and len(used_commands) > MAX_UNATTENDED_MAPPING_CHANGES):
                 merge_targets: dict[AFCLane, list[str]] = {}
                 for map_cmd, _cur_lane, new_lane, _index, _target_extruder, _color in changes:
-                    merge_targets.setdefault(new_lane, []).append(map_cmd)
+                    if new_lane is not None:
+                        merge_targets.setdefault(new_lane, []).append(map_cmd)
                 newly_merged_cmds = sorted(
                     (cmd for cmds in merge_targets.values() if len(cmds) > 1 for cmd in cmds),
                     key=natural_sort_key)
 
+            # A shared extruder with nothing currently loaded has no lane to suggest,
+            # so it must go through the picker too rather than being silently dropped.
+            needs_manual_pick = sorted(
+                (map_cmd for map_cmd, _cur_lane, new_lane, _index, _target_extruder, _color
+                 in changes if new_lane is None),
+                key=natural_sort_key)
+
             if (len(changes) > MAX_UNATTENDED_MAPPING_CHANGES
                 or not_enough_lanes
-                or newly_merged_cmds):
+                or newly_merged_cmds
+                or needs_manual_pick):
                 warn_reasons = []
                 if len(changes) > MAX_UNATTENDED_MAPPING_CHANGES:
                     warn_reasons.append(
@@ -527,6 +548,10 @@ class AFCSpool:
                     warn_reasons.append(
                         f"{', '.join(newly_merged_cmds)} mappings were changed from the "
                         "printer's screen or slicer onto the same lane.")
+                if needs_manual_pick:
+                    warn_reasons.append(
+                        f"{', '.join(needs_manual_pick)} mapping(s) have no lane currently "
+                        "loaded for their extruder, so AFC can't suggest one.")
                 warn_prefix = " ".join(warn_reasons)
                 if self.u1_outside_map_enable:
                     self.logger.warning(
@@ -543,6 +568,18 @@ class AFCSpool:
                 return
 
             if not self.enable_multiple_mapping:
+                # A lane's own existing map can hold a command this print never uses, so
+                # the loop above never saw it. Count those in too, or a new command
+                # resolving onto that lane would silently orphan the unused one instead
+                # of being caught as a collision.
+                used_cmd_names = {entry[0] for entry in used_commands}
+                for lane in self.afc.lanes.values():
+                    for m in lane.map:
+                        if (m == "NONE"
+                            or m in used_cmd_names):
+                            continue
+                        resolved_targets.setdefault(lane, []).append(m)
+
                 colliding_cmds = sorted(
                     (cmd for cmds in resolved_targets.values() if len(cmds) > 1 for cmd in cmds),
                     key=natural_sort_key)
@@ -573,14 +610,16 @@ class AFCSpool:
 
     def _apply_resolved_changes(
         self, changes: list[
-            tuple[str, Optional[AFCLane], AFCLane, int, AFCExtruder, Optional[str]]]
+            tuple[str, Optional[AFCLane], Optional[AFCLane], int, AFCExtruder, Optional[str]]]
         ) -> None:
         """
         Applies every resolved T(n) remap via `_set_map`, re-reading each command's live
         owner first since an earlier swap in the same batch may have already moved it
         off the lane captured when resolution ran. A `cur_lane` of None means map_cmd
         had no lane assigned before this resync, so it's applied with no lane to pull
-        it off of.
+        it off of. A `new_lane` of None has no destination to apply at all, so it's
+        skipped here, since it should already have forced the lane-mapping prompt
+        instead of ever reaching this batch.
 
         :param changes: resolved (map_cmd, cur_lane, new_lane, extruder_index,
             target_extruder, expected_color) changes to apply
@@ -588,6 +627,8 @@ class AFCSpool:
         warning_msg = ""
         for (map_cmd, cur_lane, new_lane, screen_extruder_index,
             _target_extruder, _color) in changes:
+            if new_lane is None:
+                continue
             if cur_lane is None:
                 live_owner = None
                 old_label = "no lane"
@@ -603,6 +644,10 @@ class AFCSpool:
                 f"{map_cmd} was {old_label}, now {new_lane.name} (extruder "
                 f"{screen_extruder_index}).\n"
             )
+            if live_owner is None:
+                # map_cmd never had an AFC owner, so it was never registered as a
+                # real gcode command either, the same way AFC_ADD_MAPPING does it.
+                self.function.register_tool_macro(new_lane.name, map_cmd)
             self._set_map(new_lane, live_owner, map_cmd, sync=False)
         if warning_msg:
             self.sync_extruder_map_table()
@@ -613,7 +658,8 @@ class AFCSpool:
 
     def _prompt_for_single_mapping_collision(
         self, changes: list[
-            tuple[str, Optional[AFCLane], AFCLane, int, AFCExtruder, Optional[str]]],
+            tuple[str, Optional[AFCLane], Optional[AFCLane], int, AFCExtruder,
+                 Optional[str]]],
         colliding_cmds: list[str], gcmd: AFCGcmd
         ) -> None:
         """
@@ -627,7 +673,17 @@ class AFCSpool:
         :param gcmd: `AFCGcmd` context this was called from, passed through to `run_script`
         """
         self._pending_collision_changes = changes
-        self.afc.run_script("PAUSE", gcmd=gcmd)
+        try:
+            self.afc.run_script("PAUSE", gcmd=gcmd)
+        except Exception:
+            # Leaving the batch set with no prompt ever shown would silently block
+            # every later resync for this print instead, so clear it and cancel.
+            self._pending_collision_changes = []
+            self.logger.error(
+                "Error when trying to pause for the single-mapping collision prompt, "
+                "cancelling this print instead.")
+            self.afc.run_script("CANCEL_PRINT", gcmd=gcmd)
+            return
         text = (
             f"{', '.join(colliding_cmds)} mappings were changed from the printer's screen "
             "or slicer to the same lane, which single-mapping mode can't represent. Switch "
@@ -643,7 +699,8 @@ class AFCSpool:
 
     def _prompt_for_lane_mapping(
         self, changes: list[
-            tuple[str, Optional[AFCLane], AFCLane, int, AFCExtruder, Optional[str]]],
+            tuple[str, Optional[AFCLane], Optional[AFCLane], int, AFCExtruder,
+                 Optional[str]]],
         gcmd: AFCGcmd
         ) -> None:
         """
@@ -667,7 +724,19 @@ class AFCSpool:
         for map_cmd, cur_lane, _new_lane, _index, _target_extruder, color in changes:
             self._pending_lane_mapping_prompts[map_cmd] = cur_lane
             self._pending_lane_mapping_colors[map_cmd] = color
-        self.afc.run_script("PAUSE", gcmd=gcmd)
+        try:
+            self.afc.run_script("PAUSE", gcmd=gcmd)
+        except Exception:
+            # Leaving the batch set with no prompt ever shown would silently block
+            # every later resync for this print instead, so clear it and cancel.
+            self._pending_lane_mapping_prompts = {}
+            self._pending_lane_mapping_colors = {}
+            self._confirmed_single_mapping_destinations = set()
+            self.logger.error(
+                "Error when trying to pause for the lane-mapping prompt, cancelling "
+                "this print instead.")
+            self.afc.run_script("CANCEL_PRINT", gcmd=gcmd)
+            return
 
         eligible_count = sum(1 for lane in self.afc.lanes.values()
                              if self._lane_eligible_for_mapping_prompt(lane))
@@ -769,9 +838,10 @@ class AFCSpool:
         """
         Resolve a pending lane-mapping prompt for one T(n), then show the next pending
         prompt or resume the print once none remain. Re-shows the same prompt instead
-        of advancing if the chosen lane no longer exists, isn't eligible, or was
-        already confirmed for a different T(n) earlier in this batch while in
-        single-mapping mode.
+        of advancing if the chosen lane no longer exists, isn't eligible, was already
+        confirmed for a different T(n) earlier in this batch while in single-mapping
+        mode, or is already occupied by another command map_cmd has no owner of its
+        own to swap it out with.
 
         Usage
         -----
@@ -788,8 +858,20 @@ class AFCSpool:
         if map_cmd not in self._pending_lane_mapping_prompts:
             return
         new_lane = self.afc.lanes.get(lane_name)
+        # An earlier confirmed selection in this batch may have already swapped
+        # map_cmd onto a different lane than the one captured when the batch started.
+        live_owner = self.afc.lanes.get(self.afc.tool_cmds.get(map_cmd))
+        # map_cmd has no lane of its own to give new_lane's current mapping to in
+        # exchange, so picking an already-occupied lane in single-mapping mode
+        # would silently orphan whatever it's currently mapped to.
+        destination_occupied = (new_lane is not None
+                                and live_owner is None
+                                and not self.enable_multiple_mapping
+                                and new_lane.map
+                                and new_lane.map != [map_cmd])
         if (new_lane is None
             or not self._lane_eligible_for_mapping_prompt(new_lane)
+            or destination_occupied
             or (not self.enable_multiple_mapping
                 and new_lane.name in self._confirmed_single_mapping_destinations)):
             gcmd.respond_info(f"{lane_name} is not a valid lane for {map_cmd}, pick another.")
@@ -797,10 +879,11 @@ class AFCSpool:
             return
         cur_lane = self._pending_lane_mapping_prompts.pop(map_cmd)
         self._pending_lane_mapping_colors.pop(map_cmd, None)
-        # An earlier confirmed selection in this batch may have already swapped
-        # map_cmd onto a different lane than the one captured when the batch started.
-        live_owner = self.afc.lanes.get(self.afc.tool_cmds.get(map_cmd))
         cur_lane = live_owner or cur_lane
+        if cur_lane is None:
+            # map_cmd never had an AFC owner, so it was never registered as a
+            # real gcode command either, the same way AFC_ADD_MAPPING does it.
+            self.function.register_tool_macro(new_lane.name, map_cmd)
         self._set_map(new_lane, cur_lane, map_cmd)
         self._confirmed_single_mapping_destinations.add(new_lane.name)
         self._show_next_lane_mapping_prompt(gcmd)
@@ -811,9 +894,12 @@ class AFCSpool:
         """
         Enable multiple mapping, then resume whichever single-mapping dead end
         triggered this button: a lane-mapping prompt that ran out of lanes, or
-        a batch of resolved changes held back by a lane collision. Kept
-        separate from AFC_ENABLE_MULTIPLE_MAPPING itself, so that macro's own
-        behavior doesn't gain a side effect only this prompt button needs.
+        a batch of resolved changes held back by a lane collision. Rechecks
+        each held-back destination's readiness first, since the print sat
+        paused since they were resolved, and cancels instead of applying them
+        if one no longer has filament loaded. Kept separate from
+        AFC_ENABLE_MULTIPLE_MAPPING itself, so that macro's own behavior
+        doesn't gain a side effect only this prompt button needs.
 
         Usage
         -----
@@ -823,7 +909,21 @@ class AFCSpool:
         if self._pending_lane_mapping_prompts:
             self._show_next_lane_mapping_prompt(gcmd)
         elif self._pending_collision_changes:
+            # The print sat paused since these were resolved, so a destination lane
+            # could have been emptied in the meantime; recheck before trusting them.
+            not_ready = sorted(
+                {new_lane.name for (_map_cmd, _cur_lane, new_lane, _index,
+                                    _target_extruder, _color) in self._pending_collision_changes
+                 if (new_lane is not None
+                     and not self._lane_eligible_for_mapping_prompt(new_lane))})
             AFCprompt(gcmd, self.logger).p_end()
+            if not_ready:
+                self._pending_collision_changes = []
+                self.logger.error(
+                    f"{', '.join(not_ready)} no longer has filament loaded. Cancelling "
+                    "this print, please restart it once the correct filament is loaded.")
+                self.afc.run_script("CANCEL_PRINT", gcmd=gcmd)
+                return
             self._apply_resolved_changes(self._pending_collision_changes)
             self._pending_collision_changes = []
             self.afc.run_script("AFC_RESUME", gcmd=gcmd)
