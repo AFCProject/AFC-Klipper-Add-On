@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12-01-2026]
+### Fixed
+- ACE 2 PREP no longer marks a lane staged at the hub just because its slot reads `ready`. Only a V1 unit
+  preloads a fresh spool to the hub itself; on the ACE 2 a spool that was inserted but never staged came up with
+  `load` true, and a tool load from it fed only the bowden length.
+
 ## [11-28-2026]
 ### Fixed
 - Park and Poop skip the safe-Y approach (`safe_loc_y`) when already at the target XY and

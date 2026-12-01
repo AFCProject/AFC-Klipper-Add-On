@@ -3755,6 +3755,30 @@ class TestAfcACESystemTest:
             ("info", "lane0 tool cmd: T0  <span class=success--text>LOCKED</span>"
                      "<span class=success--text> AND LOADED</span>")]
 
+    def test_present_spool_on_an_ace2_is_not_assumed_staged(self):
+        unit = ace_p1_unit(LaneSpec("lane0", prep=True))
+        # The ACE 2 stages through prep_post_load, so a ready slot is not a staged one.
+        unit._preloads_to_hub_on_insert = False
+        lane = unit.lanes["lane0"]
+
+        ok = unit.system_Test(lane, 0.0, False, False, gcmd=make_gcmd())
+
+        assert ok is True
+        assert lane.status == AFCLaneState.LOADED
+        assert lane.loaded_to_hub is False
+        assert lane.load_state is False
+
+    def test_ace2_lane_saved_as_staged_stays_staged(self):
+        unit = ace_p1_unit(LaneSpec("lane0", prep=True, load=True))
+        unit._preloads_to_hub_on_insert = False
+        lane = unit.lanes["lane0"]
+
+        ok = unit.system_Test(lane, 0.0, False, False, gcmd=make_gcmd())
+
+        assert ok is True
+        assert lane.loaded_to_hub is True
+        assert lane.load_state is True
+
     def test_tooled_lane_without_feed_assist_starts_none(self):
         unit = ace_p1_unit(LaneSpec("lane0", prep=True, load=True, tool_loaded=True),
                            current="lane0", values={"use_feed_assist": False})
