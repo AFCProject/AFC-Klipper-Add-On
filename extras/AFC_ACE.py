@@ -298,6 +298,11 @@ class afcACE(afcUnit):
         self._prev_states_stale = False
         self._prev_slot_states: dict[str, bool] = {}
         self._hub_load_suppressed: set[str] = set()
+        # Lanes whose insert was dispatched but whose slot has not yet read 'ready'
+        # on a settled poll. Staging after an insert re-baselines the next poll, so
+        # a spool pulled out during it never shows a ready -> empty edge; for these
+        # lanes an empty slot on a settled poll is the removal instead.
+        self._unconfirmed_inserts: set[str] = set()
         self._last_move_error: Optional[str] = None
         self._hw_status_time: Optional[float] = None
         self._temp_info_time: Optional[float] = None
@@ -962,6 +967,12 @@ class afcACE(afcUnit):
 
             prep_done = lane._afc_prep_done
 
+            if (slot_ready
+                and not slot_transient
+                and not resync_prev
+                and not unit_busy):
+                self._unconfirmed_inserts.discard(lane.name)
+
             # Slot ready but lane stuck in NONE, restore loaded state.
             if (slot_ready
                 and not slot_transient
@@ -989,6 +1000,7 @@ class afcACE(afcUnit):
                 else:
                     if lane.name in self._hub_load_suppressed:
                         lane._load_suppressed = True
+                    self._unconfirmed_inserts.add(lane.name)
                     eventtime = self.afc.reactor.monotonic()
                     self._dispatch_load_runout(lane, eventtime, True, gcmd=gcmd)
 
@@ -1001,7 +1013,11 @@ class afcACE(afcUnit):
                 and not unit_busy):
                 self._hub_load_suppressed.discard(lane.name)
                 prev_ready = self._prev_slot_states.get(lane.name)
-                if prev_ready:
+                if (prev_ready
+                    or (lane.name in self._unconfirmed_inserts
+                        and lane.status == AFCLaneState.LOADED
+                        and not lane.tool_loaded)):
+                    self._unconfirmed_inserts.discard(lane.name)
                     eventtime = self.afc.reactor.monotonic()
                     self._dispatch_load_runout(lane, eventtime, False, gcmd=gcmd)
 
@@ -1272,6 +1288,7 @@ class afcACE(afcUnit):
         if slot < self.SLOTS_PER_UNIT:
             self._clear_slot_inventory(slot)
         self._hub_load_suppressed.discard(lane.name)
+        self._unconfirmed_inserts.discard(lane.name)
         lane.loaded_to_hub = False
         self._set_hub_state(lane, False)
 

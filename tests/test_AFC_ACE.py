@@ -2117,6 +2117,130 @@ class TestAfcACESyncSlotStates:
         assert unit.afc.spool.set_active_spool.calls == []
         assert unit.logger.messages == []
 
+    @staticmethod
+    def _stage_on_insert(unit: afcACE, lane: Any, polls_while_staging: Tuple[dict, ...] = (),
+                         tool_load: bool = False) -> List[bool]:
+        """
+        Give lane0 a load/runout handler that acts like AFC's: an insert marks the
+        lane Loaded and stages it inside an ACE operation, during which each of
+        polls_while_staging arrives as a heartbeat; a removal runs the real handler.
+
+        :param unit: the unit
+        :param lane: lane0
+        :param polls_while_staging: heartbeats that arrive while the insert stages
+        :param tool_load: the insert also loads the lane into the toolhead
+        :return list: each load_state the handler was called with, in order
+        """
+        calls: List[bool] = []
+
+        def handler(eventtime: float, load_state: bool) -> None:
+            calls.append(load_state)
+            if load_state:
+                lane.status = AFCLaneState.LOADED
+                lane.tool_loaded = tool_load
+                with unit._operation():
+                    for hw in polls_while_staging:
+                        unit._on_hw_status_callback(hw)
+            else:
+                AFCLane.handle_load_runout(lane, eventtime, load_state)
+
+        lane.handle_load_runout = handler
+        return calls
+
+    def test_spool_pulled_while_insert_stages_is_unloaded(self):
+        unit, lane, _ = self._unit(prev_ready=False, status=AFCLaneState.NONE)
+        calls = self._stage_on_insert(unit, lane, polls_while_staging=(self._hw("empty"),))
+
+        unit._sync_slot_states(self._hw("ready"), gcmd="callback")
+        # The first poll after staging re-baselines, then the unit settles empty.
+        unit._sync_slot_states(self._hw("empty"), gcmd="callback")
+        unit._sync_slot_states(self._hw("empty"), gcmd="callback")
+        unit._sync_slot_states(self._hw("empty"), gcmd="callback")
+
+        assert calls == [True, False]
+        assert lane.status == AFCLaneState.NONE
+        assert lane.prep_state is False
+        assert lane.loaded_to_hub is False
+
+    def test_spool_pulled_while_unit_busy_after_insert_is_unloaded(self):
+        unit, lane, _ = self._unit(prev_ready=False, status=AFCLaneState.NONE)
+        calls = self._stage_on_insert(unit, lane)
+
+        unit._sync_slot_states(self._hw("ready"), gcmd="callback")
+        unit._sync_slot_states(self._hw("ready"), gcmd="callback")
+        unit._sync_slot_states(self._hw("empty", unit_status="busy"), gcmd="callback")
+        unit._sync_slot_states(self._hw("empty"), gcmd="callback")
+        unit._sync_slot_states(self._hw("empty"), gcmd="callback")
+
+        assert calls == [True, False]
+        assert lane.status == AFCLaneState.NONE
+
+    def test_insert_confirmed_ready_then_staging_resync_is_not_a_removal(self):
+        unit, lane, _ = self._unit(prev_ready=False, status=AFCLaneState.NONE)
+        calls = self._stage_on_insert(unit, lane)
+
+        unit._sync_slot_states(self._hw("ready"), gcmd="callback")
+        unit._sync_slot_states(self._hw("ready"), gcmd="callback")
+        unit._sync_slot_states(self._hw("ready"), gcmd="callback")
+        # An operation on the confirmed lane, then the slot reads empty, as it does
+        # for a few polls after the unit resets.
+        with unit._operation():
+            pass
+        for _ in range(4):
+            unit._sync_slot_states(self._hw("empty"), gcmd="callback")
+
+        assert calls == [True]
+        assert lane.status == AFCLaneState.LOADED
+
+    def test_restored_loaded_lane_kept_through_power_up_empty_reads(self):
+        unit, lane, runout = self._unit(prev_ready=None, status=AFCLaneState.LOADED, stale=True)
+        lane._afc_prep_done = False
+
+        for _ in range(3):
+            unit._sync_slot_states(self._hw("empty"), gcmd="callback")
+        lane._afc_prep_done = True
+        for _ in range(3):
+            unit._sync_slot_states(self._hw("empty"), gcmd="callback")
+
+        assert runout.calls == []
+        assert lane.status == AFCLaneState.LOADED
+
+    def test_loaded_lane_kept_through_reconnect_empty_reads(self):
+        unit, lane, runout = self._unit(prev_ready=True, status=AFCLaneState.LOADED)
+        lane.loaded_to_hub = False
+
+        unit._on_ace_reconnect()
+        for _ in range(4):
+            unit._sync_slot_states(self._hw("empty"), gcmd="callback")
+
+        assert runout.calls == []
+        assert lane.status == AFCLaneState.LOADED
+
+    def test_staged_lane_kept_through_empty_read_after_operation(self):
+        unit, lane, runout = self._unit(prev_ready=True, status=AFCLaneState.LOADED)
+
+        with unit._operation():
+            pass
+        unit._sync_slot_states(self._hw("empty"), gcmd="callback")
+        unit._sync_slot_states(self._hw("empty"), gcmd="callback")
+        unit._sync_slot_states(self._hw("ready"), gcmd="callback")
+
+        assert runout.calls == []
+        assert lane.loaded_to_hub is True
+        assert lane.status == AFCLaneState.LOADED
+
+    def test_tool_loaded_insert_not_unloaded_by_empty_reads_after_staging(self):
+        unit, lane, _ = self._unit(prev_ready=False, status=AFCLaneState.NONE)
+        calls = self._stage_on_insert(unit, lane, tool_load=True)
+
+        unit._sync_slot_states(self._hw("ready"), gcmd="callback")
+        unit._sync_slot_states(self._hw("empty"), gcmd="callback")
+        unit._sync_slot_states(self._hw("empty"), gcmd="callback")
+
+        assert calls == [True]
+        assert lane.tool_loaded is True
+        assert lane.status == AFCLaneState.LOADED
+
 
 class TestAfcACEDispatchLoadRunout:
     @staticmethod

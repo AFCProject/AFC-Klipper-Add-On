@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12-01-2026]
+### Fixed
+- An ACE lane whose spool was pulled back out while AFC was still staging it after the insert, or while the unit was busy
+  with its own insert cycle, stayed `Loaded` over an empty slot until restart. The next settled poll that reads the
+  slot empty now runs the normal removal for that lane.
+
 ## [11-28-2026]
 ### Fixed
 - Park and Poop skip the safe-Y approach (`safe_loc_y`) when already at the target XY and
