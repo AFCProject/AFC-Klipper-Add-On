@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   X and Y are homed. Poop still exits to `safe_loc_y` after purging.
 
 ### Added
-- Ability to turn on having AFC display a prompt to allow the user to select which lane goes with the correct T(n) macro when prints have more than 4 mappings and user started print from printers screen or Snapmaker orca. Enabled with `u1_outside_map_enable: True` in AFC.cfg 
+- Ability to turn on having AFC display a prompt to allow the user to select which lane goes with the correct T(n) macro when more than 4 of its T(n) mappings changed and user started print from printers screen or Snapmaker orca. Enabled with `u1_outside_map_enable: True` in AFC.cfg 
 
 ## [11-27-2026]
 ### Added
