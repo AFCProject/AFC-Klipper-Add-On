@@ -2242,6 +2242,105 @@ class TestAfcACESyncSlotStates:
         assert lane.status == AFCLaneState.LOADED
 
 
+    def _lost_removal(self, **kwargs: Any) -> Tuple[afcACE, Any, Recorder]:
+        """
+        lane0 Loaded and unstaged over a ready slot, then an operation whose
+        re-baselining poll reads the slot empty, so the removal edge is gone.
+
+        :param kwargs: _unit keywords
+        :return tuple: the unit, lane0 and a Recorder on its handle_load_runout
+        """
+        unit, lane, runout = self._unit(prev_ready=True, status=AFCLaneState.LOADED, **kwargs)
+        lane.loaded_to_hub = False
+        unit.printer.reactor.now = 100.0
+        with unit._operation():
+            pass
+        unit._sync_slot_states(self._hw("empty"), gcmd="callback")
+        return unit, lane, runout
+
+    def _empty_polls_at(self, unit: afcACE, *times: float, unit_status: str = "ready") -> None:
+        """
+        :param unit: the unit
+        :param times: reactor time of each empty-slot poll, in order
+        :param unit_status: the unit's status on each poll
+        """
+        for t in times:
+            unit.printer.reactor.now = t
+            unit._sync_slot_states(self._hw("empty", unit_status=unit_status), gcmd="callback")
+
+    def test_loaded_lane_over_a_settled_empty_slot_is_unloaded_after_the_window(self):
+        unit, lane, runout = self._lost_removal()
+
+        self._empty_polls_at(unit, 102.0, 120.0, 131.9)
+        assert lane.status == AFCLaneState.LOADED
+        self._empty_polls_at(unit, 132.0, 134.0)
+
+        assert lane.status == AFCLaneState.NONE
+        assert lane.prep_state is False
+        # A state correction, not a runout: no pause or infinite-spool handling.
+        assert runout.calls == []
+        assert unit.logger.messages == [
+            ("info", "ACE: lane0 slot has read empty for 30s, unloading the lane")]
+
+    def test_a_ready_read_restarts_the_window(self):
+        unit, lane, runout = self._lost_removal()
+
+        self._empty_polls_at(unit, 102.0, 120.0)
+        # The slot reads ready, then its removal is lost to a re-baseline again.
+        with unit._operation():
+            pass
+        unit.printer.reactor.now = 122.0
+        unit._sync_slot_states(self._hw("ready"), gcmd="callback")
+        with unit._operation():
+            pass
+        self._empty_polls_at(unit, 124.0, 126.0, 140.0)
+
+        assert lane.status == AFCLaneState.LOADED
+        assert runout.calls == []
+
+    def test_busy_polls_never_unload(self):
+        unit, lane, runout = self._lost_removal()
+
+        self._empty_polls_at(unit, 102.0, 140.0, 200.0, unit_status="busy")
+
+        assert lane.status == AFCLaneState.LOADED
+
+    def test_a_reconnect_restarts_the_window(self):
+        unit, lane, runout = self._lost_removal()
+
+        self._empty_polls_at(unit, 102.0, 120.0)
+        unit._on_ace_reconnect()
+        self._empty_polls_at(unit, 122.0, 124.0, 140.0)
+
+        assert lane.status == AFCLaneState.LOADED
+        assert runout.calls == []
+
+    def test_before_prep_is_done_the_lane_is_kept(self):
+        unit, lane, runout = self._lost_removal()
+        lane._afc_prep_done = False
+
+        self._empty_polls_at(unit, 102.0, 140.0, 200.0)
+
+        assert lane.status == AFCLaneState.LOADED
+
+    def test_staged_lane_is_kept(self):
+        unit, lane, runout = self._lost_removal()
+        lane.loaded_to_hub = True
+
+        self._empty_polls_at(unit, 102.0, 140.0, 200.0)
+
+        assert lane.status == AFCLaneState.LOADED
+        assert lane.loaded_to_hub is True
+
+    def test_tool_loaded_lane_is_kept(self):
+        unit, lane, runout = self._lost_removal(tool_loaded=True)
+
+        self._empty_polls_at(unit, 102.0, 140.0, 200.0)
+
+        assert lane.status == AFCLaneState.LOADED
+        assert lane.tool_loaded is True
+
+
 class TestAfcACEDispatchLoadRunout:
     @staticmethod
     def _unit(raises: Optional[BaseException] = None) -> Tuple[afcACE, Any]:
@@ -3584,6 +3683,71 @@ class TestAfcACEEjectLane:
         assert unit._operation_active is False
         assert unit._prev_states_stale is True
         assert unit.logger.messages == [self.UNWIND_LOG]
+
+
+    @staticmethod
+    def _unstaged_unit(slot_status: str, tool_loaded: bool = False,
+                       staged: bool = False) -> Tuple[afcACE, Any, AceP1Wire]:
+        """
+        A unit with lane3 Loaded in slot 3, inside the unload prepare_unload began.
+
+        :param slot_status: slot 3's idle status
+        :param tool_loaded: lane3 is loaded into the toolhead
+        :param staged: lane3 is staged at the hub
+        :return tuple: the unit, lane3 and its wire
+        """
+        unit = ace_p1_unit(LaneSpec("lane3", slot=3, prep=slot_status == "ready", load=staged,
+                                    tool_loaded=tool_loaded, status=AFCLaneState.LOADED,
+                                    values={"dist_hub": 100}),
+                           values={"retract_speed": 50}, operation_active=True)
+        wire = AceP1Wire(unit, slots=("ready", "ready", "ready", slot_status))
+        return unit, unit.lanes["lane3"], wire
+
+    def test_empty_slot_unloads_the_lane_without_unwinding(self):
+        unit, lane, wire = self._unstaged_unit("empty")
+        unit._prev_states_stale = False
+
+        unit.eject_lane(lane, gcmd=make_gcmd())
+
+        assert wire.moves() == []
+        assert lane.status == AFCLaneState.NONE
+        assert lane.prep_state is False
+        assert lane.loaded_to_hub is False
+        assert unit._prev_slot_states["lane3"] is False
+        assert unit._operation_active is False
+        assert unit._prev_states_stale is True
+        assert unit.logger.messages == [
+            ("info", "ACE eject lane3: slot is empty, nothing to unwind")]
+
+    def test_empty_slot_check_reports_success(self):
+        unit, lane, wire = self._unstaged_unit("empty")
+
+        assert unit._eject_lane_checked(lane) is True
+        assert lane.status == AFCLaneState.NONE
+
+    def test_unstaged_lane_over_a_ready_slot_still_unwinds(self):
+        unit, lane, wire = self._unstaged_unit("ready")
+
+        unit.eject_lane(lane, gcmd=make_gcmd())
+
+        assert wire.moves() == [self.UNWIND]
+        assert lane.status == AFCLaneState.LOADED
+
+    def test_staged_lane_over_an_empty_slot_still_unwinds(self):
+        unit, lane, wire = self._unstaged_unit("empty", staged=True)
+
+        unit.eject_lane(lane, gcmd=make_gcmd())
+
+        assert wire.moves() == [self.UNWIND]
+        assert lane.status == AFCLaneState.LOADED
+
+    def test_tool_loaded_lane_over_an_empty_slot_still_unwinds(self):
+        unit, lane, wire = self._unstaged_unit("empty", tool_loaded=True)
+
+        unit.eject_lane(lane, gcmd=make_gcmd())
+
+        assert [m[0] for m in wire.moves()] == ["unwind_filament"]
+        assert lane.tool_loaded is True
 
 
 class TestAfcACELaneMove:
@@ -8109,6 +8273,22 @@ class TestAfcACECmdAFCACELaneReset:
         assert gcmd.messages == [("info", "Lane lane1 reset")]
         assert unit.printer.logger.messages == [
             ("info", "ACE eject lane1: unwinding 575mm (dist_hub=100mm)")]
+
+
+    def test_empty_slot_resets_the_lane_to_unloaded(self):
+        unit = ace_p2_unit(LaneSpec("lane1", status=AFCLaneState.LOADED,
+                                    values={"dist_hub": 100}),
+                           operation_active=True)
+        lane = unit.lanes["lane1"]
+        unit._ace.set_reply("get_status", {"status": "ready", "slots": [{"status": "empty"}]})
+        gcmd = make_gcmd(LANE="lane1")
+
+        unit.cmd_AFC_ACE_LANE_RESET(gcmd)
+
+        assert [c for c in unit._ace.commands if c[0] != "get_status"] == []
+        assert lane.status == AFCLaneState.NONE
+        assert unit._operation_active is False
+        assert gcmd.messages == [("info", "Lane lane1 reset")]
 
 
 class TestAfcACECmdAFCACEFeedAssist:

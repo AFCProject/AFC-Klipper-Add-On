@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An ACE lane whose spool was pulled back out while AFC was still staging it after the insert, or while the unit was busy
   with its own insert cycle, stayed `Loaded` over an empty slot until restart. The next settled poll that reads the
   slot empty now runs the normal removal for that lane.
+- An ACE lane left `Loaded` (not staged, not in the toolhead) over a slot that has read empty on every settled poll
+  for 30 seconds is now unloaded. The window restarts on any `ready` read and on a reconnect, so the empty reads
+  the ACE gives after a power-up or USB reset do not unload anything.
+- `LANE_UNLOAD` and `AFC_ACE_LANE_RESET` on an ACE lane that is neither staged nor in the toolhead, over an empty
+  slot, now unload the lane without moving. They used to unwind the full eject length against an empty slot, and
+  `AFC_ACE_LANE_RESET` left the lane `Loaded`.
 
 ## [11-28-2026]
 ### Fixed

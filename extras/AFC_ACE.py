@@ -81,6 +81,9 @@ SENSOR_POLL_S = 0.02
 STOP_CONFIRM_TRIES = 3
 # Times a long load feed that ends in feed_error is resent for what it has left.
 LOAD_FEED_ERROR_RESENDS = 2
+# Seconds a Loaded lane's slot must read empty on every settled poll before the
+# lane is unloaded. Well past the few polls a reset or power-up reads 'empty'.
+STALE_LOADED_EMPTY_S = 30.0
 
 def _ams_box_logo(title: str, n_slots: int, name: str) -> str:
     """
@@ -303,6 +306,9 @@ class afcACE(afcUnit):
         # a spool pulled out during it never shows a ready -> empty edge; for these
         # lanes an empty slot on a settled poll is the removal instead.
         self._unconfirmed_inserts: set[str] = set()
+        # When each Loaded lane's slot first read empty on a settled poll, for
+        # lanes whose removal edge was lost; see STALE_LOADED_EMPTY_S.
+        self._empty_since: dict[str, float] = {}
         self._last_move_error: Optional[str] = None
         self._hw_status_time: Optional[float] = None
         self._temp_info_time: Optional[float] = None
@@ -666,6 +672,7 @@ class afcACE(afcUnit):
         # Re-baseline on the first heartbeat, or every 'ready' slot would read as
         # a fresh insert and (on V1) be auto-staged to the hub.
         self._prev_states_stale = True
+        self._empty_since.clear()
 
         self._ace.status_callback = self._on_hw_status_callback
         # Re-establish feed assist after a USB drop/reconnect (common on this
@@ -686,6 +693,7 @@ class afcACE(afcUnit):
         # After a reset the unit reports slots 'empty' for several polls, so force
         # a re-baseline to avoid a false runout on a still-present spool.
         self._prev_states_stale = True
+        self._empty_since.clear()
         # Defer off the reconnect/serial path so the ACE acks don't block it.
         self.afc.reactor.register_callback(self._resync_assist_after_reconnect)
         # The reset also undid any setup listeners made (AFC_ACE2_rfid's
@@ -1020,9 +1028,47 @@ class afcACE(afcUnit):
                     self._unconfirmed_inserts.discard(lane.name)
                     eventtime = self.afc.reactor.monotonic()
                     self._dispatch_load_runout(lane, eventtime, False, gcmd=gcmd)
+                elif (prep_done
+                      and lane.status == AFCLaneState.LOADED
+                      and not lane.tool_loaded
+                      and not lane.loaded_to_hub):
+                    # Loaded over an empty slot with no edge to act on: the spool
+                    # left while slot sync was paused or re-baselining.
+                    try:
+                        now = self.afc.reactor.monotonic()
+                    except Exception:
+                        now = None
+                    if now is not None:
+                        since = self._empty_since.setdefault(lane.name, now)
+                        if now - since >= STALE_LOADED_EMPTY_S:
+                            self.logger.info(f"ACE: {lane.name} slot has read empty for "
+                                             f"{now - since:.0f}s, unloading the lane")
+                            self._unload_lane_with_empty_slot(lane, gcmd=gcmd)
+                else:
+                    self._empty_since.pop(lane.name, None)
+
+            if (slot_ready
+                and not slot_transient):
+                self._empty_since.pop(lane.name, None)
 
             if not slot_transient:
                 self._prev_slot_states[lane.name] = slot_ready
+
+    def _unload_lane_with_empty_slot(self, lane: AFCLane, gcmd: AFCGcmd) -> None:
+        """
+        Leave a lane whose slot is empty in the state a removal of its spool
+        leaves: no inventory, not staged, not prepped, status NONE. No runout
+        handling runs, since no spool left during this call.
+
+        :param lane: Lane whose slot reads empty.
+        :param gcmd: command context the unload LED macros run through
+        """
+        self.on_filament_remove(lane, gcmd=gcmd)
+        lane.prep_state = False
+        lane.set_unloaded(gcmd=gcmd)
+        self._prev_slot_states[lane.name] = False
+        self._empty_since.pop(lane.name, None)
+        self.afc.save_vars()
 
     def _dispatch_load_runout(self, lane: AFCLane, eventtime: float, load_state: bool,
                               gcmd: AFCGcmd) -> None:
@@ -1667,38 +1713,49 @@ class afcACE(afcUnit):
         the filament back into the unit. If it's loaded past the hub (to the
         toolhead) fall back to the full unload length (dist_hub + bowden).
 
-        :param lane: Lane to eject/retract back into the unit.
-        :param gcmd: command context, unused here but accepted for interface parity
-        """
-        self._eject_lane_checked(lane)
+        A lane that is neither staged nor tool-loaded over an empty slot has
+        nothing to retract, so it is unloaded without moving.
 
-    def _eject_lane_checked(self, lane: AFCLane) -> bool:
+        :param lane: Lane to eject/retract back into the unit.
+        :param gcmd: command context the unload LED macros run through
+        """
+        self._eject_lane_checked(lane, gcmd=gcmd)
+
+    def _eject_lane_checked(self, lane: AFCLane, gcmd: AFCGcmd = "callback") -> bool:
         """
         Eject a lane and report whether the retract actually completed.
         eject_lane's and the hub calibration wizard's shared body.
 
         :param lane: Lane to eject/retract back into the unit.
-        :return bool: True when the retract completed.
+        :param gcmd: command context the unload LED macros run through
+        :return bool: True when the retract completed or there was nothing to retract.
         """
         try:
-            return self._eject_lane_inner(lane)
+            return self._eject_lane_inner(lane, gcmd=gcmd)
         finally:
             # prepare_unload set _operation_active for an unload sequence that an
             # eject never runs, so clear it here or slot sync stays stopped.
             self._operation_active = False
             self._prev_states_stale = True
 
-    def _eject_lane_inner(self, lane: AFCLane) -> bool:
+    def _eject_lane_inner(self, lane: AFCLane, gcmd: AFCGcmd) -> bool:
         """
         eject_lane's body; see eject_lane.
 
         :param lane: Lane to eject/retract back into the unit.
-        :return bool: True when the retract completed.
+        :param gcmd: command context the unload LED macros run through
+        :return bool: True when the retract completed or there was nothing to retract.
         """
         slot = self._get_slot(lane.name)
         if not (self._ace
                 and self._ace.connected):
             return False
+        if (not lane.tool_loaded
+            and not lane.loaded_to_hub
+            and self._slot_reports_empty(slot)):
+            self.logger.info(f"ACE eject {lane.name}: slot is empty, nothing to unwind")
+            self._unload_lane_with_empty_slot(lane, gcmd=gcmd)
+            return True
         # Guard the retract: it stops assist then unwinds for seconds; without
         # this the watchdog re-enables assist on the still-loaded lane and
         # feeds forward against the retract.
