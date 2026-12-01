@@ -2180,6 +2180,8 @@ class TestACE2ConnectionStartRollbackAssist:
         # slot 1, speed 10 (default), length 0, mode 3 (rollback assist).
         assert conn._serial.frames == [Ace2Wire.frame(
             0, Ace2Wire.FEED_OR_ROLLBACK, bytes([0x08, 0x01, 0x10, 0x0A, 0x18, 0x00, 0x20, 0x03]))]
+        assert printer.logger.messages == [
+            ("debug", "ACE2 TX: id=0 start_rollback_assist {'index': 1}")]
 
     def test_passes_timeout_through_to_send_command(self):
         """No response is ever sent, so the wait runs out after the exact
@@ -2189,6 +2191,9 @@ class TestACE2ConnectionStartRollbackAssist:
 
         with pytest.raises(ACETimeoutError) as excinfo:
             conn.start_rollback_assist(0, timeout=3.5)
+
+        assert printer.logger.messages == [
+            ("debug", "ACE2 TX: id=7 start_rollback_assist {'index': 0}")]
 
         assert str(excinfo.value) == (
             "ACE2 command 'start_rollback_assist' (id=7) timed out after 3.5s")

@@ -2283,6 +2283,10 @@ class afcACE(afcUnit):
             try:
                 afc.do_tool_cut_tip_form(cur_lane, cur_extruder, gcmd=gcmd)
             finally:
+                # do_tool_cut_tip_form can return with its own moves still queued, so
+                # wait for them here: stopping too early would leave the tail end of
+                # that motion both unassisted and uncounted in net_reactive_retract.
+                afc.toolhead.wait_moves()
                 net_reactive_retract = self._stop_reactive_assist()
             if not self._ace_unload_sequence(cur_lane, cur_extruder, net_reactive_retract,
                                              gcmd=gcmd):

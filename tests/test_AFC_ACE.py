@@ -5704,6 +5704,38 @@ class TestAfcACEReactivePulse:
             ("debug", "ACE: waiting for ready (status=busy, 0.5s/1s)"),
             ("warning", "ACE: did not become ready within 1s, proceeding anyway")]
 
+    def test_missing_ace_skips_the_move(self):
+        """Independent coverage of the `self._ace` operand on its own."""
+        unit, wire = self._unit()
+        unit.afc.function.get_extruder_pos.result = 100.0
+        unit._start_reactive_assist(0)
+        state = unit._reactive_assist_state
+        move = unit._ace.unwind_filament
+        unit._ace = None
+
+        unit._reactive_pulse(0, 5.0, move, unit.retract_speed,
+                             "unwind", state, 95.0, -5.0)
+
+        assert wire.moves() == []
+        assert state == {"slot": 0, "baseline": 100.0, "net_retract": 0.0}
+        assert unit.logger.messages == []
+
+    def test_disconnected_ace_skips_the_move(self):
+        """Independent coverage of the `self._ace.connected` operand on its
+        own: `self._ace` itself is still set here."""
+        unit, wire = self._unit()
+        unit.afc.function.get_extruder_pos.result = 100.0
+        unit._start_reactive_assist(0)
+        state = unit._reactive_assist_state
+        unit._ace.connected = False
+
+        unit._reactive_pulse(0, 5.0, unit._ace.unwind_filament, unit.retract_speed,
+                             "unwind", state, 95.0, -5.0)
+
+        assert wire.moves() == []
+        assert state == {"slot": 0, "baseline": 100.0, "net_retract": 0.0}
+        assert unit.logger.messages == []
+
     def test_stopped_assist_during_wait_skips_the_move(self):
         unit, wire = self._unit()
         unit.afc.function.get_extruder_pos.result = 100.0
