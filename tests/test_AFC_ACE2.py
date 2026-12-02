@@ -3225,6 +3225,9 @@ class TestAfcACE2UnloadRollbackAssist:
             ("send_command_async", ("stop_unwind_filament", {"index": 0})),
             ("handle_lane_failure", ("lane1", "ACE unwind failed for lane1: move boom"))]
         assert unit._rollback_assist_active == set()
+        assert unit.printer.logger.messages == [
+            ("debug", f"ACE {unit.name}: rollback assist on slot 0 for the unload"),
+            ("debug", f"ACE {unit.name}: unwind on slot 0 stopped after the unload failed")]
 
     def test_a_retract_failing_before_the_unwind_sends_no_unwind_stop(self):
         unit = self._unit()
@@ -3243,6 +3246,8 @@ class TestAfcACE2UnloadRollbackAssist:
                 if c[0] in ("unwind_filament", "stop_unwind_filament")] == []
         # Nothing has moved yet, so the running assist is left for finish_unload.
         assert unit._rollback_assist_active == {0}
+        assert unit.printer.logger.messages == [
+            ("debug", f"ACE {unit.name}: rollback assist on slot 0 for the unload")]
 
     def test_no_retract_when_rollback_assist_cannot_start(self):
         unit = self._unit()
