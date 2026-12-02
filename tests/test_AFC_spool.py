@@ -2395,6 +2395,13 @@ class TestResyncAfcMappingFromExtruderMapTable:
 
         spool.afc.run_script.assert_not_called()
         assert spool._set_map.call_count == 2
+        assert spool.logger.messages == [(
+            "warning",
+            "The following mappings were changed from the printer's screen or slicer:\n"
+            "T0 was lane_a (extruder 0), now lane_b (extruder 1).\n"
+            "T1 was lane_b (extruder 1), now lane_a (extruder 0).\n"
+            "AFC's mapping has been updated to match."
+        )]
 
     def _add_unchanged_standalone_commands(self, lanes, tools, tool_cmds, indices):
         """Adds filler T(n)s already correctly resolved to their own standalone
