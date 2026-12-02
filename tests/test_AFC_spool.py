@@ -431,6 +431,25 @@ class TestSetMapCore:
         spool.sync_extruder_map_table = MagicMock()
         spool._set_map(lane1, lane2, "T0")
         spool.sync_extruder_map_table.assert_called_once()
+        spool.afc.save_vars.assert_called_once_with()
+
+    def test_sync_false_skips_save_vars_and_sync_extruder_map_table(self):
+        """Independent coverage of the `sync` operand being False: a caller
+        batching several calls (sync=False) must not pay for either write on
+        every single call, only once when it syncs itself afterward."""
+        spool = _make_spool()
+        lane1 = _make_lane("lane1")
+        lane1.map = ["T1"]
+        lane2 = _make_lane("lane2")
+        lane2.map = ["T0"]
+        spool.afc.tool_cmds = {"T0": "lane2"}
+        spool.afc.lanes = {"lane1": lane1, "lane2": lane2}
+        spool.sync_extruder_map_table = MagicMock()
+        spool._set_map(lane1, lane2, "T0", sync=False)
+        spool.sync_extruder_map_table.assert_not_called()
+        spool.afc.save_vars.assert_not_called()
+        # The mapping itself still applies regardless of sync.
+        assert spool.afc.tool_cmds["T0"] == "lane1"
 
     def test_sw_lane_none_in_multiple_mapping_mode_just_appends_to_cur_lane(self):
         """map_cmd had no previous owner (sw_lane=None): in multiple-mapping
@@ -787,10 +806,11 @@ class TestResolveNewLaneForRemap:
         assert result == (tc_lane, target_extruder)
         assert unresolved == []
 
-    def test_shared_extruder_nothing_loaded_index_matches_needs_manual_pick(self):
+    def test_shared_extruder_nothing_loaded_index_matches_is_left_unresolved_silently(self):
         """Nothing is currently loaded to disambiguate with, but cur_lane already
-        sits on the right extruder, so this is a needs-a-pick case (None lane,
-        real target_extruder) rather than unresolved."""
+        sits on the right extruder: this is a normal, unchanged state at print
+        start before anything is physically loaded, so it must resolve to plain
+        None without being added to unresolved -- not a forced manual pick."""
         spool = self._make()
         cur_lane = _make_lane("lane1", extruder_index=0)
         target_extruder = MagicMock()
@@ -799,7 +819,7 @@ class TestResolveNewLaneForRemap:
         spool.afc.tools = {"extruder": target_extruder}
         unresolved: list = []
         result = spool._resolve_new_lane_for_remap(cur_lane, 0, "T0", unresolved)
-        assert result == (None, target_extruder)
+        assert result is None
         assert unresolved == []
 
     def test_shared_extruder_nothing_loaded_index_mismatch_appends_unresolved(self):
@@ -1015,11 +1035,12 @@ class TestResyncAfcMappingFromExtruderMapTable:
         spool.afc.run_script.assert_called_once_with("CANCEL_PRINT", gcmd="callback")
         assert spool.logger.messages == [self._unresolved_t0_message()]
 
-    def _make_unit_attached_nothing_loaded(self, spool):
+    def test_unit_attached_extruder_with_nothing_loaded_and_index_matches_is_skipped(self):
         """T0 on lane1, whose index already matches extruder1, but nothing is
-        currently loaded there to disambiguate with: needs_manual_pick fires
-        since there's no lane AFC can suggest, rather than this being treated
-        as already correct or unresolved."""
+        currently loaded there to disambiguate with: this is the normal state
+        at print start before anything is physically loaded, so it must be
+        left alone silently -- no warning, no cancel, no prompt."""
+        spool = self._make()
         lane1 = _make_lane("lane1", extruder_index=1)
         target_extruder = MagicMock()
         target_extruder.is_standalone.return_value = False
@@ -1030,46 +1051,10 @@ class TestResyncAfcMappingFromExtruderMapTable:
         spool.print_task_config_obj.print_task_config["extruder_map_table"][0] = 1
         spool.print_task_config_obj.print_task_config_2 = {
             "filament_used_g": [1.0], "filament_used_mm": [0.0]}
-
-    def test_unit_attached_extruder_with_nothing_loaded_cancels_when_prompt_disabled(self):
-        """Independent coverage of the `u1_outside_map_enable` branch being
-        False: needs_manual_pick alone must still cancel rather than silently
-        adopting or skipping the command."""
-        spool = self._make()
-        self._make_unit_attached_nothing_loaded(spool)
-        spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
-        spool._set_map.assert_not_called()
-        spool.afc.run_script.assert_called_once_with("CANCEL_PRINT", gcmd="callback")
-        assert spool.logger.messages == [(
-            "error",
-            "T0 mapping(s) have no lane currently loaded for their extruder, so AFC "
-            "can't suggest one. Cancelling this print, please restart it from the "
-            "printer's web UI so the new mapping is picked up correctly, or uncomment "
-            "u1_outside_map_enable line in AFC.cfg and restart Klipper to get a popup "
-            "for picking each mapping instead."
-        )]
-
-    def test_unit_attached_extruder_with_nothing_loaded_prompts_when_enabled(self):
-        """The other half of the proof above: with the popup enabled, the same
-        needs_manual_pick case pauses for the picker instead of cancelling."""
-        spool = self._make()
-        self._make_unit_attached_nothing_loaded(spool)
-        spool.u1_outside_map_enable = True
-        spool._prompt_for_lane_mapping = MagicMock()
         spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
         spool._set_map.assert_not_called()
         spool.afc.run_script.assert_not_called()
-        used_commands = spool._prompt_for_lane_mapping.call_args.args[0]
-        assert len(used_commands) == 1
-        assert used_commands[0][0] == "T0"
-        assert used_commands[0][2] is None
-        spool._prompt_for_lane_mapping.assert_called_once_with(used_commands, "callback")
-        assert spool.logger.messages == [(
-            "warning",
-            "T0 mapping(s) have no lane currently loaded for their extruder, so AFC "
-            "can't suggest one. Pausing so every used T(n) macro can be confirmed or "
-            "reassigned via a popup prompt."
-        )]
+        assert spool.logger.messages == []
 
     def test_multiple_lanes_on_same_extruder_resolves_via_currently_loaded_lane(self):
         """Regression test: lane2 and lane3 both feed extruder0. T2 already
@@ -1692,8 +1677,7 @@ class TestResyncAfcMappingFromExtruderMapTable:
         spool._set_map.assert_not_called()
         spool.afc.run_script.assert_not_called()
         changes = spool._prompt_for_lane_mapping.call_args.args[0]
-        spool._prompt_for_lane_mapping.assert_called_once_with(changes, "callback")
-        changes = spool._prompt_for_lane_mapping.call_args.args[0]
+        spool._prompt_for_lane_mapping.assert_called_once_with(changes, "callback", 10)
         assert len(changes) == count
         assert spool.logger.messages == [(
             "warning",
@@ -1741,7 +1725,7 @@ class TestResyncAfcMappingFromExtruderMapTable:
         spool.afc.run_script.assert_not_called()
         used_commands = spool._prompt_for_lane_mapping.call_args.args[0]
         assert {entry[0] for entry in used_commands} == {"T0", "T1"}
-        spool._prompt_for_lane_mapping.assert_called_once_with(used_commands, "callback")
+        spool._prompt_for_lane_mapping.assert_called_once_with(used_commands, "callback", 0)
         assert spool.logger.messages == [(
             "warning",
             "2 T(n) macros are used by this print, but only 0 loaded lanes are available: "
@@ -2081,6 +2065,91 @@ class TestResyncAfcMappingFromExtruderMapTable:
         # swap, so its pre-existing T1 mapping is still intact either way.
         assert lane_b.map == ["T1"]
 
+    def test_first_time_command_matching_its_own_stale_map_entry_is_not_double_counted(self):
+        """Independent coverage of the pre-seeding loop's `m in first_time_cmds`
+        operand: lane_b's own stale map already lists T4 even though T4 has no
+        tool_cmds entry (first-time). Without this guard, T4 would be counted
+        twice for the same lane and falsely trigger a collision."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+
+        lane_b = _make_lane("lane_b", extruder_name="extruder1", extruder_index=1)
+        lane_b.map = ["T4"]
+        lane_b.current_map = "T4"
+        lane_b.prep_state = True
+        lane_b.load_state = True
+        spool.afc.lanes = {"lane_b": lane_b}
+        spool.afc.tool_cmds = {}
+
+        extruder_b = MagicMock()
+        extruder_b.is_standalone.return_value = False
+        extruder_b.lane_loaded = "lane_b"
+        spool.afc.tools = {"extruder1": extruder_b}
+
+        table = [0] * 5
+        table[4] = 1
+        spool.print_task_config_obj.print_task_config = {"extruder_map_table": table}
+        spool.print_task_config_obj.print_task_config_2 = {
+            "filament_used_g": [0.0, 0.0, 0.0, 0.0, 1.0], "filament_used_mm": [0.0] * 5}
+
+        spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
+
+        spool._set_map.assert_called_once_with(lane_b, None, "T4", sync=False)
+        spool.afc.run_script.assert_not_called()
+        assert spool.logger.messages == [(
+            "warning",
+            "The following mappings were changed from the printer's screen or slicer:\n"
+            "T4 was no lane, now lane_b (extruder 1).\n"
+            "AFC's mapping has been updated to match."
+        )]
+
+    def test_reciprocal_swap_with_an_unused_occupant_is_not_flagged_as_collision(self):
+        """Regression test: lane_b privately holds unused T1 (this print never
+        uses it), and T0 -- an already-owned command -- legitimately swaps
+        onto lane_b from lane_a. Unlike a first-time command, T0 has a lane of
+        its own to hand T1 in exchange via a real swap, so this must not be
+        flagged as a collision, and the swap must complete correctly end to
+        end. Uses the real _set_map (not mocked) so the final tool_cmds/
+        lane.map state actually proves the swap, not just that it was called."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+        del spool._set_map
+
+        lane_a = _make_lane("lane_a", extruder_index=1)
+        lane_a.map = ["T0"]
+        lane_a.current_map = "T0"
+        lane_a.prep_state = True
+        lane_a.load_state = True
+        lane_b = _make_lane("lane_b", extruder_index=0)
+        lane_b.map = ["T1"]
+        lane_b.current_map = "T1"
+        lane_b.prep_state = True
+        lane_b.load_state = True
+        spool.afc.lanes = {"lane_a": lane_a, "lane_b": lane_b}
+        spool.afc.tool_cmds = {"T0": "lane_a", "T1": "lane_b"}
+
+        extruder = MagicMock()
+        extruder.is_standalone.return_value = False
+        extruder.lane_loaded = "lane_b"
+        spool.afc.tools = {"extruder": extruder}
+
+        spool.print_task_config_obj.print_task_config = {"extruder_map_table": [0, 0]}
+        spool.print_task_config_obj.print_task_config_2 = {
+            "filament_used_g": [1.0, 0.0], "filament_used_mm": [0.0, 0.0]}
+
+        spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
+
+        spool.afc.run_script.assert_not_called()
+        assert spool.afc.tool_cmds == {"T0": "lane_b", "T1": "lane_a"}
+        assert lane_a.map == ["T1"]
+        assert lane_b.map == ["T0"]
+        assert spool.logger.messages == [(
+            "warning",
+            "The following mappings were changed from the printer's screen or slicer:\n"
+            "T0 was lane_a (extruder 1), now lane_b (extruder 0).\n"
+            "AFC's mapping has been updated to match."
+        )]
+
     def _add_unchanged_standalone_commands(self, lanes, tools, tool_cmds, indices):
         """Adds filler T(n)s already correctly resolved to their own standalone
         lane (index already matches), so a test can push the total used count
@@ -2143,66 +2212,6 @@ class TestResyncAfcMappingFromExtruderMapTable:
             "T1, T2 mappings were changed from the printer's screen or slicer onto the "
             "same lane. Pausing so every used T(n) macro can be confirmed or reassigned "
             "via a popup prompt."
-        )]
-
-    def test_merge_detection_skips_a_needs_manual_pick_entry_without_crashing(self):
-        """Independent coverage of the merge-detection loop's `new_lane is not
-        None` guard: a needs_manual_pick entry (T5, shared extruder with
-        nothing loaded) sits alongside a real T1/T2 merge in the same batch.
-        The None destination must not be used as a dict key, and the real
-        merge must still be detected correctly around it."""
-        spool = self._make()
-        spool.enable_multiple_mapping = True
-        spool.u1_outside_map_enable = True
-        spool._prompt_for_lane_mapping = MagicMock()
-
-        lanes = {}
-        tools = {}
-        tool_cmds = {}
-        self._add_unchanged_standalone_commands(lanes, tools, tool_cmds, (3, 4))
-
-        shared_lane = _make_lane("shared", extruder_index=0)
-        lanes["shared"] = shared_lane
-        shared_extruder = MagicMock()
-        shared_extruder.is_standalone.return_value = False
-        shared_extruder.lane_loaded = "shared"
-        tools["extruder"] = shared_extruder
-        for i in (1, 2):
-            old_lane = _make_lane(f"lane{i}", extruder_index=99)
-            lanes[old_lane.name] = old_lane
-            tool_cmds[f"T{i}"] = old_lane.name
-
-        lane5 = _make_lane("lane5", extruder_index=5)
-        lanes["lane5"] = lane5
-        extruder5 = MagicMock()
-        extruder5.is_standalone.return_value = False
-        extruder5.lane_loaded = None
-        tools["extruder5"] = extruder5
-        tool_cmds["T5"] = "lane5"
-
-        spool.afc.lanes = lanes
-        spool.afc.tools = tools
-        spool.afc.tool_cmds = tool_cmds
-
-        table = [0] * 6
-        table[3], table[4], table[5] = 3, 4, 5
-        table[1] = table[2] = 0
-        spool.print_task_config_obj.print_task_config = {"extruder_map_table": table}
-        spool.print_task_config_obj.print_task_config_2 = {
-            "filament_used_g": [0.0] + [1.0] * 5, "filament_used_mm": [0.0] * 6}
-
-        spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
-
-        spool._prompt_for_lane_mapping.assert_called_once()
-        spool._set_map.assert_not_called()
-        used_commands = spool._prompt_for_lane_mapping.call_args.args[0]
-        assert len(used_commands) == 5
-        assert spool.logger.messages == [(
-            "warning",
-            "T1, T2 mappings were changed from the printer's screen or slicer onto the "
-            "same lane. T5 mapping(s) have no lane currently loaded for their extruder, "
-            "so AFC can't suggest one. Pausing so every used T(n) macro can be confirmed "
-            "or reassigned via a popup prompt."
         )]
 
     def test_merge_onto_one_lane_at_four_or_fewer_total_used_applies_silently(self):
@@ -2353,6 +2362,12 @@ class TestApplyResolvedChanges:
         return (map_cmd, cur_lane, new_lane, extruder_index, target_extruder, None)
 
     def test_real_change_calls_set_map_and_logs_warning(self):
+        """Also proves register_tool_macro is NOT called: map_cmd already had a
+        real owner here (live_owner is not None), so it was already registered
+        and must not be registered again. This is the positive control for the
+        register_tool_macro assertion in
+        test_cur_lane_none_applies_with_no_lane_label_and_no_sw_lane below,
+        which covers the opposite, live_owner-is-None branch."""
         spool = self._make()
         cur_lane = _make_lane("lane1", extruder_index=1)
         new_lane = _make_lane("lane2", extruder_index=0)
@@ -2361,39 +2376,14 @@ class TestApplyResolvedChanges:
         spool._apply_resolved_changes([self._change("T0", cur_lane, new_lane, 0)])
         spool._set_map.assert_called_once_with(new_lane, cur_lane, "T0", sync=False)
         spool.sync_extruder_map_table.assert_called_once_with()
+        spool.afc.save_vars.assert_called_once_with()
+        spool.function.register_tool_macro.assert_not_called()
         assert spool.logger.messages == [(
             "warning",
             "The following mappings were changed from the printer's screen or slicer:\n"
             "T0 was lane1 (extruder 1), now lane2 (extruder 0).\n"
             "AFC's mapping has been updated to match."
         )]
-
-    def test_real_change_with_an_existing_owner_does_not_register_a_macro(self):
-        """Independent coverage of the `live_owner is None` operand for the
-        register_tool_macro call: map_cmd already had a real owner here, so
-        it was already registered, and must not be registered again."""
-        spool = self._make()
-        cur_lane = _make_lane("lane1", extruder_index=1)
-        new_lane = _make_lane("lane2", extruder_index=0)
-        spool.afc.lanes = {"lane1": cur_lane, "lane2": new_lane}
-        spool.afc.tool_cmds = {"T0": "lane1"}
-        spool._apply_resolved_changes([self._change("T0", cur_lane, new_lane, 0)])
-        spool.function.register_tool_macro.assert_not_called()
-
-    def test_new_lane_none_skips_without_calling_set_map(self):
-        """Independent coverage of the `new_lane is None` operand: this should
-        never actually be reached in practice (a None new_lane always forces
-        the lane-mapping prompt instead of this auto-apply batch), but must
-        still be handled safely rather than crashing on new_lane.name."""
-        spool = self._make()
-        cur_lane = _make_lane("lane1", extruder_index=1)
-        spool.afc.lanes = {"lane1": cur_lane}
-        spool.afc.tool_cmds = {"T0": "lane1"}
-        spool._apply_resolved_changes([self._change("T0", cur_lane, None, 0)])
-        spool._set_map.assert_not_called()
-        spool.function.register_tool_macro.assert_not_called()
-        spool.sync_extruder_map_table.assert_not_called()
-        assert spool.logger.messages == []
 
     def test_cur_lane_none_applies_with_no_lane_label_and_no_sw_lane(self):
         """A never-before-mapped T(n) has no cur_lane, and tool_cmds has no
@@ -2425,6 +2415,7 @@ class TestApplyResolvedChanges:
         spool._apply_resolved_changes([self._change("T0", cur_lane, new_lane, 0)])
         spool._set_map.assert_not_called()
         spool.sync_extruder_map_table.assert_not_called()
+        spool.afc.save_vars.assert_not_called()
         assert spool.logger.messages == []
 
     def test_live_owner_already_new_lane_skips_without_calling_set_map(self):
@@ -2439,6 +2430,7 @@ class TestApplyResolvedChanges:
         spool._apply_resolved_changes([self._change("T0", cur_lane, new_lane, 0)])
         spool._set_map.assert_not_called()
         spool.sync_extruder_map_table.assert_not_called()
+        spool.afc.save_vars.assert_not_called()
         assert spool.logger.messages == []
 
     def test_empty_changes_logs_nothing(self):
@@ -2446,6 +2438,7 @@ class TestApplyResolvedChanges:
         spool._apply_resolved_changes([])
         spool._set_map.assert_not_called()
         spool.sync_extruder_map_table.assert_not_called()
+        spool.afc.save_vars.assert_not_called()
         assert spool.logger.messages == []
 
     def test_multiple_changes_produce_one_combined_warning(self):
@@ -2464,6 +2457,7 @@ class TestApplyResolvedChanges:
         ])
         assert spool._set_map.call_count == 2
         spool.sync_extruder_map_table.assert_called_once_with()
+        spool.afc.save_vars.assert_called_once_with()
         assert spool.logger.messages == [(
             "warning",
             "The following mappings were changed from the printer's screen or slicer:\n"
@@ -2471,6 +2465,36 @@ class TestApplyResolvedChanges:
             "T1 was lane1 (extruder 2), now lane_new1 (extruder 1).\n"
             "AFC's mapping has been updated to match."
         )]
+
+    def test_first_time_command_is_applied_after_an_owner_vacating_its_target_lane(self):
+        """Regression test for the apply-order fix: T0 is a first-time command
+        (cur_lane is None) targeting lane_x, which T1 -- an already-owned
+        command -- is also moving off of in the same batch. Fed in T(n)-index
+        order (T0 before T1), naive in-order processing would let T0 overwrite
+        lane_x.map before T1's own move evacuates it via a real swap, leaving
+        tool_cmds["T0"] pointing at a lane whose map no longer contains T0.
+        Uses the real _set_map (not mocked) so the final tool_cmds/lane.map
+        state actually proves the ordering fix, not just that _set_map ran."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+        lane_x = _make_lane("lane_x", extruder_index=1)
+        lane_x.map = ["T1"]
+        lane_x.current_map = "T1"
+        lane_y = _make_lane("lane_y", extruder_index=2)
+        lane_y.map = []
+        lane_y.current_map = ""
+        spool.afc.lanes = {"lane_x": lane_x, "lane_y": lane_y}
+        spool.afc.tool_cmds = {"T1": "lane_x"}
+        del spool._set_map  # use the real method instead of the class-level mock
+
+        spool._apply_resolved_changes([
+            self._change("T0", None, lane_x, 0),
+            self._change("T1", lane_x, lane_y, 1),
+        ])
+
+        assert spool.afc.tool_cmds == {"T0": "lane_x", "T1": "lane_y"}
+        assert lane_x.map == ["T0"]
+        assert lane_y.map == ["T1"]
 
 
 # ── _prompt_for_single_mapping_collision ──────────────────────────────────────
@@ -2598,7 +2622,9 @@ class TestPromptForLaneMapping:
             "this print instead."
         )]
 
-    def test_shows_first_prompt_with_none_gcmd(self):
+    def test_shows_first_prompt_threading_its_own_gcmd_through(self):
+        """The real gcmd this method was called with must be threaded down to
+        _show_next_lane_mapping_prompt, not dropped in favor of None."""
         spool = self._make()
         # One loaded lane so eligible_count covers the one change below,
         # keeping this test on the normal path rather than the separate
@@ -2609,7 +2635,31 @@ class TestPromptForLaneMapping:
         spool.afc.lanes = {"lane2": lane2}
         spool._prompt_for_lane_mapping([self._make_change("T0", _make_lane("lane1"))],
                                        gcmd="callback")
-        spool._show_next_lane_mapping_prompt.assert_called_once_with(None)
+        spool._show_next_lane_mapping_prompt.assert_called_once_with("callback")
+
+    def test_given_eligible_count_skips_the_lane_scan_even_when_it_disagrees(self):
+        """Independent coverage of the `eligible_count is None` operand being
+        False: when the caller already scanned, that value must be trusted
+        instead of rescanning self.afc.lanes, even when a rescan would give a
+        different answer -- proving the scan was actually skipped, not just
+        that the passed-in value happened to match."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+        lane2 = _make_lane("lane2")
+        lane2.prep_state = True
+        lane2.load_state = True
+        spool.afc.lanes = {"lane2": lane2}
+        changes = [self._make_change("T0", _make_lane("lane1"))]
+        with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
+            spool._prompt_for_lane_mapping(changes, gcmd="callback", eligible_count=0)
+        mock_prompt_cls.assert_called_once_with(None, spool.logger)
+        spool._show_next_lane_mapping_prompt.assert_not_called()
+        assert spool.logger.messages == [(
+            "warning",
+            "1 T(n) mappings need a lane assigned, but only 0 loaded lanes are "
+            "available: single-mapping mode doesn't have enough lanes to cover all "
+            "of them."
+        )]
 
     def test_not_enough_lanes_in_single_mapping_mode_offers_switch_upfront(self):
         """Independent coverage of the `eligible_count < len(changes)` operand:
@@ -2670,7 +2720,7 @@ class TestPromptForLaneMapping:
             self._make_change("T1", _make_lane("lane1")),
         ]
         spool._prompt_for_lane_mapping(changes, gcmd="callback")
-        spool._show_next_lane_mapping_prompt.assert_called_once_with(None)
+        spool._show_next_lane_mapping_prompt.assert_called_once_with("callback")
 
     def test_not_enough_lanes_in_multiple_mapping_mode_shows_the_first_prompt(self):
         """Independent coverage of the `not self.enable_multiple_mapping`
@@ -2687,7 +2737,7 @@ class TestPromptForLaneMapping:
             self._make_change("T1", _make_lane("lane1")),
         ]
         spool._prompt_for_lane_mapping(changes, gcmd="callback")
-        spool._show_next_lane_mapping_prompt.assert_called_once_with(None)
+        spool._show_next_lane_mapping_prompt.assert_called_once_with("callback")
 
 
 # ── _lane_eligible_for_mapping_prompt ────────────────────────────────────────
@@ -2728,6 +2778,121 @@ class TestLaneEligibleForMappingPrompt:
         assert spool._lane_eligible_for_mapping_prompt(lane) is True
 
 
+# ── _live_owner_for_cmd ───────────────────────────────────────────────────────
+
+class TestLiveOwnerForCmd:
+    def test_no_tool_cmds_entry_returns_none(self):
+        """Independent coverage of the `lane_name is None` branch: map_cmd has
+        no tool_cmds entry at all."""
+        spool = _make_spool()
+        spool.afc.tool_cmds = {}
+        spool.afc.lanes = {}
+        assert spool._live_owner_for_cmd("T0") is None
+
+    def test_tool_cmds_entry_resolves_to_real_lane(self):
+        spool = _make_spool()
+        lane1 = _make_lane("lane1")
+        spool.afc.tool_cmds = {"T0": "lane1"}
+        spool.afc.lanes = {"lane1": lane1}
+        assert spool._live_owner_for_cmd("T0") is lane1
+
+    def test_tool_cmds_entry_pointing_at_missing_lane_returns_none(self):
+        """tool_cmds has a stale entry pointing at a lane name that no longer
+        resolves, e.g. after a lane was removed from config."""
+        spool = _make_spool()
+        spool.afc.tool_cmds = {"T0": "ghost"}
+        spool.afc.lanes = {}
+        assert spool._live_owner_for_cmd("T0") is None
+
+
+# ── _lane_available_for_mapping_pick ─────────────────────────────────────────
+
+class TestLaneAvailableForMappingPick:
+    def test_not_eligible_returns_false(self):
+        """Independent coverage of the eligibility check: an unprepped/unloaded
+        lane is excluded before anything else is even considered."""
+        spool = _make_spool()
+        lane = _make_lane("lane1")
+        lane.prep_state = False
+        lane.load_state = False
+        assert spool._lane_available_for_mapping_pick(lane, "T0", True) is False
+
+    def test_multiple_mapping_enabled_returns_true_even_when_occupied(self):
+        """Independent coverage of the `enable_multiple_mapping` short-circuit:
+        true bypasses the confirmed-destination and occupancy checks entirely,
+        even for an occupied lane with no owner to swap with."""
+        spool = _make_spool()
+        spool.enable_multiple_mapping = True
+        lane = _make_lane("lane1")
+        lane.prep_state = True
+        lane.load_state = True
+        lane.map = ["T9"]
+        spool._confirmed_single_mapping_destinations = {"lane1"}
+        assert spool._lane_available_for_mapping_pick(lane, "T0", False) is True
+
+    def test_already_confirmed_destination_returns_false(self):
+        """Independent coverage of the confirmed-destinations check in
+        single-mapping mode."""
+        spool = _make_spool()
+        spool.enable_multiple_mapping = False
+        lane = _make_lane("lane1")
+        lane.prep_state = True
+        lane.load_state = True
+        lane.map = []
+        spool._confirmed_single_mapping_destinations = {"lane1"}
+        assert spool._lane_available_for_mapping_pick(lane, "T0", True) is False
+
+    def test_has_owner_allows_occupied_lane_via_reciprocal_swap(self):
+        """Independent coverage of the `has_owner` operand: with an owner to
+        swap with, an occupied lane is still available, proving occupancy
+        alone doesn't block the pick."""
+        spool = _make_spool()
+        spool.enable_multiple_mapping = False
+        lane = _make_lane("lane1")
+        lane.prep_state = True
+        lane.load_state = True
+        lane.map = ["T9"]
+        spool._confirmed_single_mapping_destinations = set()
+        assert spool._lane_available_for_mapping_pick(lane, "T0", True) is True
+
+    def test_no_owner_and_occupied_by_other_command_returns_false(self):
+        """The other half of the proof above: the identical occupied lane,
+        with no owner to swap with, must be rejected."""
+        spool = _make_spool()
+        spool.enable_multiple_mapping = False
+        lane = _make_lane("lane1")
+        lane.prep_state = True
+        lane.load_state = True
+        lane.map = ["T9"]
+        spool._confirmed_single_mapping_destinations = set()
+        assert spool._lane_available_for_mapping_pick(lane, "T0", False) is False
+
+    def test_no_owner_and_empty_lane_returns_true(self):
+        """Independent coverage of the `lane.map` truthiness operand: with no
+        owner, an empty (unoccupied) lane must still be available."""
+        spool = _make_spool()
+        spool.enable_multiple_mapping = False
+        lane = _make_lane("lane1")
+        lane.prep_state = True
+        lane.load_state = True
+        lane.map = []
+        spool._confirmed_single_mapping_destinations = set()
+        assert spool._lane_available_for_mapping_pick(lane, "T0", False) is True
+
+    def test_no_owner_and_lane_already_maps_this_command_returns_true(self):
+        """Independent coverage of the `lane.map != [map_cmd]` operand: a lane
+        whose only mapping is already map_cmd itself isn't "occupied" by
+        anything else, so it must still be available."""
+        spool = _make_spool()
+        spool.enable_multiple_mapping = False
+        lane = _make_lane("lane1")
+        lane.prep_state = True
+        lane.load_state = True
+        lane.map = ["T0"]
+        spool._confirmed_single_mapping_destinations = set()
+        assert spool._lane_available_for_mapping_pick(lane, "T0", False) is True
+
+
 # ── _show_next_lane_mapping_prompt ───────────────────────────────────────────
 
 class TestShowNextLaneMappingPrompt:
@@ -2747,10 +2912,13 @@ class TestShowNextLaneMappingPrompt:
         mock_prompt.p_end.assert_called_once()
         spool.afc.run_script.assert_called_once_with("AFC_RESUME", gcmd=gcmd)
 
-    def test_no_pending_prompts_resumes_with_callback_when_gcmd_is_none(self):
+    def test_no_pending_prompts_resumes_with_the_literal_gcmd_it_was_given(self):
+        """A literal AFCGcmd (e.g. from a reactor-timer-driven resync) must be
+        threaded straight through to AFC_RESUME, not coerced to anything else."""
         spool = self._make()
-        with patch("extras.AFC_spool.AFCprompt"):
-            spool._show_next_lane_mapping_prompt(None)
+        with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
+            spool._show_next_lane_mapping_prompt("callback")
+        mock_prompt_cls.assert_called_once_with("callback", spool.logger)
         spool.afc.run_script.assert_called_once_with("AFC_RESUME", gcmd="callback")
 
     def test_no_candidates_in_single_mapping_mode_offers_switch_or_cancel(self):
@@ -2787,6 +2955,64 @@ class TestShowNextLaneMappingPrompt:
             "No loaded lane is left to offer for T0: single-mapping mode doesn't have "
             "enough lanes loaded to cover every changed T(n)."
         )]
+
+    def test_both_eligible_lanes_occupied_without_owner_offers_switch_instead_of_listing(self):
+        """Regression test for the shared-helper fix: both ready lanes are
+        already occupied by other commands, and pending T0 has no owner of
+        its own to swap with. Before the fix, both would have been listed as
+        candidates and only rejected on pick, leaving no escape route besides
+        Cancel. The candidate list itself must now exclude them, triggering
+        the switch-to-multiple-mapping offer instead."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+        lane_a = _make_lane("lane_a")
+        lane_a.prep_state = True
+        lane_a.load_state = True
+        lane_a.map = ["T5"]
+        lane_b = _make_lane("lane_b")
+        lane_b.prep_state = True
+        lane_b.load_state = True
+        lane_b.map = ["T6"]
+        spool.afc.lanes = {"lane_a": lane_a, "lane_b": lane_b}
+        spool.afc.tool_cmds = {}
+        spool._pending_lane_mapping_prompts = {"T0": _make_lane("lane1")}
+        spool._pending_lane_mapping_colors = {"T0": None}
+        gcmd = _make_gcmd()
+        with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
+            mock_prompt = mock_prompt_cls.return_value
+            spool._show_next_lane_mapping_prompt(gcmd)
+        title, _text, buttons, _cancel, _groups, footer_buttons = (
+            mock_prompt.create_custom_p.call_args.args)
+        assert title == "No lane left for T0"
+        assert buttons is None
+        assert footer_buttons == [
+            ("Cancel", "CANCEL_PRINT", "warning"),
+            ("Switch to Multiple Mapping", "AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING", "primary"),
+        ]
+
+    def test_candidate_with_an_owner_is_listed_even_when_occupied(self):
+        """The other half of the proof above: the identical occupied lane_a is
+        still listed when T0 does have an owner of its own (a real swap is
+        possible), proving occupancy alone isn't what excludes a lane."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+        lane_a = _make_lane("lane_a")
+        lane_a.prep_state = True
+        lane_a.load_state = True
+        lane_a.map = ["T5"]
+        lane_owner = _make_lane("lane_owner")
+        lane_owner.prep_state = False
+        lane_owner.load_state = False
+        spool.afc.lanes = {"lane_a": lane_a, "lane_owner": lane_owner}
+        spool.afc.tool_cmds = {"T0": "lane_owner"}
+        spool._pending_lane_mapping_prompts = {"T0": _make_lane("lane1")}
+        spool._pending_lane_mapping_colors = {"T0": None}
+        with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
+            mock_prompt = mock_prompt_cls.return_value
+            spool._show_next_lane_mapping_prompt(None)
+        buttons = mock_prompt.create_custom_p.call_args.args[2]
+        assert buttons == [
+            ("lane_a", "AFC_SNAPMAKER_SELECT_LANE_MAP TOOL=T0 LANE=lane_a", "primary")]
 
     def test_no_candidates_in_multiple_mapping_mode_shows_an_empty_dialog(self):
         """Independent coverage of the `not self.enable_multiple_mapping`
@@ -3014,12 +3240,16 @@ class TestCmdAfcSnapmakerSelectLaneMap:
         spool._show_next_lane_mapping_prompt.assert_called_once_with(gcmd)
         assert spool._pending_lane_mapping_prompts == {}
         assert spool._pending_lane_mapping_colors == {}
+        assert spool._confirmed_single_mapping_destinations == {"lane2"}
 
     def test_never_mapped_command_registers_a_tool_macro(self):
         """Independent coverage of the `cur_lane is None` operand for the
         register_tool_macro call: T0 has no owner of its own and tool_cmds
         has no live owner for it either, so it was never registered as a
-        real gcode command and must be now."""
+        real gcode command and must be now. Also proves the pick actually
+        advances the batch rather than just calling _set_map and stalling:
+        T0 must leave the pending queue, lane2 must be confirmed, and the
+        next prompt must be requested."""
         spool = self._make()
         new_lane = _make_lane("lane2")
         new_lane.prep_state = True
@@ -3032,6 +3262,10 @@ class TestCmdAfcSnapmakerSelectLaneMap:
         spool.cmd_AFC_SNAPMAKER_SELECT_LANE_MAP(gcmd)
         spool._set_map.assert_called_once_with(new_lane, None, "T0")
         spool.function.register_tool_macro.assert_called_once_with("lane2", "T0")
+        spool._show_next_lane_mapping_prompt.assert_called_once_with(gcmd)
+        assert spool._pending_lane_mapping_prompts == {}
+        assert spool._pending_lane_mapping_colors == {}
+        assert spool._confirmed_single_mapping_destinations == {"lane2"}
 
     def test_destination_occupied_rejects_pick_when_no_reciprocal_owner(self):
         """T0 has no owner of its own, and the chosen lane is already occupied
@@ -3076,6 +3310,10 @@ class TestCmdAfcSnapmakerSelectLaneMap:
         spool.cmd_AFC_SNAPMAKER_SELECT_LANE_MAP(gcmd)
         spool._set_map.assert_called_once_with(occupied, own_owner, "T0")
         spool.function.register_tool_macro.assert_not_called()
+        spool._show_next_lane_mapping_prompt.assert_called_once_with(gcmd)
+        assert spool._pending_lane_mapping_prompts == {}
+        assert spool._pending_lane_mapping_colors == {}
+        assert spool._confirmed_single_mapping_destinations == {"lane2"}
 
     def test_unknown_map_cmd_returns_without_advancing_queue(self):
         """If the pending entry for TOOL has already been resolved/removed, this
@@ -3145,6 +3383,9 @@ class TestCmdAfcSnapmakerSelectLaneMap:
         gcmd = _make_gcmd(TOOL="T0", LANE="lane2")
         spool.cmd_AFC_SNAPMAKER_SELECT_LANE_MAP(gcmd)
         spool._set_map.assert_called_once_with(new_lane, live_owner, "T0")
+        spool._show_next_lane_mapping_prompt.assert_called_once_with(gcmd)
+        assert spool._pending_lane_mapping_prompts == {}
+        assert spool._confirmed_single_mapping_destinations == {"lane2"}
 
     def test_falls_back_to_captured_owner_when_no_live_owner_is_found(self):
         """Independent coverage of the fallback: if tool_cmds doesn't resolve
@@ -3162,6 +3403,9 @@ class TestCmdAfcSnapmakerSelectLaneMap:
         gcmd = _make_gcmd(TOOL="T0", LANE="lane2")
         spool.cmd_AFC_SNAPMAKER_SELECT_LANE_MAP(gcmd)
         spool._set_map.assert_called_once_with(new_lane, captured, "T0")
+        spool._show_next_lane_mapping_prompt.assert_called_once_with(gcmd)
+        assert spool._pending_lane_mapping_prompts == {}
+        assert spool._confirmed_single_mapping_destinations == {"lane2"}
 
     def test_sequential_single_mapping_swaps_use_the_real_set_map_correctly(self):
         """Regression test for the reopened bug: T0 on lane_a, T1 on lane_b,
@@ -3259,29 +3503,44 @@ class TestCmdAfcSnapmakerSwitchToMultipleMapping:
         spool.afc.run_script.assert_called_once_with(
             "AFC_ENABLE_MULTIPLE_MAPPING ENABLE=1", gcmd=gcmd)
 
-    def test_applies_and_resumes_when_collision_changes_are_pending(self):
+    def test_queues_a_lane_mapping_picker_when_collision_changes_are_pending(self):
         """Independent coverage of the `self._pending_collision_changes`
-        operand: a single-mapping collision held back for this button must be
-        applied and the print resumed, with the pending list cleared after.
-        The destination lane is explicitly still ready, independent coverage
-        of the staleness recheck's `not_ready` operand being empty."""
+        operand: a single-mapping collision held back for this button must
+        hand off to the same per-T(n) picker the lane-mapping-prompt dead end
+        uses, rather than auto-applying the single pre-collision resolution
+        with no chance to confirm or reassign it. The destination lanes are
+        explicitly still ready, independent coverage of the staleness
+        recheck's `not_ready` operand being empty. Changes are given out of
+        T(n) order to prove they're sorted before being queued."""
         spool = self._make()
-        spool._apply_resolved_changes = MagicMock()
-        destination = _make_lane("lane2")
-        destination.prep_state = True
-        destination.load_state = True
-        changes = [("T0", _make_lane("lane1"), destination, 0, MagicMock(), None)]
+        destination1 = _make_lane("lane2")
+        destination1.prep_state = True
+        destination1.load_state = True
+        destination2 = _make_lane("lane3")
+        destination2.prep_state = True
+        destination2.load_state = True
+        cur_lane1 = _make_lane("lane1")
+        changes = [
+            ("T10", cur_lane1, destination1, 0, MagicMock(), "color10"),
+            ("T2", None, destination2, 1, MagicMock(), "color2"),
+        ]
         spool._pending_lane_mapping_prompts = {}
         spool._pending_collision_changes = changes
+        spool._confirmed_single_mapping_destinations = {"stale"}
         gcmd = _make_gcmd()
         with patch("extras.AFC_spool.AFCprompt") as mock_prompt_cls:
             mock_prompt = mock_prompt_cls.return_value
             spool.cmd_AFC_SNAPMAKER_SWITCH_TO_MULTIPLE_MAPPING(gcmd)
         mock_prompt_cls.assert_called_once_with(gcmd, spool.logger)
         mock_prompt.p_end.assert_called_once()
-        spool._apply_resolved_changes.assert_called_once_with(changes)
         assert spool._pending_collision_changes == []
-        spool.afc.run_script.assert_any_call("AFC_RESUME", gcmd=gcmd)
+        assert spool._pending_lane_mapping_prompts == {"T2": None, "T10": cur_lane1}
+        assert list(spool._pending_lane_mapping_prompts.keys()) == ["T2", "T10"]
+        assert spool._pending_lane_mapping_colors == {"T2": "color2", "T10": "color10"}
+        assert spool._confirmed_single_mapping_destinations == set()
+        spool._show_next_lane_mapping_prompt.assert_called_once_with(gcmd)
+        spool.afc.run_script.assert_called_once_with(
+            "AFC_ENABLE_MULTIPLE_MAPPING ENABLE=1", gcmd=gcmd)
         assert spool.logger.messages == []
 
     def test_cancels_instead_of_applying_when_a_destination_is_no_longer_ready(self):
