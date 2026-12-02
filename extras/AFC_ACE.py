@@ -2733,6 +2733,7 @@ class afcACE(afcUnit):
                   if hub else 0)
         # Retract the hub->toolhead distance to leave the tip staged at the hub
         retract_dist = bowden
+        unwind_started = False
         try:
             self._wait_for_ace_ready()
 
@@ -2755,6 +2756,7 @@ class afcACE(afcUnit):
             self._stop_feed_assist(slot)
             self._wait_for_ace_ready()
             self._ace.unwind_filament(slot, retract_dist, self.retract_speed)
+            unwind_started = True
             if cur_extruder.tool_stn_unload > 0:
                 self._log_delta('ACE unload: retracting tool_stn_unload (overlaps unwind)')
                 afc.move_e_pos(cur_extruder.tool_stn_unload * -1, cur_extruder.tool_unload_speed,
@@ -2768,6 +2770,9 @@ class afcACE(afcUnit):
                                                     retract_dist, gcmd=gcmd)):
                 return False
         except Exception as e:
+            if unwind_started:
+                # The unwind keeps pulling filament the extruder may still hold.
+                self._stop_slot_move(slot, unwind=True, when="after the unload failed")
             afc.error.handle_lane_failure(cur_lane, f"ACE unwind failed for {cur_lane.name}: {e}",
                                           pause=afc.function.in_print(), gcmd=gcmd)
             return False
@@ -4404,21 +4409,34 @@ class afcACE(afcUnit):
 
         :param slot_index: 0-based slot index being fed
         """
+        self._stop_slot_move(slot_index, unwind=False, when="at the toolhead sensor")
+
+    def _stop_slot_move(self, slot_index: int, unwind: bool, when: str) -> None:
+        """
+        Stop a slot's feed or unwind and confirm it against the status, resending
+        the stop up to STOP_CONFIRM_TRIES times, since the unit drops a stop sent
+        within its setup delay of the move it ends.
+
+        :param slot_index: 0-based slot index that is moving
+        :param unwind: stop an unwind instead of a feed
+        :param when: why the stop is sent, for the log ("at the toolhead sensor")
+        """
         if self._ace is None:
             return
+        move = "unwind" if unwind else "feed"
+        stop = self._ace.stop_unwind_filament if unwind else self._ace.stop_feed_filament
         for _ in range(STOP_CONFIRM_TRIES):
             try:
-                self._ace.stop_feed_filament(slot_index)
+                stop(slot_index)
                 self.afc.reactor.pause(self.afc.reactor.monotonic() + 0.3)
                 if not self._slot_is_moving(self._ace.get_status(timeout=2.0), slot_index):
-                    self.logger.debug(f"ACE {self.name}: feed on slot {slot_index} stopped at "
-                                      f"the toolhead sensor")
+                    self.logger.debug(f"ACE {self.name}: {move} on slot {slot_index} stopped "
+                                      f"{when}")
                     return
             except Exception as e:
-                self.logger.debug(f"ACE {self.name}: stop at the toolhead sensor on slot "
-                                  f"{slot_index}: {e}")
-        self.logger.warning(f"ACE {self.name}: the feed on slot {slot_index} did not confirm "
-                            f"stopped at the toolhead sensor")
+                self.logger.debug(f"ACE {self.name}: stop {when} on slot {slot_index}: {e}")
+        self.logger.warning(f"ACE {self.name}: the {move} on slot {slot_index} did not confirm "
+                            f"stopped {when}")
 
     @staticmethod
     def _stall_hint(lane: AFCLane) -> str:

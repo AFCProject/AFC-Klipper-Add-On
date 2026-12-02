@@ -3180,6 +3180,50 @@ class TestAfcACE2UnloadRollbackAssist:
             ((lane, "ACE unwind failed for lane1: move boom"),
              {"pause": False, "gcmd": gcmd})]
 
+    def test_a_retract_failing_during_the_unwind_stops_the_unwind_first(self):
+        unit = self._unit()
+        lane = unit.lanes["lane1"]
+        lane.extruder_obj.tool_stn_unload = 100.0
+        unit.prepare_unload(lane, None, None)
+        unit.printer.timeline.clear()
+
+        move = unit.afc.move_e_pos.func
+
+        def jam_overlapping(*args: Any, **kwargs: Any) -> None:
+            """The retract queued behind the unwind is recorded, then errors out."""
+            move(*args, **kwargs)
+            if kwargs.get("wait_tool") is False:
+                raise RuntimeError("move boom")
+        unit.afc.move_e_pos.func = jam_overlapping
+
+        gcmd = make_gcmd()
+        assert unit._ace_unload_inner(lane, lane.extruder_obj, gcmd=gcmd) is False
+
+        tail = [(kind, args) for kind, args in unit.printer.timeline
+                if kind != "send_command" or args[0] != "get_status"][-4:]
+        assert tail == [
+            ("send_command", ("unwind_filament", {"index": 0, "length": 900.0,
+                                                  "speed": 100.0, "mode": "normal"})),
+            ("move_e_pos", (-100.0, 25.0, "ACE STN unload", False)),
+            ("send_command_async", ("stop_unwind_filament", {"index": 0})),
+            ("handle_lane_failure", ("lane1", "ACE unwind failed for lane1: move boom"))]
+
+    def test_a_retract_failing_before_the_unwind_sends_no_unwind_stop(self):
+        unit = self._unit()
+        lane = unit.lanes["lane1"]
+        lane.extruder_obj.tool_stn_unload = 100.0
+        unit.prepare_unload(lane, None, None)
+
+        def jam(*args: Any, **kwargs: Any) -> None:
+            """The extruder move errors out."""
+            raise RuntimeError("move boom")
+        unit.afc.move_e_pos.func = jam
+
+        assert unit._ace_unload_inner(lane, lane.extruder_obj, gcmd=make_gcmd()) is False
+
+        assert [c for c in unit._ace.commands
+                if c[0] in ("unwind_filament", "stop_unwind_filament")] == []
+
     def test_buffer_toolhead_stops_rollback_assist_before_the_collapse(self):
         unit = self._unit()
         lane = unit.lanes["lane1"]

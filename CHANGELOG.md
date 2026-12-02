@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nothing moving, and the second retract is sent after the ACE unwind starts so the two overlap.
   On a `tool_start: buffer` toolhead the rollback assist restarts after the buffer collapse, before
   the first retract.
+  If the unload fails after the ACE unwind has started, the unwind is stopped before the failure is
+  reported, so it does not keep pulling filament the extruder still holds.
 
 ## [11-27-2026]
 ### Added
