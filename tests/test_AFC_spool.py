@@ -1852,6 +1852,12 @@ class TestResyncAfcMappingFromExtruderMapTable:
         unchanged_entry = next(cmd for cmd in used_commands if cmd[0] == f"T{count}")
         assert unchanged_entry[1] is empty_shared_lane
         assert unchanged_entry[2] is empty_shared_lane
+        assert spool.logger.messages == [(
+            "warning",
+            f"{count} T(n) mappings were changed from the printer's screen or slicer, more "
+            f"than the {MAX_UNATTENDED_MAPPING_CHANGES} AFC will adopt automatically. Pausing "
+            "so every used T(n) macro can be confirmed or reassigned via a popup prompt."
+        )]
 
     def test_oversized_batch_reaches_prompt_before_single_mapping_collision_check(self):
         """Regression test: single-mapping mode, u1_outside_map_enable on, five
@@ -2283,7 +2289,112 @@ class TestResyncAfcMappingFromExtruderMapTable:
         spool.afc.run_script.assert_not_called()
         assert spool.afc.tool_cmds == {"T0": "lane_x", "T1": "lane_y"}
         assert lane_x.map == ["T0"]
+        assert lane_x.current_map == "T0"
         assert lane_y.map == ["T1"]
+        assert lane_y.current_map == "T1"
+        assert spool.logger.messages == [(
+            "warning",
+            "The following mappings were changed from the printer's screen or slicer:\n"
+            "T1 was lane_x (extruder 0), now lane_y (extruder 1).\n"
+            "T0 was no lane, now lane_x (extruder 0).\n"
+            "AFC's mapping has been updated to match."
+        )]
+
+    def test_first_time_command_colliding_with_a_swap_displaced_bystander_is_caught(self):
+        """Regression test: lane_x holds T1, lane_y holds T2 (unused this print).
+        T0 is first-time, targeting lane_x. T1 (already-owned) swaps from lane_x
+        onto lane_y. _set_map's reciprocal swap would hand lane_y's old content
+        (T2) back to lane_x -- the exact lane T0 is also claiming. The collision
+        preflight must count T2 as a claimant of lane_x via that displacement, or
+        T0's first-time adoption would silently discard T2 from tool_cmds entirely
+        with no warning and no cancellation."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+
+        lane_x = _make_lane("lane_x", extruder_index=0)
+        lane_x.map = ["T1"]
+        lane_x.current_map = "T1"
+        lane_x.prep_state = True
+        lane_x.load_state = True
+        lane_y = _make_lane("lane_y", extruder_index=1)
+        lane_y.map = ["T2"]
+        lane_y.current_map = "T2"
+        lane_y.prep_state = True
+        lane_y.load_state = True
+        spool.afc.lanes = {"lane_x": lane_x, "lane_y": lane_y}
+        spool.afc.tool_cmds = {"T1": "lane_x", "T2": "lane_y"}
+
+        extruder0 = MagicMock()
+        extruder0.is_standalone.return_value = False
+        extruder0.lane_loaded = "lane_x"
+        extruder1 = MagicMock()
+        extruder1.is_standalone.return_value = False
+        extruder1.lane_loaded = "lane_y"
+        spool.afc.tools = {"extruder": extruder0, "extruder1": extruder1}
+
+        # T0 (never mapped) resolves onto extruder0/lane_x. T1 (currently lane_x)
+        # now screens to extruder1, resolving onto lane_y -- a swap that would
+        # displace lane_y's T2 back onto lane_x, the same lane T0 wants.
+        spool.print_task_config_obj.print_task_config = {"extruder_map_table": [0, 1]}
+        spool.print_task_config_obj.print_task_config_2 = {
+            "filament_used_g": [1.0, 1.0], "filament_used_mm": [0.0, 0.0]}
+
+        spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
+
+        spool._set_map.assert_not_called()
+        spool.afc.run_script.assert_called_once_with("CANCEL_PRINT", gcmd="callback")
+        # Nothing was corrupted: both pre-existing mappings are untouched.
+        assert spool.afc.tool_cmds == {"T1": "lane_x", "T2": "lane_y"}
+        assert spool.logger.messages == [(
+            "error",
+            "T0, T2 mappings were changed from the printer's screen or slicer to the same "
+            "lane, which single-mapping mode can't represent. Cancelling this print, please "
+            "restart it from the printer's UI so the new mapping is picked up correctly, or "
+            "run AFC_ENABLE_MULTIPLE_MAPPING ENABLE=1 to allow multiple T(n) commands on one "
+            "lane."
+        )]
+
+    def test_two_way_swap_between_two_used_commands_is_not_double_counted(self):
+        """Regression test for the displaced-bystander fix above: a plain mutual
+        swap (T0 lane_a->lane_b, T1 lane_b->lane_a) must not be flagged as a
+        collision merely because each one's destination's pre-batch content is
+        the other used command itself, not a bystander. Without excluding used
+        commands from the displaced-content check, this would double-count T1 as
+        colliding with itself on lane_a (and T0 on lane_b)."""
+        spool = self._make()
+        spool.enable_multiple_mapping = False
+
+        lane_a = _make_lane("lane_a", extruder_index=0)
+        lane_a.map = ["T0"]
+        lane_a.current_map = "T0"
+        lane_a.prep_state = True
+        lane_a.load_state = True
+        lane_b = _make_lane("lane_b", extruder_index=1)
+        lane_b.map = ["T1"]
+        lane_b.current_map = "T1"
+        lane_b.prep_state = True
+        lane_b.load_state = True
+        spool.afc.lanes = {"lane_a": lane_a, "lane_b": lane_b}
+        spool.afc.tool_cmds = {"T0": "lane_a", "T1": "lane_b"}
+
+        extruder_a = MagicMock()
+        extruder_a.is_standalone.return_value = False
+        extruder_a.lane_loaded = "lane_a"
+        extruder_b = MagicMock()
+        extruder_b.is_standalone.return_value = False
+        extruder_b.lane_loaded = "lane_b"
+        spool.afc.tools = {"extruder": extruder_a, "extruder1": extruder_b}
+
+        # The screen swapped both: T0 now targets lane_b's extruder, T1 now
+        # targets lane_a's extruder.
+        spool.print_task_config_obj.print_task_config = {"extruder_map_table": [1, 0]}
+        spool.print_task_config_obj.print_task_config_2 = {
+            "filament_used_g": [1.0, 1.0], "filament_used_mm": [0.0, 0.0]}
+
+        spool.resync_afc_mapping_from_extruder_map_table(gcmd="callback")
+
+        spool.afc.run_script.assert_not_called()
+        assert spool._set_map.call_count == 2
 
     def _add_unchanged_standalone_commands(self, lanes, tools, tool_cmds, indices):
         """Adds filler T(n)s already correctly resolved to their own standalone
@@ -2648,7 +2759,9 @@ class TestApplyResolvedChanges:
         """Regression test: _set_map succeeding for T0 then raising for T1 must
         not leave T0's completed swap unsaved. save_vars/sync_extruder_map_table
         must still run, via the finally block, before the exception propagates
-        to resync's own try/except."""
+        to resync's own try/except. T1 must NOT be reported as applied in the
+        warning, since its _set_map call never returned: the message is only
+        built after a successful call, not before it."""
         spool = self._make()
         cur_lane0 = _make_lane("lane0", extruder_index=1)
         new_lane0 = _make_lane("lane_new0", extruder_index=0)
@@ -2658,19 +2771,28 @@ class TestApplyResolvedChanges:
             "lane0": cur_lane0, "lane_new0": new_lane0,
             "lane1": cur_lane1, "lane_new1": new_lane1}
         spool.afc.tool_cmds = {"T0": "lane0", "T1": "lane1"}
-        spool._set_map = MagicMock(side_effect=[None, RuntimeError("boom")])
+
+        call_count = [0]
+        def _set_map_side_effect(new_lane, live_owner, map_cmd, sync=False):
+            call_count[0] += 1
+            if call_count[0] > 1:
+                raise RuntimeError("boom")
+            # Models what the real _set_map would have already done by the
+            # time it returns, so the test proves a genuinely completed swap.
+            spool.afc.tool_cmds[map_cmd] = new_lane.name
+        spool._set_map = MagicMock(side_effect=_set_map_side_effect)
         with pytest.raises(RuntimeError, match="boom"):
             spool._apply_resolved_changes([
                 self._change("T0", cur_lane0, new_lane0, 0),
                 self._change("T1", cur_lane1, new_lane1, 1),
             ])
+        assert spool.afc.tool_cmds == {"T0": "lane_new0", "T1": "lane1"}
         spool.sync_extruder_map_table.assert_called_once_with()
         spool.afc.save_vars.assert_called_once_with()
         assert spool.logger.messages == [(
             "warning",
             "The following mappings were changed from the printer's screen or slicer:\n"
             "T0 was lane0 (extruder 1), now lane_new0 (extruder 0).\n"
-            "T1 was lane1 (extruder 2), now lane_new1 (extruder 1).\n"
             "AFC's mapping has been updated to match."
         )]
 

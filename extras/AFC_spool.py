@@ -574,6 +574,24 @@ class AFCSpool:
                             continue
                         resolved_targets.setdefault(lane, []).append(m)
 
+                # A swap hands its destination's pre-batch content back onto the lane
+                # it's vacating, so count that displaced content as a claim on the
+                # vacated lane too, or a first-time command targeting it could silently
+                # discard it. Skip anything already used this print: it has its own
+                # resolution tracked above, so counting it here would double it.
+                used_cmd_names = {entry[0] for entry in used_commands}
+                for map_cmd, cur_lane, new_lane, _index, _target_extruder, _color \
+                    in used_commands:
+                    if (cur_lane is None
+                        or cur_lane is new_lane):
+                        continue
+                    for m in new_lane.map:
+                        if (m == "NONE"
+                            or m == map_cmd
+                            or m in used_cmd_names):
+                            continue
+                        resolved_targets.setdefault(cur_lane, []).append(m)
+
                 colliding_cmds = sorted(
                     (cmd for cmds in resolved_targets.values() if len(cmds) > 1 for cmd in cmds),
                     key=natural_sort_key)
@@ -634,15 +652,17 @@ class AFCSpool:
                         or live_owner is new_lane):
                         continue
                     old_label = f"{cur_lane.name} (extruder {cur_lane.lane_extruder_index})"
-                warning_msg += (
-                    f"{map_cmd} was {old_label}, now {new_lane.name} (extruder "
-                    f"{screen_extruder_index}).\n"
-                )
                 if live_owner is None:
                     # map_cmd never had an AFC owner, so it was never registered as a
                     # real gcode command either, the same way AFC_ADD_MAPPING does it.
                     self.function.register_tool_macro(new_lane.name, map_cmd)
                 self._set_map(new_lane, live_owner, map_cmd, sync=False)
+                # Only reported as applied once _set_map actually returns, so a
+                # later entry raising can't make this one look like it succeeded.
+                warning_msg += (
+                    f"{map_cmd} was {old_label}, now {new_lane.name} (extruder "
+                    f"{screen_extruder_index}).\n"
+                )
         finally:
             # Save whatever completed even if a later entry in this batch raised,
             # so an earlier successful swap isn't left unpersisted in memory only.
