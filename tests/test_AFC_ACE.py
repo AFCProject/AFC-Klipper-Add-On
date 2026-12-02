@@ -5109,22 +5109,27 @@ class TestAfcACECmdCalibrateHubRun:
             ("info", "No lanes have been ejected and reinserted for hub calibration")]
         assert unit.calibrate_lane.calls == []
 
-    def test_loaded_toolhead_is_refused_and_keeps_the_session(self, monkeypatch):
+    def test_loaded_toolhead_cancels_the_calibration(self, monkeypatch):
         unit = self._unit()
         prompt_calls = self._patched_prompt(monkeypatch)
+        unit._hub_calibration_saved_lane_load_to_hub = {"lane0": True}
+        unit.lanes["lane0"].load_to_hub = False
         unit.afc.current = "lane3"
         gcmd = make_gcmd()
 
         unit.cmd_AFC_ACE_CALIBRATE_HUB_RUN(gcmd)
 
-        assert prompt_calls == []
+        # The prompt closes so the user can unload; the wizard's state is
+        # cleared the same way Cancel clears it.
+        assert prompt_calls == ["p_end"]
         assert unit.afc.error.AFC_error.calls == [(
-            ("lane3 is loaded to the toolhead. Unload it, then press Continue again, "
-             "or Cancel the hub calibration.",), {"pause": False, "gcmd": gcmd})]
+            ("lane3 is loaded to the toolhead, so hub calibration was canceled. Unload it, "
+             "then start the hub calibration again.",), {"pause": False, "gcmd": gcmd})]
         assert unit.calibrate_lane.calls == []
         assert unit.calibrate_bowden.calls == []
-        assert unit._pending_hub_calibration_lanes == ["lane0"]
-        assert unit._hub_calibration_saved_lane_load_to_hub == {"lane0": False}
+        assert unit._pending_hub_calibration_lanes == []
+        assert unit._hub_calibration_saved_lane_load_to_hub == {}
+        assert unit.lanes["lane0"].load_to_hub is True
 
     def test_direct_hub_lane_alone_dispatches_to_calibrate_bowden(self, monkeypatch):
         unit = self._unit()

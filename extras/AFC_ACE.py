@@ -2971,14 +2971,16 @@ class afcACE(afcUnit):
         -------
         `AFC_ACE_CALIBRATE_HUB_RUN UNIT=<unit>`
         """
-        # Leave the prompt open so the user can unload, then Continue or Cancel.
+        AFCprompt(gcmd, self.logger).p_end()
+
+        # A prompt left open blocks unloading from the web UI, so a loaded
+        # toolhead cancels the wizard instead of waiting on it.
         if self.afc.current is not None:
-            msg = (f"{self.afc.current} is loaded to the toolhead. Unload it, then press "
-                   "Continue again, or Cancel the hub calibration.")
+            self._restore_hub_calibration_load_to_hub()
+            msg = (f"{self.afc.current} is loaded to the toolhead, so hub calibration was "
+                   "canceled. Unload it, then start the hub calibration again.")
             self.afc.error.AFC_error(msg, pause=False, gcmd=gcmd)
             return
-
-        AFCprompt(gcmd, self.logger).p_end()
 
         lanes = self._pending_hub_calibration_lanes
         if not self._hub_calibration_saved_lane_load_to_hub:
