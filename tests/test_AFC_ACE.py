@@ -9968,9 +9968,8 @@ class TestAfcACECalibrateHubInner:
             ("error", "ACE hub calibrate: retract failed: unwind boom")]
 
     def test_triggered_retract_failure_reports_the_hub_as_still_occupied(self):
-        """dist_hub is saved from the measurement either way, but the caller must
-        learn the hub switch may still be occupied, not that this lane succeeded
-        cleanly."""
+        """A margin retract that fails leaves dist_hub unsaved, and the caller
+        learns the hub switch may still be occupied."""
         unit = self._unit(values={"calibration_step": 60.0})
         lane = unit.lanes["lane1"]
         lane.hub_obj.hub_clear_move_dis = 40.0
@@ -9984,10 +9983,11 @@ class TestAfcACECalibrateHubInner:
 
         result = unit._calibrate_hub_inner(lane)
 
-        assert result == (False, "dist_hub calibration: 80.0mm (was 10.0mm), but the hub "
-                                 "sensor is still triggered. Clear the hub before calibrating "
-                                 "another lane.", 80.0)
-        assert lane.dist_hub == 80.0
+        assert result == (False, "Measured dist_hub 80.0mm (now 10.0mm), but the hub sensor "
+                                 "is still triggered after the 40.0mm retract, so it was not "
+                                 "saved. Clear the hub before calibrating another lane.", 80.0)
+        assert lane.dist_hub == 10.0
+        assert unit.printer.afc.function.ConfigRewrite.calls == []
         assert unit.printer.logger.messages == [
             ("raw", "Calibrating dist_hub for lane1 (max 4000mm in 60.0mm steps)"),
             ("info", "ACE hub calibrate: coarse trigger at 120.0mm"),
@@ -10009,10 +10009,11 @@ class TestAfcACECalibrateHubInner:
 
         result = unit._calibrate_hub_inner(lane)
 
-        assert result == (False, "dist_hub calibration: 80.0mm (was 10.0mm), but the hub "
-                                 "sensor is still triggered. Clear the hub before calibrating "
-                                 "another lane.", 80.0)
-        assert lane.dist_hub == 80.0
+        assert result == (False, "Measured dist_hub 80.0mm (now 10.0mm), but the hub sensor "
+                                 "is still triggered after the 40.0mm retract, so it was not "
+                                 "saved. Clear the hub before calibrating another lane.", 80.0)
+        assert lane.dist_hub == 10.0
+        assert unit.printer.afc.function.ConfigRewrite.calls == []
 
 
     def test_margin_retract_with_a_slot_error_also_fails(self):
@@ -10036,10 +10037,11 @@ class TestAfcACECalibrateHubInner:
 
         result = unit._calibrate_hub_inner(lane)
 
-        assert result == (False, "dist_hub calibration: 80.0mm (was 10.0mm), but the hub "
-                                 "sensor is still triggered. Clear the hub before calibrating "
-                                 "another lane.", 80.0)
-        assert lane.dist_hub == 80.0
+        assert result == (False, "Measured dist_hub 80.0mm (now 10.0mm), but the hub sensor "
+                                 "is still triggered after the 40.0mm retract, so it was not "
+                                 "saved. Clear the hub before calibrating another lane.", 80.0)
+        assert lane.dist_hub == 10.0
+        assert unit.printer.afc.function.ConfigRewrite.calls == []
 
 class TestAfcACECalibrateHubInnerClearMove:
     @staticmethod

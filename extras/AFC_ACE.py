@@ -4750,15 +4750,17 @@ class afcACE(afcUnit):
             except Exception as e:
                 self.logger.error(f"ACE hub calibrate: retract failed: {e}")
 
+        if not retract_ok:
+            msg = (f"Measured dist_hub {new_dist}mm (now {old_dist}mm), but the hub sensor is "
+                   f"still triggered after the {margin}mm retract, so it was not saved. Clear "
+                   "the hub before calibrating another lane.")
+            return False, msg, new_dist
+
         cal_msg = f'\n dist_hub: New: {new_dist} Old: {old_dist}'
         self.afc.function.ConfigRewrite(cur_lane.fullname, "dist_hub", new_dist, cal_msg)
         cur_lane.dist_hub = new_dist
 
         if margin:
-            if not retract_ok:
-                msg = (f"dist_hub calibration: {new_dist}mm (was {old_dist}mm), but the hub "
-                       "sensor is still triggered. Clear the hub before calibrating another lane.")
-                return False, msg, new_dist
             msg = (f"dist_hub calibration: {new_dist}mm, hub sensor at {measured:.1f}mm less "
                    f"{margin}mm hub_clear_move_dis (was {old_dist}mm)")
         else:
