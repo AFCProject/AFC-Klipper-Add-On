@@ -9434,14 +9434,20 @@ class TestAfcACEWaitForFeedComplete:
 
         assert unit._wait_for_feed_complete(3, 40.0, 100.0) is False
         assert unit._last_move_error == "rollback_error"
-        assert unit.printer.logger.messages[0] == (
-            "warning", "ACE Ace_1: slot 3 reported rollback_error")
+        assert unit.printer.logger.messages == [
+            ("warning", "ACE Ace_1: slot 3 reported rollback_error"),
+            ("debug", "ACE wait: slot 3 never reported motion after feed/unwind command, "
+                      "motor may not have started")]
 
     def test_short_retract_with_a_departure_error_is_not_completed(self):
         unit = ace_p2_unit(values={"feed_departure_timeout": 0.5})
         unit._ace.set_reply("get_status", self._frame("rollback_error"), self._frame())
 
         assert unit._retract_completed(3, 40.0) is False
+        assert unit.printer.logger.messages == [
+            ("warning", "ACE Ace_1: slot 3 reported rollback_error"),
+            ("debug", "ACE wait: slot 3 never reported motion after feed/unwind command, "
+                      "motor may not have started")]
 
     def test_clean_short_retract_is_completed(self):
         unit = ace_p2_unit(values={"feed_departure_timeout": 0.5})
@@ -9449,6 +9455,9 @@ class TestAfcACEWaitForFeedComplete:
 
         assert unit._retract_completed(3, 40.0) is True
         assert unit._last_move_error is None
+        assert unit.printer.logger.messages == [
+            ("debug", "ACE wait: slot 3 short move (40mm) completed before motion was "
+                      "observed, treating as done")]
 
     def test_departure_error_on_a_move_that_then_runs_is_recorded(self):
         unit = ace_p2_unit()
@@ -9457,6 +9466,8 @@ class TestAfcACEWaitForFeedComplete:
 
         assert unit._wait_for_feed_complete(3, 100.0, 100.0) is True
         assert unit._last_move_error == "rollback_error"
+        assert unit.printer.logger.messages == [
+            ("warning", "ACE Ace_1: slot 3 reported rollback_error")]
 
     def test_short_move_moving_at_the_last_poll_is_a_no_start(self):
         unit = ace_p2_unit(values={"feed_departure_timeout": 0.5})
