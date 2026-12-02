@@ -37,7 +37,7 @@ _HELP_LINES = (
     "  -s <klipper service name>   Specify the name of the Klipper service (default: klipper)",
     "  -p <printer config dir>     Specify the path to the printer config directory "
     "(default: ~/printer_data/config)",
-    "  -b <branch>                 Specify the branch to use (default: main)",
+    "  -b <branch>                 Specify the branch to use (default: the checked-out branch, else main)",
     "  -y <klipper venv dir>       Specify the klipper python venv dir "
     "(default: ~/klippy-env/bin)",
     "  -t                          Run in test mode. This is for development only and should "
@@ -197,10 +197,27 @@ def build_context(args: CliArgs, script_dir: Path, home: Path, argv: List[str]) 
         klipper_service=_pick(args.klipper_service, defaults.klipper_service),
         moonraker_address=_pick(args.moonraker_address, defaults.moonraker_address),
         moonraker_port=_pick(args.moonraker_port, defaults.moonraker_port),
-        branch=_pick(args.branch, defaults.branch),
+        branch=_pick(args.branch, checked_out_branch(script_dir) or defaults.branch),
         test_mode=args.test_mode,
         original_args=list(argv),
     )
+
+
+def checked_out_branch(afc_path: Path) -> str:
+    """
+    The branch the AFC checkout is on, read from `.git/HEAD`, so that a run without `-b` keeps
+    a checkout of another branch (for example `DEV`, cloned by hand) instead of switching it to
+    `main`.
+
+    :param afc_path: the AFC checkout
+    :return str: the branch name, or "" for no checkout, a detached HEAD or an unreadable file
+    """
+    try:
+        head = (afc_path / ".git" / "HEAD").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    prefix = "ref: refs/heads/"
+    return head[len(prefix):] if head.startswith(prefix) else ""
 
 
 def _path(value: Optional[str]) -> Optional[Path]:

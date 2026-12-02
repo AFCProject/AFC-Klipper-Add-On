@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12-01-2026]
+### Fixed
+- - `install-afc.sh` without `-b` now keeps the branch the AFC checkout is on, instead of switching it to `main` (a `DEV` checkout used to be silently switched to `main`).
+
 ## [11-28-2026]
 ### Fixed
 - Park and Poop skip the safe-Y approach (`safe_loc_y`) when already at the target XY and

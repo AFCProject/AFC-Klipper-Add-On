@@ -159,6 +159,19 @@ class TestBuildContext:
         assert ctx.test_mode is False
         assert ctx.original_args == []
 
+    def test_without_b_the_checked_out_branch_is_kept(self, tmp_path: Path) -> None:
+        git = tmp_path / "afc" / ".git"
+        git.mkdir(parents=True)
+        (git / "HEAD").write_text("ref: refs/heads/DEV\n", encoding="utf-8")
+        assert build_context(CliArgs(), tmp_path / "afc", tmp_path, []).branch == "DEV"
+        assert build_context(CliArgs(branch="main"), tmp_path / "afc", tmp_path, []).branch == "main"
+
+    def test_a_detached_checkout_falls_back_to_main(self, tmp_path: Path) -> None:
+        git = tmp_path / "afc" / ".git"
+        git.mkdir(parents=True)
+        (git / "HEAD").write_text("3ea43436fd31c7abff7601c0ae0b8193bc971480\n", encoding="utf-8")
+        assert build_context(CliArgs(), tmp_path / "afc", tmp_path, []).branch == "main"
+
     def test_every_flag_overrides_its_value(self, tmp_path: Path) -> None:
         args = CliArgs(
             moonraker_address="http://mr", klipper_dir="/k", moonraker_config_file="/m.conf",
