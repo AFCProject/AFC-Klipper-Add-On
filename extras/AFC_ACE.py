@@ -4466,6 +4466,24 @@ class afcACE(afcUnit):
                     return True
         return False
 
+    def _record_move_errors(self, hw_status: Dict[str, Any], slot_index: int,
+                            move_start: float) -> None:
+        """
+        Record a slot error from a status poll taken during a move. The error
+        can sit on a single frame, so the heartbeat's cached copy is checked
+        too once it is newer than the move.
+
+        :param hw_status: status dict from this poll's get_status call
+        :param slot_index: 0-based slot index being moved
+        :param move_start: reactor time the move's wait began
+        """
+        seen_frames = [hw_status]
+        if (self._hw_status_time or 0) > move_start:
+            seen_frames.append(self._cached_hw_status)
+        for seen in seen_frames:
+            if self._slot_in_error(seen, slot_index):
+                self._note_move_error(seen, slot_index)
+
     def _wait_for_feed_complete(self, slot_index: int, length_mm: float, speed_mm_s: float,
                                 lane: Optional[AFCLane] = None, poll_interval: float = 0.5) -> bool:
         """
@@ -4503,19 +4521,23 @@ class afcACE(afcUnit):
                 self._stop_feed_at_sensor(slot_index)
                 return True
             try:
-                if self._slot_is_moving(self._ace.get_status(timeout=2.0), slot_index):
+                st = self._ace.get_status(timeout=2.0)
+                self._record_move_errors(st, slot_index, move_start)
+                if self._slot_is_moving(st, slot_index):
                     motor_started = True
                     break
             except Exception:
                 pass
         if not motor_started:
             # A short move can start and finish between polls, so treat it as done
-            # if the unit is now idle without error; longer moves are no-starts.
+            # if the unit is now idle and no poll during the move saw an error;
+            # longer moves are no-starts.
             if expected <= 2.0:
                 try:
                     st = self._ace.get_status(timeout=2.0)
+                    self._record_move_errors(st, slot_index, move_start)
                     if (not self._slot_is_moving(st, slot_index)
-                        and not self._slot_in_error(st, slot_index)):
+                        and self._last_move_error is None):
                         self.logger.debug(f"ACE wait: slot {slot_index} short move "
                                           f"({length_mm:.0f}mm) completed before motion was "
                                           f"observed, treating as done")
@@ -4548,14 +4570,7 @@ class afcACE(afcUnit):
 
             try:
                 st = self._ace.get_status(timeout=2.0)
-                # The error can sit on a single frame; the heartbeat's copy
-                # covers one this poll missed, once it is newer than the move.
-                seen_frames = [st]
-                if (self._hw_status_time or 0) > move_start:
-                    seen_frames.append(self._cached_hw_status)
-                for seen in seen_frames:
-                    if self._slot_in_error(seen, slot_index):
-                        self._note_move_error(seen, slot_index)
+                self._record_move_errors(st, slot_index, move_start)
                 if self._slot_is_moving(st, slot_index):
                     idle_reads = 0
                 else:
