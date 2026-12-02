@@ -172,6 +172,13 @@ class TestBuildContext:
         (git / "HEAD").write_text("3ea43436fd31c7abff7601c0ae0b8193bc971480\n", encoding="utf-8")
         assert build_context(CliArgs(), tmp_path / "afc", tmp_path, []).branch == "main"
 
+    def test_a_checkout_without_git_head_falls_back_to_main(self, tmp_path: Path) -> None:
+        afc = tmp_path / "afc"
+        afc.mkdir()  # e.g. an unpacked download: no .git at all
+        assert build_context(CliArgs(), afc, tmp_path, []).branch == "main"
+        (afc / ".git").mkdir()  # a .git without its HEAD file
+        assert build_context(CliArgs(), afc, tmp_path, []).branch == "main"
+
     def test_every_flag_overrides_its_value(self, tmp_path: Path) -> None:
         args = CliArgs(
             moonraker_address="http://mr", klipper_dir="/k", moonraker_config_file="/m.conf",
