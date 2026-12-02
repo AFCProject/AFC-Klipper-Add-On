@@ -376,8 +376,13 @@ class AFCSpool:
             # Multiple lanes can feed it, so always resolve via whichever
             # lane is currently loaded instead of trusting the index match.
             if target_extruder.lane_loaded is None:
-                if not index_already_matches:
-                    unresolved.append(map_cmd)
+                if index_already_matches and cur_lane is not None:
+                    # Nothing is currently loaded to disambiguate with, but cur_lane
+                    # already sits on the right extruder: keep it as the resolved
+                    # lane so it's still counted in used_commands below, without
+                    # treating this as a change needing a pick of its own.
+                    return cur_lane, target_extruder
+                unresolved.append(map_cmd)
                 return None
             new_lane = self.afc.lanes.get(target_extruder.lane_loaded)
             if new_lane is None:
@@ -550,14 +555,22 @@ class AFCSpool:
                 # a collision: they have no lane of their own to swap it onto, unlike
                 # an already-owned command, which hands it off via _set_map instead.
                 first_time_targets: dict[AFCLane, list[str]] = {}
+                # A used command that's itself moving off its own lane in this batch
+                # isn't a real occupant of it either, even though it's still sitting
+                # in that lane's .map until _apply_resolved_changes actually moves it.
+                vacating_cmds: dict[AFCLane, set[str]] = {}
                 for map_cmd, cur_lane, new_lane, _index, _target_extruder, _color \
                     in used_commands:
                     if cur_lane is None:
                         first_time_targets.setdefault(new_lane, []).append(map_cmd)
+                    elif cur_lane is not new_lane:
+                        vacating_cmds.setdefault(cur_lane, set()).add(map_cmd)
                 for lane, first_time_cmds in first_time_targets.items():
+                    lane_vacating_cmds = vacating_cmds.get(lane, set())
                     for m in lane.map:
                         if (m == "NONE"
-                            or m in first_time_cmds):
+                            or m in first_time_cmds
+                            or m in lane_vacating_cmds):
                             continue
                         resolved_targets.setdefault(lane, []).append(m)
 
@@ -607,35 +620,39 @@ class AFCSpool:
         """
         warning_msg = ""
         ordered_changes = sorted(changes, key=lambda change: change[1] is None)
-        for (map_cmd, cur_lane, new_lane, screen_extruder_index,
-            _target_extruder, _color) in ordered_changes:
-            if cur_lane is None:
-                live_owner = None
-                old_label = "no lane"
-            else:
-                # An earlier swap may have already moved map_cmd off cur_lane, so
-                # re-read its current owner instead of trusting the pre-batch snapshot.
-                live_owner = self._live_owner_for_cmd(map_cmd)
-                if (live_owner is None
-                    or live_owner is new_lane):
-                    continue
-                old_label = f"{cur_lane.name} (extruder {cur_lane.lane_extruder_index})"
-            warning_msg += (
-                f"{map_cmd} was {old_label}, now {new_lane.name} (extruder "
-                f"{screen_extruder_index}).\n"
-            )
-            if live_owner is None:
-                # map_cmd never had an AFC owner, so it was never registered as a
-                # real gcode command either, the same way AFC_ADD_MAPPING does it.
-                self.function.register_tool_macro(new_lane.name, map_cmd)
-            self._set_map(new_lane, live_owner, map_cmd, sync=False)
-        if warning_msg:
-            self.afc.save_vars()
-            self.sync_extruder_map_table()
-            warning_msg = ("The following mappings were changed from the printer's screen "
-                           "or slicer:\n" + warning_msg)
-            warning_msg += "AFC's mapping has been updated to match."
-            self.logger.warning(warning_msg)
+        try:
+            for (map_cmd, cur_lane, new_lane, screen_extruder_index,
+                _target_extruder, _color) in ordered_changes:
+                if cur_lane is None:
+                    live_owner = None
+                    old_label = "no lane"
+                else:
+                    # An earlier swap may have already moved map_cmd off cur_lane, so
+                    # re-read its current owner instead of trusting the pre-batch snapshot.
+                    live_owner = self._live_owner_for_cmd(map_cmd)
+                    if (live_owner is None
+                        or live_owner is new_lane):
+                        continue
+                    old_label = f"{cur_lane.name} (extruder {cur_lane.lane_extruder_index})"
+                warning_msg += (
+                    f"{map_cmd} was {old_label}, now {new_lane.name} (extruder "
+                    f"{screen_extruder_index}).\n"
+                )
+                if live_owner is None:
+                    # map_cmd never had an AFC owner, so it was never registered as a
+                    # real gcode command either, the same way AFC_ADD_MAPPING does it.
+                    self.function.register_tool_macro(new_lane.name, map_cmd)
+                self._set_map(new_lane, live_owner, map_cmd, sync=False)
+        finally:
+            # Save whatever completed even if a later entry in this batch raised,
+            # so an earlier successful swap isn't left unpersisted in memory only.
+            if warning_msg:
+                self.afc.save_vars()
+                self.sync_extruder_map_table()
+                warning_msg = ("The following mappings were changed from the printer's screen "
+                               "or slicer:\n" + warning_msg)
+                warning_msg += "AFC's mapping has been updated to match."
+                self.logger.warning(warning_msg)
 
     def _prompt_for_single_mapping_collision(self, changes: list[ResolvedMapChange],
                                              colliding_cmds: list[str], gcmd: AFCGcmd) -> None:
@@ -807,9 +824,12 @@ class AFCSpool:
             return True
         if lane.name in self._confirmed_single_mapping_destinations:
             return False
+        # "NONE" is AFC's own placeholder for an empty map, not a real occupant,
+        # so a lane holding only that is unoccupied as far as this check cares.
+        real_map = [m for m in lane.map if m != "NONE"]
         if (not has_owner
-            and lane.map
-            and lane.map != [map_cmd]):
+            and real_map
+            and real_map != [map_cmd]):
             return False
         return True
 
@@ -1060,6 +1080,13 @@ class AFCSpool:
             if sw_lane is not None:
                 sw_lane.map = list(cur_lane.map)
                 sw_lane.current_map = sw_lane.map[0] if sw_lane.map else ""
+            else:
+                # No sw_lane to hand cur_lane's previous mapping to, so it's being
+                # discarded outright: purge its old tool_cmds entries too, or they'd
+                # keep pointing here after cur_lane no longer answers to them.
+                for m in cur_lane.map:
+                    if m != map_cmd:
+                        self.afc.tool_cmds.pop(m, None)
 
             cur_lane.map = [map_cmd]
             cur_lane.current_map = map_cmd
