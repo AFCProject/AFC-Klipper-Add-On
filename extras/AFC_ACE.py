@@ -2741,6 +2741,9 @@ class afcACE(afcUnit):
                 self._stop_feed_assist(slot)
                 if not self._collapse_buffer(cur_lane, slot, gcmd=gcmd):
                     return False
+                if cur_extruder.tool_stn_unload > 0:
+                    # The retract below needs the unload assist the collapse stopped.
+                    self._start_unload_assist(slot)
             if cur_extruder.tool_stn_unload > 0:
                 self._log_delta('ACE unload: retracting tool_stn_unload/2 (pre-unwind)')
                 afc.move_e_pos(cur_extruder.tool_stn_unload * -0.5, cur_extruder.tool_unload_speed,

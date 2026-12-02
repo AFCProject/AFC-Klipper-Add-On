@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed ACE 2 unloads grinding the filament: the extruder no longer retracts against a stopped
   ACE. The first `tool_stn_unload` retract runs under the rollback assist, the assist stops with
   nothing moving, and the second retract is sent after the ACE unwind starts so the two overlap.
+  On a `tool_start: buffer` toolhead the rollback assist restarts after the buffer collapse, before
+  the first retract.
 
 ## [11-27-2026]
 ### Added

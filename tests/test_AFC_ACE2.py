@@ -3206,6 +3206,36 @@ class TestAfcACE2UnloadRollbackAssist:
         assert unit.afc.error.handle_lane_failure.calls == []
 
 
+    def test_buffer_toolhead_retracts_under_restarted_rollback_assist(self):
+        unit = self._unit()
+        lane = unit.lanes["lane1"]
+        lane.extruder_obj.tool_start = "buffer"
+        lane.extruder_obj.tool_stn_unload = 100.0
+        lane.buffer_obj = types.SimpleNamespace(trailing_state=False, advance_state=True)
+        unit.prepare_unload(lane, None, None)
+        unit.printer.timeline.clear()
+
+        def collapse(now: float) -> None:
+            """The buffer collapses after the first short unwind."""
+            lane.buffer_obj.trailing_state = True
+        unit.printer.reactor.on_pause = collapse
+
+        assert unit._ace_unload_inner(lane, lane.extruder_obj, gcmd=make_gcmd()) is True
+
+        assert self._sequence(unit) == [
+            ("send_command", ("stop_feed_assist", {"index": 0})),
+            ("send_command", ("unwind_filament", {"index": 0, "length": 10.0,
+                                                  "speed": 100.0, "mode": "normal"})),
+            ("send_command", ("start_rollback_assist", {"index": 0})),
+            ("move_e_pos", (-50.0, 25.0, "ACE STN unload", True)),
+            ("send_command", ("stop_feed_assist", {"index": 0})),
+            ("send_command", ("unwind_filament", {"index": 0, "length": 900.0,
+                                                  "speed": 100.0, "mode": "normal"})),
+            ("move_e_pos", (-100.0, 25.0, "ACE STN unload", False))]
+        assert unit._rollback_assist_active == set()
+        assert unit.afc.error.handle_lane_failure.calls == []
+
+
 class TestAfcACE2StartUnloadAssist:
     @staticmethod
     def _unit() -> afcACE2:
