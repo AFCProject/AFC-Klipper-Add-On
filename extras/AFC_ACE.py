@@ -2578,13 +2578,15 @@ class afcACE(afcUnit):
         self._stop_feed_assist(slot)
         self._start_unload_assist(slot)
 
-    def _start_unload_assist(self, slot: int) -> None:
+    def _start_unload_assist(self, slot: int) -> bool:
         """
         Assist the cut and tip forming of an unload. The V1 ACE has no reverse
         assist, so its slot stays stopped; the ACE 2 runs rollback assist.
 
         :param slot: 0-based ACE slot index of the lane being unloaded.
+        :return bool: True when the extruder may retract against the unit
         """
+        return True
 
     def finish_unload(self, lane: AFCLane) -> None:
         """
@@ -2742,10 +2744,19 @@ class afcACE(afcUnit):
                 self._stop_feed_assist(slot)
                 if not self._collapse_buffer(cur_lane, slot, gcmd=gcmd):
                     return False
-                if cur_extruder.tool_stn_unload > 0:
-                    # The retract below needs the unload assist the collapse stopped.
-                    self._start_unload_assist(slot)
             if cur_extruder.tool_stn_unload > 0:
+                # The retract needs the unload assist running: the one prepare_unload
+                # started, or a new one after the buffer collapse stopped it.
+                if not self._start_unload_assist(slot):
+                    message = (f"ACE {self.name} could not start the unload assist on slot "
+                               f"{slot}, so {cur_lane.name} was not retracted against the "
+                               f"stopped unit.\nCheck the ACE connection, then run "
+                               f"TOOL_UNLOAD LANE={cur_lane.name} again.")
+                    if afc.function.in_print():
+                        message += "\nOnce cleared, click resume to continue printing"
+                    afc.error.handle_lane_failure(cur_lane, message,
+                                                  pause=afc.function.in_print(), gcmd=gcmd)
+                    return False
                 self._log_delta('ACE unload: retracting tool_stn_unload/2 (pre-unwind)')
                 afc.move_e_pos(cur_extruder.tool_stn_unload * -0.5, cur_extruder.tool_unload_speed,
                                "ACE STN unload", wait_tool=True)

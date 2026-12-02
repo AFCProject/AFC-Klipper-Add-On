@@ -3224,6 +3224,54 @@ class TestAfcACE2UnloadRollbackAssist:
         assert [c for c in unit._ace.commands
                 if c[0] in ("unwind_filament", "stop_unwind_filament")] == []
 
+    def test_no_retract_when_rollback_assist_cannot_start(self):
+        unit = self._unit()
+        lane = unit.lanes["lane1"]
+        lane.extruder_obj.tool_stn_unload = 100.0
+        unit._ace.set_reply("start_rollback_assist", RuntimeError("refused"))
+        unit.prepare_unload(lane, None, None)
+        assert unit._rollback_assist_active == set()
+        unit.printer.timeline.clear()
+
+        gcmd = make_gcmd()
+        assert unit._ace_unload_inner(lane, lane.extruder_obj, gcmd=gcmd) is False
+
+        moves = [kind for kind, args in self._sequence(unit) if kind == "move_e_pos"]
+        assert moves == []
+        assert [m for m, _p in unit._ace.commands if m == "unwind_filament"] == []
+        assert unit.afc.error.handle_lane_failure.calls == [
+            ((lane, f"ACE {unit.name} could not start the unload assist on slot 0, so lane1 "
+                    f"was not retracted against the stopped unit.\nCheck the ACE "
+                    f"connection, then run TOOL_UNLOAD LANE=lane1 again."),
+             {"pause": False, "gcmd": gcmd})]
+
+    def test_buffer_toolhead_no_retract_when_rollback_assist_cannot_restart(self):
+        unit = self._unit()
+        lane = unit.lanes["lane1"]
+        lane.extruder_obj.tool_start = "buffer"
+        lane.extruder_obj.tool_stn_unload = 100.0
+        lane.buffer_obj = types.SimpleNamespace(trailing_state=True, advance_state=False)
+        unit.prepare_unload(lane, None, None)
+        unit._ace.set_reply("start_rollback_assist", RuntimeError("refused"))
+        unit.printer.timeline.clear()
+
+        assert unit._ace_unload_inner(lane, lane.extruder_obj, gcmd=make_gcmd()) is False
+
+        assert [kind for kind, _a in self._sequence(unit) if kind == "move_e_pos"] == []
+        assert len(unit.afc.error.handle_lane_failure.calls) == 1
+
+    def test_retract_reuses_the_rollback_assist_prepare_unload_started(self):
+        unit = self._unit()
+        lane = unit.lanes["lane1"]
+        lane.extruder_obj.tool_stn_unload = 100.0
+        unit.prepare_unload(lane, None, None)
+        unit._ace.commands.clear()
+
+        assert unit._ace_unload_inner(lane, lane.extruder_obj, gcmd=make_gcmd()) is True
+
+        assert [m for m, _p in unit._ace.commands].count("start_rollback_assist") == 0
+
+
     def test_buffer_toolhead_stops_rollback_assist_before_the_collapse(self):
         unit = self._unit()
         lane = unit.lanes["lane1"]

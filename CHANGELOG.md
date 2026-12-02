@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the first retract.
   If the unload fails after the ACE unwind has started, the unwind is stopped before the failure is
   reported, so it does not keep pulling filament the extruder still holds.
+  If the ACE 2 cannot start its rollback assist, the unload stops before the first retract and
+  reports the failure instead of retracting against the stopped unit.
 
 ## [11-27-2026]
 ### Added

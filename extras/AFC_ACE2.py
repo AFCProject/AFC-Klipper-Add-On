@@ -1368,26 +1368,32 @@ class afcACE2(afcACE):
             self.logger.error(msg)
             self.afc.run_script("PAUSE", gcmd="callback")
 
-    def _start_unload_assist(self, slot: int) -> None:
+    def _start_unload_assist(self, slot: int) -> bool:
         """
         Run rollback assist through the cut and tip forming of an unload.
 
         A stopped ACE holds the filament, so the tip forming's long retracts
         stall the extruder against it; in rollback assist the ACE reels in what
         the extruder pushes back. _stop_feed_assist ends it before the unwind.
+        A slot already in rollback assist is left running.
 
         :param slot: 0-based ACE slot index of the lane being unloaded.
+        :return bool: True when rollback assist is running on the slot
         """
+        if slot in self._rollback_assist_active:
+            return True
         if not (self._ace
                 and self._ace.connected):
-            return
+            return False
         try:
             self._wait_for_ace_ready()
             self._ace.start_rollback_assist(slot)
             self._rollback_assist_active.add(slot)
             self.logger.debug(f"ACE {self.name}: rollback assist on slot {slot} for the unload")
+            return True
         except Exception as e:
             self.logger.warning(f"ACE {self.name}: rollback assist on slot {slot} failed: {e}")
+            return False
 
     def _stop_feed_assist(self, slot: int) -> None:
         """
