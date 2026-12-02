@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported, so it does not keep pulling filament the extruder still holds.
   If the ACE 2 cannot start its rollback assist, the unload stops before the first retract and
   reports the failure instead of retracting against the stopped unit.
+  When the unwind is short, it is slowed so it still runs after the overlapping retract ends.
 
 ## [11-27-2026]
 ### Added

@@ -3157,6 +3157,23 @@ class TestAfcACE2UnloadRollbackAssist:
         assert unit._rollback_assist_active == set()
         assert unit.afc.error.handle_lane_failure.calls == []
 
+    def test_a_short_unwind_is_slowed_to_outlast_the_overlapping_retract(self):
+        unit = self._unit()
+        lane = unit.lanes["lane1"]
+        lane.extruder_obj.tool_stn_unload = 100.0
+        lane.hub_obj.afc_unload_bowden_length = 200.0
+        unit.prepare_unload(lane, None, None)
+        unit.printer.timeline.clear()
+
+        assert unit._ace_unload_inner(lane, lane.extruder_obj, gcmd=make_gcmd()) is True
+
+        # The 100 mm retract at 25 mm/s takes 4 s; the 200 mm unwind gets 5 s.
+        assert self._sequence(unit)[-2:] == [
+            ("send_command", ("unwind_filament", {"index": 0, "length": 200.0,
+                                                  "speed": 40.0, "mode": "normal"})),
+            ("move_e_pos", (-100.0, 25.0, "ACE STN unload", False))]
+
+
     def test_a_failed_retract_leaves_rollback_assist_for_finish_unload_to_stop(self):
         unit = self._unit()
         lane = unit.lanes["lane1"]

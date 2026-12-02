@@ -81,6 +81,8 @@ SENSOR_POLL_S = 0.02
 STOP_CONFIRM_TRIES = 3
 # Times a long load feed that ends in feed_error is resent for what it has left.
 LOAD_FEED_ERROR_RESENDS = 2
+# Seconds an unload's unwind runs past the extruder retract that overlaps it.
+UNWIND_OUTLASTS_RETRACT_S = 1.0
 
 def _ams_box_logo(title: str, n_slots: int, name: str) -> str:
     """
@@ -2766,13 +2768,22 @@ class afcACE(afcUnit):
             # starts so the two overlap.
             self._stop_feed_assist(slot)
             self._wait_for_ace_ready()
-            self._ace.unwind_filament(slot, retract_dist, self.retract_speed)
+            unwind_speed = self.retract_speed
+            if (cur_extruder.tool_stn_unload > 0
+                and retract_dist > 0
+                and cur_extruder.tool_unload_speed > 0):
+                # The unit grips the strand once the unwind ends, so a short unwind is
+                # slowed until it outlasts the retract queued behind it.
+                retract_s = cur_extruder.tool_stn_unload / cur_extruder.tool_unload_speed
+                unwind_speed = min(unwind_speed,
+                                   retract_dist / (retract_s + UNWIND_OUTLASTS_RETRACT_S))
+            self._ace.unwind_filament(slot, retract_dist, unwind_speed)
             unwind_started = True
             if cur_extruder.tool_stn_unload > 0:
                 self._log_delta('ACE unload: retracting tool_stn_unload (overlaps unwind)')
                 afc.move_e_pos(cur_extruder.tool_stn_unload * -1, cur_extruder.tool_unload_speed,
                                "ACE STN unload", wait_tool=False)
-            self._wait_for_feed_complete(slot, retract_dist, self.retract_speed)
+            self._wait_for_feed_complete(slot, retract_dist, unwind_speed)
             if cur_extruder.tool_stn_unload > 0:
                 afc.function.log_toolhead_pos("ACE STN unload after ")
 
