@@ -4849,6 +4849,28 @@ class TestAfcACECmdCalibrateHubConfirmEject:
         assert gcmd.messages == [("info", "No valid lane selected for hub calibration")]
         assert calls == []
 
+    def test_loaded_toolhead_refuses_before_any_eject_prompt(self, monkeypatch):
+        unit = self._unit_with_real_hub_lanes(LaneSpec("lane0", prep=True),
+                                              LaneSpec("lane1", prep=True))
+        calls: List[str] = []
+        monkeypatch.setattr(
+            "extras.AFC_ACE.AFCprompt",
+            lambda gcmd, logger: types.SimpleNamespace(
+                create_custom_p=lambda *args: calls.append("create_custom_p"),
+                p_end=lambda: calls.append("p_end")))
+        unit.afc.error.AFC_error = Recorder()
+        unit.afc.current = "lane3"
+        gcmd = make_gcmd(LANE="all")
+
+        unit.cmd_AFC_ACE_CALIBRATE_HUB_CONFIRM_EJECT(gcmd)
+
+        # The calibration menu's prompt closes so the user can unload.
+        assert calls == ["p_end"]
+        assert unit.afc.error.AFC_error.calls == [(
+            ("lane3 is loaded to the toolhead, so hub calibration was canceled. Unload it, "
+             "then start the hub calibration again.",), {"pause": False, "gcmd": gcmd})]
+        assert unit._pending_hub_calibration_lanes == []
+
     def test_unknown_lane_name_responds_with_no_valid_lane(self):
         unit = self._unit_with_real_hub_lanes(LaneSpec("lane0", prep=True))
         gcmd = make_gcmd(LANE="nonexistent")

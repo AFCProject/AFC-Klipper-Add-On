@@ -2854,6 +2854,25 @@ class afcACE(afcUnit):
         self._hub_calibration_saved_lane_load_to_hub.clear()
         self._pending_hub_calibration_lanes = []
 
+    def _cancel_hub_calibration_if_tool_loaded(self, gcmd: GCodeCommand) -> bool:
+        """
+        Cancel the hub calibration wizard when a lane is loaded to the toolhead.
+        An open prompt blocks unloading from the web UI, so the prompt closes,
+        the wizard's state clears the way Cancel clears it, and the error tells
+        the user to unload and start again.
+
+        :param gcmd: command that reached this wizard step
+        :return bool: True when the wizard was canceled
+        """
+        if self.afc.current is None:
+            return False
+        AFCprompt(gcmd, self.logger).p_end()
+        self._restore_hub_calibration_load_to_hub()
+        msg = (f"{self.afc.current} is loaded to the toolhead, so hub calibration was "
+               "canceled. Unload it, then start the hub calibration again.")
+        self.afc.error.AFC_error(msg, pause=False, gcmd=gcmd)
+        return True
+
     cmd_AFC_ACE_CALIBRATE_HUB_CONFIRM_EJECT_help = (
         "Confirm ejecting the selected lanes before hub calibration")
     cmd_AFC_ACE_CALIBRATE_HUB_CONFIRM_EJECT_options = {
@@ -2869,6 +2888,8 @@ class afcACE(afcUnit):
         -------
         `AFC_ACE_CALIBRATE_HUB_CONFIRM_EJECT UNIT=<unit> LANE=<lane|all>`
         """
+        if self._cancel_hub_calibration_if_tool_loaded(gcmd):
+            return
         lane_name = gcmd.get('LANE', '')
         eligible = self._hub_calibration_eligible_lanes()
         if lane_name == 'all':
@@ -2971,16 +2992,9 @@ class afcACE(afcUnit):
         -------
         `AFC_ACE_CALIBRATE_HUB_RUN UNIT=<unit>`
         """
-        AFCprompt(gcmd, self.logger).p_end()
-
-        # A prompt left open blocks unloading from the web UI, so a loaded
-        # toolhead cancels the wizard instead of waiting on it.
-        if self.afc.current is not None:
-            self._restore_hub_calibration_load_to_hub()
-            msg = (f"{self.afc.current} is loaded to the toolhead, so hub calibration was "
-                   "canceled. Unload it, then start the hub calibration again.")
-            self.afc.error.AFC_error(msg, pause=False, gcmd=gcmd)
+        if self._cancel_hub_calibration_if_tool_loaded(gcmd):
             return
+        AFCprompt(gcmd, self.logger).p_end()
 
         lanes = self._pending_hub_calibration_lanes
         if not self._hub_calibration_saved_lane_load_to_hub:
