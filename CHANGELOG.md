@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12-03-2026]
+### Added
+- Creality CFS box temperature and humidity: shown in `AFC_CFS_STATUS` and unit status, and
+  available as a `[temperature_sensor]` with `sensor_type: aht2x` and `cfs_unit`, so Fluidd and
+  Mainsail show both.
+
 ## [11-28-2026]
 ### Fixed
 - Park and Poop skip the safe-Y approach (`safe_loc_y`) when already at the target XY and
