@@ -1675,7 +1675,7 @@ class afcCFS(afcUnit):
 
     def _set_offline(self, reason: Optional[str]) -> None:
         """
-        Mark the box offline.
+        Mark the box offline and drop its last temperature/humidity.
 
         :param reason: why, for the log
         """
@@ -1684,6 +1684,8 @@ class afcCFS(afcUnit):
             self._offline_warned = True
             self.trace.event("offline", reason=reason)
         self.online = False
+        self.temperature = None
+        self.humidity = None
 
     # Box requests (used by lanes)
 

@@ -126,13 +126,25 @@ class TestTemperatureCFSSampleCfs:
         assert cb.calls == [((42.0, 27.0), {})]
         mcu.estimated_print_time.assert_called_once_with(1000.0)
 
-    def test_unknown_box_values_keep_the_last_reading(self):
+    def test_no_box_reading_drops_the_last_one(self):
         sensor, unit, cb, _ = sampling()
         sensor.temp, sensor.humidity = 20.0, 50.0
         assert (unit.temperature, unit.humidity) == (None, None)
         assert sensor._sample_cfs(1000.0) == 1001.0
-        assert (sensor.temp, sensor.humidity) == (20.0, 50.0)
-        assert cb.calls == [((42.0, 20.0), {})]
+        assert (sensor.temp, sensor.humidity) == (0.0, None)
+        assert cb.calls == [((42.0, 0.0), {})]
+
+    def test_new_reading_after_offline_is_reported(self):
+        sensor, unit, cb, _ = sampling()
+        unit.temperature, unit.humidity = 27, 43
+        sensor._sample_cfs(1000.0)
+        unit._set_offline("no reply")
+        sensor._sample_cfs(1001.0)
+        assert (sensor.temp, sensor.humidity) == (0.0, None)
+        unit.temperature, unit.humidity = 28, 44
+        sensor._sample_cfs(1002.0)
+        assert (sensor.temp, sensor.humidity) == (28.0, 44.0)
+        assert [args[1] for args, _ in cb.calls] == [27.0, 0.0, 28.0]
 
     def test_no_unit_reports_zero(self):
         sensor, _, cb, _ = sampling(link_unit=False)

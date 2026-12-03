@@ -2245,6 +2245,14 @@ class TestAfcCFSSetOffline:
         assert msgs(unit) == [("warning", "CFS CFS_1: offline (no reply)")]
         assert unit.trace.events == [("offline", {"reason": "no reply"})]
 
+    def test_going_offline_drops_the_readings(self):
+        unit, _ = unit_with()
+        unit.online = True
+        unit.temperature, unit.humidity = 27, 43
+        unit._set_offline("no reply")
+        assert (unit.temperature, unit.humidity) == (None, None)
+        assert msgs(unit) == [("warning", "CFS CFS_1: offline (no reply)")]
+
     def test_already_offline(self):
         unit, _ = unit_with()
         unit._set_offline("no reply")

@@ -93,16 +93,17 @@ class TemperatureCFS:
 
     def _sample_cfs(self, eventtime: float) -> float:
         """
-        Copy the box's last temperature and humidity and report the temperature.
+        Copy the box's temperature/humidity and report the temperature. Without a reading
+        from the box, the temperature is 0 and there is no humidity.
 
         :param eventtime: reactor time
         :return float: next wake time
         """
         if self._cfs_unit is not None:
-            if self._cfs_unit.temperature is not None:
-                self.temp = float(self._cfs_unit.temperature)
-            if self._cfs_unit.humidity is not None:
-                self.humidity = float(self._cfs_unit.humidity)
+            temperature = self._cfs_unit.temperature
+            humidity = self._cfs_unit.humidity
+            self.temp = float(temperature) if temperature is not None else 0.0
+            self.humidity = float(humidity) if humidity is not None else None
         if self._callback is not None:
             mcu = self.printer.lookup_object("mcu")
             self._callback(mcu.estimated_print_time(eventtime), self.temp)
