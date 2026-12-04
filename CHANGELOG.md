@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ACE lane calibration for a lane with a hub sensor failed once load_to_hub staged it right after prep. Calibrating that lane (or "All lanes") now ejects the selected lane(s), prompts to fully remove and reinsert filament, then runs calibration once Continue is pressed.
 - `AFC_TOOL_STN_CALIBRATION` now starts measuring where the load stops after the `tool_end` sensor triggers when the lane's full load steps to it (standard load path with `pin_tool_end`), matching where that load starts `tool_stn`. It previously started at the `tool_start` sensor, so the saved `tool_stn` was too long by the `tool_end` load steps. (#935)
 - `AFC_TOOL_STN_CALIBRATION` now keeps the buffer off from the gear load until calibration ends, as a full load does until its `tool_stn` move is done. With the buffer on, its multiplier changed how far the lane pushed the tip before the extruder gears gripped it, so the measured `tool_stn` depended on the buffer's state (with `pin_tool_end`, the load could stop a step early; with `pin_tool_start` only, the first jog moves would overshoot). (#935)
+- A Spoolman spool rejected for its remaining weight no longer erases a `FILAMENT_ID` set with
+  `SET_FILAMENT_INFO` while its lookup was pending.
+- Clearing or ejecting a lane drops its pending Spoolman lookup, so the lookup cannot put the old
+  spool and its `filament_id` back on the lane.
 
 ### Added
 - Ability to turn on having AFC display a prompt to allow the user to select which lane goes with the correct T(n) macro when more than 4 of its T(n) mappings changed and user started print from printers screen or Snapmaker orca. Enabled with `u1_outside_map_enable: True` in AFC.cfg 
