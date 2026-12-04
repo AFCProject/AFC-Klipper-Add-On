@@ -5460,6 +5460,7 @@ class TestLaneCalibration:
         lane.is_direct_hub = MagicMock()
         lane.hub_obj = MagicMock()
         lane.hub_obj.is_virtual_pin = MagicMock(return_value=False)
+        lane.hub_obj.use_dist_hub = False
         lane.extruder_obj.is_standalone = MagicMock(return_value=standalone)
         lane._load_state = load_state
         lane.prep_state = prep_state
@@ -5542,6 +5543,20 @@ class TestLaneCalibration:
             ("info", "Lane calibration Done!"),
         ]
 
+
+    def test_use_dist_hub_lane_calibrates_bowden_not_dist_hub(self):
+        func, lane = self._make_func_and_lane()
+        lane.is_direct_hub.return_value = False
+        lane.hub_obj.use_dist_hub = True
+        lane.unit_obj.calibrate_lane = MagicMock(return_value=(True, "ok", 0))
+        lane.unit_obj.calibrate_bowden = MagicMock(return_value=(True, "ok", 0))
+        gcmd = MagicMock()
+
+        result = func._lane_calibration(lane.name, None, 5, 25, gcmd)
+
+        assert result == (True, [lane.name], [])
+        lane.unit_obj.calibrate_bowden.assert_called_once_with(lane, 25, 5, gcmd=gcmd)
+        lane.unit_obj.calibrate_lane.assert_not_called()
 
     def test_lane_not_prepped_is_skipped_and_returns_checked_true(self):
         """prep_state alone (load_state True) must also trigger the skip,
