@@ -35,7 +35,8 @@ def build(values=None, debug_output=False):
 
 def sampling(link_unit=True):
     """
-    A sensor with a recorded callback and mcu print time 42, linked to a CFS_1 unit.
+    A sensor with limits of -10 to 80, a recorded callback and shutdown, and mcu print time 42,
+    linked to a CFS_1 unit.
 
     :param link_unit: build the CFS_1 unit before handle_ready
     :return tuple: the sensor, the unit or None, the callback and the mcu
@@ -43,6 +44,8 @@ def sampling(link_unit=True):
     sensor, printer = build()
     unit = make_unit(printer=printer) if link_unit else None
     sensor.handle_ready()
+    sensor.setup_minmax(-10.0, 80.0)
+    printer.invoke_shutdown = Recorder()
     cb = Recorder()
     sensor.setup_callback(cb)
     mcu = printer.lookup_object("mcu")
@@ -159,6 +162,35 @@ class TestTemperatureCFSSampleCfs:
         assert sensor._sample_cfs(1000.0) == 1001.0
         assert (sensor.temp, sensor.humidity) == (27.0, 43.0)
         mcu.estimated_print_time.assert_not_called()
+
+    def test_above_maximum_shuts_down(self):
+        sensor, unit, _, _ = sampling()
+        unit.temperature = 81
+        sensor._sample_cfs(1000.0)
+        assert sensor.printer.invoke_shutdown.calls == [
+            (("CFS temperature 81.0 above maximum of 80.0",), {})]
+
+    def test_below_minimum_shuts_down(self):
+        sensor, unit, _, _ = sampling()
+        unit.temperature = -11
+        sensor._sample_cfs(1000.0)
+        assert sensor.printer.invoke_shutdown.calls == [
+            (("CFS temperature -11.0 below minimum of -10.0",), {})]
+
+    @pytest.mark.parametrize("reading", [-10, 80])
+    def test_reading_at_a_limit_is_allowed(self, reading):
+        sensor, unit, _, _ = sampling()
+        unit.temperature = reading
+        sensor._sample_cfs(1000.0)
+        assert sensor.temp == float(reading)
+        assert sensor.printer.invoke_shutdown.calls == []
+
+    def test_no_box_reading_skips_the_limits(self):
+        sensor, _, _, _ = sampling()
+        sensor.setup_minmax(10.0, 80.0)
+        sensor._sample_cfs(1000.0)
+        assert sensor.temp == 0.0
+        assert sensor.printer.invoke_shutdown.calls == []
 
 
 class TestTemperatureCFSGetTemp:

@@ -93,8 +93,9 @@ class TemperatureCFS:
 
     def _sample_cfs(self, eventtime: float) -> float:
         """
-        Copy the box's temperature/humidity and report the temperature. Without a reading
-        from the box, the temperature is 0 and there is no humidity.
+        Copy the box's temperature/humidity and report the temperature, shutting down on a
+        reading outside the limits. Without a reading from the box, the temperature is 0 and
+        there is no humidity.
 
         :param eventtime: reactor time
         :return float: next wake time
@@ -104,6 +105,15 @@ class TemperatureCFS:
             humidity = self._cfs_unit.humidity
             self.temp = float(temperature) if temperature is not None else 0.0
             self.humidity = float(humidity) if humidity is not None else None
+            if temperature is not None:
+                if self.temp < self.min_temp:
+                    shutdown_msg = (f"CFS temperature {self.temp:.1f} below minimum of "
+                                    f"{self.min_temp:.1f}")
+                    self.printer.invoke_shutdown(shutdown_msg)
+                if self.temp > self.max_temp:
+                    shutdown_msg = (f"CFS temperature {self.temp:.1f} above maximum of "
+                                    f"{self.max_temp:.1f}")
+                    self.printer.invoke_shutdown(shutdown_msg)
         if self._callback is not None:
             mcu = self.printer.lookup_object("mcu")
             self._callback(mcu.estimated_print_time(eventtime), self.temp)
