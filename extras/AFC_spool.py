@@ -1416,8 +1416,8 @@ class AFCSpool:
         Optional Values
         ----
         DENSITY - Density value to assign to lane. If this is not provided then a default value will be selected based
-                   of material. Current default values: PLA: 1.24, PETG:1.23, ABS:1.04, ASA:1.07
-        DIAMETER - Diameter of filament, defaults to 1.75
+                   of material. Current default values: PLA: 1.24, PETG:1.23, ABS:1.04, ASA:1.07<br>
+        DIAMETER - Diameter of filament, defaults to 1.75<br>
         EMPTY_SPOOL_WEIGHT - Weight of spool once its empty. Defaults to 190.
 
         Usage
@@ -1465,8 +1465,8 @@ class AFCSpool:
 
         Optional Values
         ----
-        VENDOR - Filament vendor/brand name. eg. Polymaker, Elegoo
-        NAME - Filament name. eg. PolyTerra PLA
+        VENDOR - Filament vendor/brand name. eg. Polymaker, Elegoo<br>
+        NAME - Filament name. eg. PolyTerra PLA<br>
         FILAMENT_ID - Slicer filament preset id, which OrcaSlicer matches to a compatible
                       root filament preset for this lane. eg. OFDSrzZ8 (Generic PLA)
 
