@@ -66,6 +66,12 @@ except Exception:
     raise CONFIG_ERROR(error_str)
 
 try:
+    from extras.temperature_afc import register_on_heaters
+except Exception:
+    error_str = ERROR_STR.format(import_lib="temperature_afc", trace=traceback.format_exc())
+    raise CONFIG_ERROR(error_str)
+
+try:
     from extras.AFC_respond import AFCprompt
 except Exception:
     error_str = ERROR_STR.format(import_lib="AFC_respond", trace=traceback.format_exc())
@@ -1191,7 +1197,8 @@ class afcCFS(afcUnit):
 
     def __init__(self, config: ConfigWrapper) -> None:
         """
-        Read the config, set up the shared serial link and register the unit's commands.
+        Read the config, set up the shared serial link and register the unit's commands and
+        AFC's aht2x temperature sensor type.
 
         :param config: [AFC_CFS] config section
         """
@@ -1199,6 +1206,7 @@ class afcCFS(afcUnit):
         self.type = config.get("type", "CFS")
         self.reactor = self.printer.get_reactor()
         self._load_cfs_config(config)
+        register_on_heaters(self.printer.load_object(config, "heaters"))
 
         if self.cutter_sensor_pin is not None:
             buttons = self.printer.load_object(config, "buttons")
@@ -1433,6 +1441,8 @@ class afcCFS(afcUnit):
         self.connected_mask: Optional[int] = None
         self.buffer_state: Optional[int] = None
         self.box_status: Optional[int] = None
+        self.temperature: Optional[int] = None
+        self.humidity: Optional[int] = None
         self._consecutive_failures = 0
         self._last_reconnect_attempt = 0.0
         self._last_heartbeat = 0.0
@@ -1665,7 +1675,7 @@ class afcCFS(afcUnit):
 
     def _set_offline(self, reason: Optional[str]) -> None:
         """
-        Mark the box offline.
+        Mark the box offline and drop its last temperature/humidity.
 
         :param reason: why, for the log
         """
@@ -1674,6 +1684,8 @@ class afcCFS(afcUnit):
             self._offline_warned = True
             self.trace.event("offline", reason=reason)
         self.online = False
+        self.temperature = None
+        self.humidity = None
 
     # Box requests (used by lanes)
 
@@ -1854,13 +1866,16 @@ class afcCFS(afcUnit):
 
     def read_box_status(self) -> Optional[int]:
         """
-        Read the box's latched status.
+        Read the box's latched status, temperature and humidity.
 
         :return Optional[int]: status byte, or None
         """
         reply = self.request(P.GET_BOX_STATE)
         if reply is not None:
             self.box_status = reply.status
+            if len(reply.data) >= 2:
+                self.temperature = reply.data[0]
+                self.humidity = reply.data[1]
             return reply.status
         return None
 
@@ -1932,8 +1947,8 @@ class afcCFS(afcUnit):
 
     def _poll(self, eventtime: float) -> float:
         """
-        Background poll: heartbeat, presence, connection and buffer state. Skipped while any box on
-        the chain runs a sequence.
+        Background poll: heartbeat with box state, presence, connection and buffer state. Skipped
+        while any box on the chain runs a sequence.
 
         :param eventtime: reactor time
         :return float: next wake time
@@ -1963,6 +1978,8 @@ class afcCFS(afcUnit):
             if eventtime - self._last_heartbeat >= interval:
                 self._last_heartbeat = eventtime
                 self.heartbeat()
+                if not self.bus.operation_active:
+                    self.read_box_status()
             if not self.bus.operation_active:
                 mask = self.read_material_mask()
                 if mask is not None:
@@ -3371,7 +3388,8 @@ class afcCFS(afcUnit):
     def cmd_AFC_CFS_STATUS(self, gcmd: GCodeCommand) -> None:
         """
         Query this CFS box and report its state: version, filament per slot,
-        buffer, measuring wheel, cutter sensor, link counters and lanes.
+        buffer, measuring wheel, cutter sensor, temperature, humidity, link
+        counters and lanes.
 
         Usage
         -----
@@ -3415,6 +3433,8 @@ class afcCFS(afcUnit):
             and self.seen_uid != self.box_uid):
             uid_note = f" (box_uid is {self.box_uid.hex()})"
         wheel_text = f"{wheel:.2f} mm" if wheel is not None else "?"
+        temperature_text = f"{self.temperature} C" if self.temperature is not None else "?"
+        humidity_text = f"{self.humidity} %" if self.humidity is not None else "?"
         if not self.cutter_sensor_pin:
             cutter_text = "not configured"
         elif self.cutter_sensor_state:
@@ -3432,6 +3452,8 @@ class afcCFS(afcUnit):
             f"  buffer: {buffer_names.get(buffer_state, P.status_name(buffer_state))}",
             f"  measuring wheel: {wheel_text}",
             f"  cutter sensor: {cutter_text}",
+            f"  temperature: {temperature_text}",
+            f"  humidity: {humidity_text}",
             f"  link: tx {link.tx_count} rx {link.rx_count} timeouts {link.timeouts} "
             f"crc errors {link._parser.crc_errors}",
             f"  trace: {self._trace_summary()}",
@@ -3563,6 +3585,8 @@ class afcCFS(afcUnit):
             "connected_mask": self.connected_mask,
             "buffer_state": self.buffer_state,
             "box_status": P.status_name(self.box_status) if self.box_status is not None else None,
+            "temperature": self.temperature,
+            "humidity": self.humidity,
             "cutter_sensor": self.cutter_sensor_state if self.cutter_sensor_pin else None,
             "trace": self.trace.path if self.trace.enabled else None,
             "lanes": {

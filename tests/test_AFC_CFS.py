@@ -17,6 +17,7 @@ import struct
 import sys
 import termios
 import threading
+from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock
 
 import pytest
@@ -24,6 +25,7 @@ import pytest
 from extras.AFC_lane import AFCLaneState, AFCMoveWarning
 from tests.conftest import CommandError, MockLogger
 from extras import AFC_CFS as P
+from extras.temperature_afc import TemperatureAFC
 from extras.AFC_CFS import (
     CFSBus,
     CFSTrace,
@@ -1692,6 +1694,8 @@ class TestAfcCFSInit:
         printer = make_printer()
         printer._afc.function.register_mux_command = Recorder()
         printer._gcode.register_mux_command = Recorder()
+        heaters = SimpleNamespace(add_sensor_factory=Recorder())
+        printer._objects["heaters"] = heaters
         unit = make_unit(printer=printer)
         assert (unit.name, unit.type) == ("CFS_1", "CFS")
         assert unit.reactor is printer.get_reactor()
@@ -1699,6 +1703,8 @@ class TestAfcCFSInit:
         assert unit.bus.units == [unit]
         assert printer._event_handlers["klippy:ready"][-1] == unit._cfs_handle_ready
         assert printer._event_handlers["klippy:disconnect"][-1] == unit._cfs_handle_disconnect
+        assert heaters.add_sensor_factory.calls == [(("aht2x", TemperatureAFC), {})]
+        assert heaters._temperature_afc_registered is True
         # Only STATUS goes to the web interface; the first CFS also answers without UNIT
         show = printer._afc.show_macros
         assert printer._afc.function.register_mux_command.calls == [
@@ -1795,14 +1801,16 @@ class TestAfcCFSInitCfsRuntime:
         unit = make_unit()
         state = {k: getattr(unit, k) for k in (
             "online", "version_sn", "material_mask", "connected_mask", "buffer_state",
-            "box_status", "seen_uid", "cutter_source", "cutter_sensor_state",
+            "box_status", "temperature", "humidity", "seen_uid", "cutter_source",
+            "cutter_sensor_state",
             "cutter_trigger_count", "_consecutive_failures", "_last_reconnect_attempt",
             "_last_heartbeat", "_boot_wait_done", "_operation_depth", "_quiet_requests",
             "_poll_timer", "_offline_warned", "_rfid_timer", "_rfid_busy",
             "_rfid_startup_queued", "_traced_mask", "_traced_print_state")}
         assert state == {
             "online": False, "version_sn": None, "material_mask": None, "connected_mask": None,
-            "buffer_state": None, "box_status": None, "seen_uid": None, "cutter_source": None,
+            "buffer_state": None, "box_status": None, "temperature": None, "humidity": None,
+            "seen_uid": None, "cutter_source": None,
             "cutter_sensor_state": False, "cutter_trigger_count": 0, "_consecutive_failures": 0,
             "_last_reconnect_attempt": 0.0, "_last_heartbeat": 0.0, "_boot_wait_done": False,
             "_operation_depth": 0, "_quiet_requests": False, "_poll_timer": None,
@@ -2237,6 +2245,14 @@ class TestAfcCFSSetOffline:
         assert msgs(unit) == [("warning", "CFS CFS_1: offline (no reply)")]
         assert unit.trace.events == [("offline", {"reason": "no reply"})]
 
+    def test_going_offline_drops_the_readings(self):
+        unit, _ = unit_with()
+        unit.online = True
+        unit.temperature, unit.humidity = 27, 43
+        unit._set_offline("no reply")
+        assert (unit.temperature, unit.humidity) == (None, None)
+        assert msgs(unit) == [("warning", "CFS CFS_1: offline (no reply)")]
+
     def test_already_offline(self):
         unit, _ = unit_with()
         unit._set_offline("no reply")
@@ -2535,12 +2551,29 @@ class TestAfcCFSReadBoxStatus:
         unit.box.reply(P.GET_BOX_STATE, frame(P.GET_BOX_STATE, status=P.ST_EXTRUDE_ERR8))
         assert unit.read_box_status() == P.ST_EXTRUDE_ERR8
         assert unit.box_status == P.ST_EXTRUDE_ERR8
+        assert (unit.temperature, unit.humidity) == (None, None)
+
+    def test_reads_temperature_and_humidity(self):
+        unit, _ = unit_with()
+        unit.online = True
+        unit.box.reply(P.GET_BOX_STATE, frame(P.GET_BOX_STATE, bytes.fromhex("1b2b0200")))
+        assert unit.read_box_status() == P.ST_OK
+        assert (unit.temperature, unit.humidity) == (27, 43)
+
+    def test_short_reply_keeps_last_reading(self):
+        unit, _ = unit_with()
+        unit.online = True
+        unit.temperature, unit.humidity = 20, 50
+        unit.box.reply(P.GET_BOX_STATE, frame(P.GET_BOX_STATE, b"\x1b"))
+        assert unit.read_box_status() == P.ST_OK
+        assert (unit.temperature, unit.humidity) == (20, 50)
 
     def test_no_reply(self):
         unit, _ = unit_with()
         unit.box.default_ok = False
         assert unit.read_box_status() is None
         assert unit.box_status is None
+        assert (unit.temperature, unit.humidity) == (None, None)
 
 
 class TestAfcCFSClearLatchedError:
@@ -2632,6 +2665,7 @@ class TestAfcCFSPoll:
                     lambda req: frame(P.GET_FILAMENT_SENSOR_STATE,
                                       b"\x01" if req.data == b"\x00" else b"\x02"))
         unit.box.reply(P.GET_BUFFER_STATE, frame(P.GET_BUFFER_STATE, b"\x00"))
+        unit.box.reply(P.GET_BOX_STATE, frame(P.GET_BOX_STATE, bytes.fromhex("1b2b0000")))
         return unit, lanes
 
     def test_skipped_while_a_box_runs_a_sequence(self):
@@ -2666,10 +2700,12 @@ class TestAfcCFSPoll:
         assert unit._poll(500.0) == unit.reactor.monotonic() + 1.0
         assert unit.box.keys() == [
             (1, P.CMD_ONLINE_CHECK, b""),
+            (1, P.GET_BOX_STATE, b""),
             (1, P.GET_FILAMENT_SENSOR_STATE, b"\x00"),
             (1, P.GET_FILAMENT_SENSOR_STATE, b"\x01"),
             (1, P.GET_BUFFER_STATE, b""),
         ]
+        assert (unit.temperature, unit.humidity) == (27, 43)
         assert set(quiet) == {True}
         assert unit._quiet_requests is False
         assert unit._last_heartbeat == 500.0
@@ -2699,6 +2735,8 @@ class TestAfcCFSPoll:
         unit._last_heartbeat = 499.0
         unit._poll(500.0)
         assert P.CMD_ONLINE_CHECK not in unit.box.fns()
+        assert P.GET_BOX_STATE not in unit.box.fns()
+        assert (unit.temperature, unit.humidity) == (None, None)
 
     def test_heartbeat_interval_while_printing(self):
         unit, _ = self._unit()
@@ -5107,7 +5145,7 @@ class TestAfcCFSCmdAfcCfsStatus:
         unit.box.on(P.GET_FILAMENT_SENSOR_STATE,
                     lambda req: frame(P.GET_FILAMENT_SENSOR_STATE, sensor_banks[req.data]))
         unit.box.reply(P.GET_BUFFER_STATE, frame(P.GET_BUFFER_STATE, b"\x01"))
-        unit.box.reply(P.GET_BOX_STATE, frame(P.GET_BOX_STATE))
+        unit.box.reply(P.GET_BOX_STATE, frame(P.GET_BOX_STATE, bytes.fromhex("1b2b0200")))
         unit.box.reply(P.GET_MEASURING_WHEEL, frame(P.GET_MEASURING_WHEEL,
                                                     bytes.fromhex("c5afa071")))
         return unit, made
@@ -5131,6 +5169,8 @@ class TestAfcCFSCmdAfcCfsStatus:
             "  buffer: full",
             "  measuring wheel: -5620.06 mm",
             "  cutter sensor: not configured",
+            "  temperature: 27 C",
+            "  humidity: 43 %",
             "  link: tx 0 rx 0 timeouts 0 crc errors 0",
             "  trace: off (set trace_file to enable)",
             "  lane1 -> slot A: present, tag: PLA, #E7A18E, 1000 g",
@@ -5158,6 +5198,7 @@ class TestAfcCFSCmdAfcCfsStatus:
             "  measuring wheel: ?",
             "  cutter sensor: not configured",
         ]
+        assert lines[9:11] == ["  temperature: ?", "  humidity: ?"]
         assert lines[-1] == "  lane1 -> slot A: empty"
 
     def test_matching_box_uid_has_no_note(self):
@@ -5378,6 +5419,7 @@ class TestAfcCFSGetStatus:
         unit.connected_mask = 0b0001
         unit.buffer_state = P.BUFFER_MIDDLE
         unit.box_status = P.ST_EXTRUDE_ERR8
+        unit.temperature, unit.humidity = 27, 43
         unit.present_last = {"lane1": True, "lane2": None}
         unit.load_reports = {"lane1": {"slot": "A", "result": "loaded"}}
         unit.lane_tags = {"lane2": None}
@@ -5386,7 +5428,8 @@ class TestAfcCFSGetStatus:
         assert status["cfs"] == {
             "online": True, "box_addr": 1, "version": "113500", "material_mask": 3,
             "connected_mask": 1, "buffer_state": 0, "box_status": "EXTRUDE_ERR8",
-            "cutter_sensor": None, "trace": "/tmp/cfs_trace.jsonl",
+            "temperature": 27, "humidity": 43, "cutter_sensor": None,
+            "trace": "/tmp/cfs_trace.jsonl",
             "lanes": {
                 "lane1": {"slot": "A", "present": True,
                           "last_load": {"slot": "A", "result": "loaded"}, "tag": None},
@@ -5402,6 +5445,7 @@ class TestAfcCFSGetStatus:
         unit.cutter_sensor_state = True
         cfs = unit.get_status()["cfs"]
         assert (cfs["box_status"], cfs["cutter_sensor"], cfs["trace"]) == (None, True, None)
+        assert (cfs["temperature"], cfs["humidity"]) == (None, None)
 
 
 class TestLoadConfigPrefix:
