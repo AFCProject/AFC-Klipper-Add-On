@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12-01-2026]
+### Added
+- `variable_part_cooling_only_cool_poop` in `_AFC_POOP_VARS`. When True with `part_cooling_fan`,
+  Poop keeps the fan off while extruding and runs it only during `purge_cool_time`.
+
 ## [11-28-2026]
 ### Fixed
 - Park and Poop skip the safe-Y approach (`safe_loc_y`) when already at the target XY and
