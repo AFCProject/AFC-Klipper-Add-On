@@ -1298,6 +1298,17 @@ class TestAfcACEOnAceReconnect:
 
         assert ("afc_ace:connected", (unit, True)) in unit.printer.events
 
+    def test_clears_unconfirmed_inserts(self):
+        """Regression test: a lane staged just before the reset, still pending
+        its settle poll in _unconfirmed_inserts, must not survive the reconnect
+        to read as a confirmed-then-removed insert on the post-reset false empty."""
+        unit = ace_p1_unit("lane1")
+        unit._unconfirmed_inserts.add("lane1")
+
+        unit._on_ace_reconnect()
+
+        assert unit._unconfirmed_inserts == set()
+
 
 class TestAfcACEResyncAssistAfterReconnect:
     def test_operation_active_only_reapplies_feed_check(self):
@@ -3727,14 +3738,51 @@ class TestAfcACEEjectLane:
 
 
 class TestAfcACEEjectLaneInner:
-    """_eject_lane_inner is _eject_lane_checked's and eject_lane's shared body,
-    independent of the operation-flag cleanup _eject_lane_checked wraps it with;
-    its return-value/logging behavior is already covered via those callers'
-    own tests above, so this covers the one thing unique to calling it
-    directly."""
+    """_eject_lane_inner is _eject_lane_checked's and eject_lane's shared body.
+    Its return value is what both callers surface, so each branch is verified
+    here directly rather than only through 100% line coverage via a caller."""
     _unit = staticmethod(TestAfcACEEjectLane._unit)
     UNWIND = TestAfcACEEjectLane.UNWIND
     UNWIND_LOG = TestAfcACEEjectLane.UNWIND_LOG
+
+    def test_returns_true_on_success(self):
+        unit, lane, wire = self._unit()
+
+        assert unit._eject_lane_inner(lane, gcmd=make_gcmd()) is True
+
+        assert wire.moves() == [self.UNWIND]
+        assert lane.loaded_to_hub is False
+        assert unit.logger.messages == [self.UNWIND_LOG]
+
+    def test_returns_false_when_not_connected(self):
+        unit, lane, wire = self._unit()
+        unit._ace.connected = False
+
+        assert unit._eject_lane_inner(lane, gcmd=make_gcmd()) is False
+
+        assert wire.moves() == []
+        assert lane.loaded_to_hub is True
+        assert unit.logger.messages == []
+
+    def test_returns_false_on_exception(self):
+        unit, lane, wire = self._unit()
+        wire.fail("unwind_filament", RuntimeError("bad"))
+
+        assert unit._eject_lane_inner(lane, gcmd=make_gcmd()) is False
+
+        assert lane.loaded_to_hub is True
+        assert unit.logger.messages == [
+            self.UNWIND_LOG, ("error", "ACE eject failed for lane3: bad")]
+
+    def test_returns_false_when_retract_does_not_complete(self):
+        unit, lane, wire = self._unit()
+        unit._wait_for_feed_complete = Recorder(result=False)
+
+        assert unit._eject_lane_inner(lane, gcmd=make_gcmd()) is False
+
+        assert lane.loaded_to_hub is True
+        assert unit.logger.messages == [
+            self.UNWIND_LOG, ("error", "ACE eject failed for lane3: retract did not complete")]
 
     def test_leaves_a_flag_another_operation_holds(self):
         unit, lane, wire = self._unit(operation_active=True)
@@ -3744,6 +3792,41 @@ class TestAfcACEEjectLaneInner:
         assert wire.moves() == [self.UNWIND]
         assert unit._operation_active is True
         assert unit.logger.messages == [self.UNWIND_LOG]
+
+
+class TestAfcACEEjectLaneChecked:
+    """_eject_lane_checked wraps _eject_lane_inner (covered independently above)
+    with the operation-flag cleanup eject_lane and the hub calibration wizard
+    both need. This covers that wrapping on its own, independent of either
+    caller's own tests."""
+    _unit = staticmethod(TestAfcACEEjectLane._unit)
+    UNWIND = TestAfcACEEjectLane.UNWIND
+    UNWIND_LOG = TestAfcACEEjectLane.UNWIND_LOG
+
+    def test_returns_true_on_success(self):
+        unit, lane, wire = self._unit()
+
+        assert unit._eject_lane_checked(lane, gcmd=make_gcmd()) is True
+
+        assert wire.moves() == [self.UNWIND]
+
+    def test_returns_false_on_failure(self):
+        unit, lane, wire = self._unit()
+        wire.fail("unwind_filament", RuntimeError("bad"))
+
+        assert unit._eject_lane_checked(lane, gcmd=make_gcmd()) is False
+
+    def test_clears_a_flag_this_operation_holds_unlike_inner(self):
+        """Independent coverage distinguishing this from _eject_lane_inner:
+        unlike inner, checked's finally unconditionally clears the operation
+        flag even though nothing here actually held it for a prior step."""
+        unit, lane, wire = self._unit(operation_active=True)
+        unit._prev_states_stale = False
+
+        assert unit._eject_lane_checked(lane, gcmd=make_gcmd()) is True
+
+        assert unit._operation_active is False
+        assert unit._prev_states_stale is True
 
 
 class TestAfcACELaneMove:

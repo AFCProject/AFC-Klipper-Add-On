@@ -700,9 +700,12 @@ class afcACE(afcUnit):
             self.logger.info("ACE reconnected, re-establishing feed assist for the active lane")
         self._feed_assist_active.clear()
         # After a reset the unit reports slots 'empty' for several polls, so force
-        # a re-baseline to avoid a false runout on a still-present spool.
+        # a re-baseline to avoid a false runout on a still-present spool. A lane
+        # staged just before the reset, still pending its settle poll, would
+        # otherwise read as a confirmed-then-removed insert on that false empty.
         self._prev_states_stale = True
         self._empty_since.clear()
+        self._unconfirmed_inserts.clear()
         # Defer off the reconnect/serial path so the ACE acks don't block it.
         self.afc.reactor.register_callback(self._resync_assist_after_reconnect)
         # The reset also undid any setup listeners made (AFC_ACE2_rfid's
