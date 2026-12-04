@@ -1987,10 +1987,13 @@ class afcACE(afcUnit):
                             "default_color": getattr(self.afc, "default_color", None),
                         })
 
-                # Assume filament staged at hub on startup
+                # A V1 unit preloads a fresh spool to the hub itself, so its ready slot
+                # is staged. The ACE 2 is staged only by prep_post_load, and the saved
+                # loaded_to_hub already says whether that happened.
                 if (not cur_lane.tool_loaded
                     and not cur_lane.loaded_to_hub):
-                    if cur_lane.load_to_hub:
+                    if (cur_lane.load_to_hub
+                        and self._preloads_to_hub_on_insert):
                         cur_lane.loaded_to_hub = True
                         self._set_hub_state(cur_lane, True)
 

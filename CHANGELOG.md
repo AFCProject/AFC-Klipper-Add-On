@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [12-01-2026]
 ### Fixed
+- ACE 2 PREP no longer marks a lane staged at the hub just because its slot reads `ready`. Only a V1 unit
+  preloads a fresh spool to the hub itself; on the ACE 2 a spool that was inserted but never staged came up with
+  `load` true, and a tool load from it fed only the bowden length.
 - An ACE lane whose spool was pulled back out while AFC was still staging it after the insert, or while the unit was busy
   with its own insert cycle, stayed `Loaded` over an empty slot until restart. The next settled poll that reads the
   slot empty now runs the normal removal for that lane.
