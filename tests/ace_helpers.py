@@ -1363,8 +1363,8 @@ class AceToolhead:
     (extruder(name)), so get_extruder() returns the same object on every call,
     as Klipper's does, and AFCLane.activate_toolhead_extruder's identity check
     works. set_extruder (a Hook) makes the given extruder active;
-    flush_step_generation is a Recorder. active_extruder=None makes
-    get_extruder raise.
+    flush_step_generation and wait_moves are Recorders. active_extruder=None
+    makes get_extruder raise.
     """
 
     def __init__(self, active_extruder: Optional[str] = "extruder") -> None:
@@ -1374,6 +1374,7 @@ class AceToolhead:
         self.active_extruder = active_extruder
         self.extruders: Dict[str, _AceToolheadExtruder] = {}
         self.flush_step_generation = Recorder()
+        self.wait_moves = Recorder()
         self.set_extruder = Hook(self._set_extruder)
 
     def extruder(self, name: str) -> _AceToolheadExtruder:
