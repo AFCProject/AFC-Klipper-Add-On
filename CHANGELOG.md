@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LANE_UNLOAD` and `AFC_ACE_LANE_RESET` on an ACE lane that is neither staged nor in the toolhead, over an empty
   slot, now unload the lane without moving. They used to unwind the full eject length against an empty slot, and
   `AFC_ACE_LANE_RESET` left the lane `Loaded`.
+### Added
+- `variable_part_cooling_only_cool_poop` in `_AFC_POOP_VARS`. When True with `part_cooling_fan`,
+  Poop keeps the fan off while extruding and runs it only during `purge_cool_time`.
 
 ## [11-28-2026]
 ### Fixed
