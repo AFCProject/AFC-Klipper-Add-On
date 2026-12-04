@@ -461,8 +461,35 @@ class TestRunScript:
     `self.gcode.run_script_from_command`, regardless of the gcode mutex's
     state; the literal `"force_acquire"` still goes through
     `self.gcode.run_script` directly even here, since its whole point is to
-    never depend on Kalico's run_script_from_command capability.
+    never depend on Kalico's run_script_from_command capability. The literal
+    `"sub_command"` always borrows via `run_script_from_command` instead,
+    unconditionally, since the caller guarantees the mutex is already held by
+    its own enclosing synchronous gcode context.
     """
+
+    def test_sub_command_always_borrows_regardless_of_mutex_state(self):
+        """Uses _rsfc_accepts_gcmd=True, not the class's False default: with it
+        False, removing the sub_command check would fall through to the same
+        run_script_from_command call via the final else, so the assertions
+        below wouldn't actually distinguish the branch. With it True, removing
+        the check would instead route "sub_command" into the elif as if it
+        were a real gcmd and crash calling .run_script on a plain string,
+        so this call pattern can only come from the sub_command branch itself.
+        Checked at both mutex states to prove sub_command's dispatch never
+        consults the mutex at all, unlike every other gcmd value."""
+        obj = _make_afc()
+        obj._rsfc_accepts_gcmd = True
+
+        obj.gcode.get_mutex.return_value.test.return_value = False
+        obj.run_script("CANCEL_PRINT", gcmd="sub_command")
+        obj.gcode.run_script_from_command.assert_called_once_with("CANCEL_PRINT")
+        obj.gcode.run_script.assert_not_called()
+
+        obj.gcode.run_script_from_command.reset_mock()
+        obj.gcode.get_mutex.return_value.test.return_value = True
+        obj.run_script("CANCEL_PRINT", gcmd="sub_command")
+        obj.gcode.run_script_from_command.assert_called_once_with("CANCEL_PRINT")
+        obj.gcode.run_script.assert_not_called()
 
     def test_real_gcmd_and_new_kalico_uses_gcmd_run_script(self):
         obj = _make_afc()

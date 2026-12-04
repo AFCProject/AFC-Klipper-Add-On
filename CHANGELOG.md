@@ -10,14 +10,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Creality CFS box temperature and humidity: shown in `AFC_CFS_STATUS` and unit status, and
   available as a `[temperature_sensor]` with `sensor_type: aht2x` and `cfs_unit`, so Fluidd and
   Mainsail show both.
+## [12-01-2026]
+### Added
+- `variable_part_cooling_only_cool_poop` in `_AFC_POOP_VARS`. When True with `part_cooling_fan`,
+  Poop keeps the fan off while extruding and runs it only during `purge_cool_time`.
 
 ## [11-28-2026]
 ### Fixed
 - Park and Poop skip the safe-Y approach (`safe_loc_y`) when already at the target XY and
   X and Y are homed. Poop still exits to `safe_loc_y` after purging.
+- ACE no longer breaks filament during tip forming and is more reactive to forwards/backwards moves during tip forming and toolhead cutting.
+
+### Added
+- Moving back afc bowden length + `hub_clear_move_dis` to make sure hub is really cleared when not using a sensor
 - ACE lane calibration for a lane with a hub sensor failed once load_to_hub staged it right after prep. Calibrating that lane (or "All lanes") now ejects the selected lane(s), prompts to fully remove and reinsert filament, then runs calibration once Continue is pressed.
 - `AFC_TOOL_STN_CALIBRATION` now starts measuring where the load stops after the `tool_end` sensor triggers when the lane's full load steps to it (standard load path with `pin_tool_end`), matching where that load starts `tool_stn`. It previously started at the `tool_start` sensor, so the saved `tool_stn` was too long by the `tool_end` load steps. (#935)
 - `AFC_TOOL_STN_CALIBRATION` now keeps the buffer off from the gear load until calibration ends, as a full load does until its `tool_stn` move is done. With the buffer on, its multiplier changed how far the lane pushed the tip before the extruder gears gripped it, so the measured `tool_stn` depended on the buffer's state (with `pin_tool_end`, the load could stop a step early; with `pin_tool_start` only, the first jog moves would overshoot). (#935)
+- A Spoolman spool rejected for its remaining weight no longer erases a `FILAMENT_ID` set with
+  `SET_FILAMENT_INFO` while its lookup was pending.
+- Clearing or ejecting a lane drops its pending Spoolman lookup, so the lookup cannot put the old
+  spool and its `filament_id` back on the lane.
+
+### Added
+- Ability to turn on having AFC display a prompt to allow the user to select which lane goes with the correct T(n) macro when more than 4 of its T(n) mappings changed and user started print from printers screen or Snapmaker orca. Enabled with `u1_outside_map_enable: True` in AFC.cfg 
 
 ## [11-27-2026]
 ### Added
