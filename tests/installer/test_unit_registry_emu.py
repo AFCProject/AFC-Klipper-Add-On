@@ -338,12 +338,13 @@ class TestTheCompleteRegistry:
             "ViViD",
             "EMU",
             "Creality CFS",
+            "BMCU",
         ]
 
     def test_keys_are_the_unit_keys(self) -> None:
         assert [u.key for u in UNIT_TYPES] == [
             "BoxTurtle_4Lane", "BoxTurtle_8Lane", "NightOwl", "HTLF", "Claymore",
-            "QuattroBox", "OpenAMS", "ACE", "ViViD", "EMU", "CFS",
+            "QuattroBox", "OpenAMS", "ACE", "ViViD", "EMU", "CFS", "BMCU",
         ]
 
     def test_only_vivid_and_cfs_lack_additional_unit_buffer_support(self) -> None:

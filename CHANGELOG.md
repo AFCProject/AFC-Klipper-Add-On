@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12-04-2026]
+### Added
+- Added support for the BMCU running the BMCU-Klipper firmware 1.0.4 as the `AFC_BMCU` unit type. AFC talks to the
+  firmware over the BMCU's serial port and needs no Klipper MCU or steppers for it. It includes the installer entry,
+  the `templates/AFC_BMCU_1.cfg` template and the `AFC_BMCU_STATUS`, `AFC_BMCU_CALIBRATE_BUFFER`,
+  `AFC_BMCU_CALIBRATE_CANCEL`, `AFC_BMCU_CLEAR_LANE`, `AFC_BMCU_SET_LANE_AT_HEAD`, `AFC_BMCU_SET_MERGER_DIST` and
+  `AFC_BMCU_STOP` commands. `CALIBRATE_AFC LANE=<lane>` measures a lane's `dist_hub`, the distance from the BMCU to
+  the merger.
+- On a Snapmaker U1 head (`u1_filament_sensor_name`), BMCU lanes load and unload the way BMCU-Klipper's
+  `snapmaker_u1` preset does.
+
 ## [11-28-2026]
 ### Fixed
 - Park and Poop skip the safe-Y approach (`safe_loc_y`) when already at the target XY and

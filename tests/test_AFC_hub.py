@@ -317,6 +317,18 @@ class TestHandleReady:
         hub.lanes = {"lane1": lane}
         hub.handle_ready()  # should not raise, lane is skipped via continue
 
+    def test_virtual_hub_skips_bmcu_lanes(self):
+        # A BMCU lane's load sensor is read by the BMCU and reported over serial, so the lane
+        # has no load pin. It is in SENSORLESS_UNITS, so the virtual hub does not report it.
+        hub = _make_hub(switch_pin="virtual")
+        lane = MagicMock()
+        lane.fullname = "AFC_lane lane1"
+        lane.load = None
+        lane.prep = MagicMock()
+        lane.unit_obj.type = "BMCU"
+        hub.lanes = {"lane1": lane}
+        hub.handle_ready()  # should not raise, lane is skipped via continue
+
     def test_virtual_hub_no_error_when_prep_is_none(self):
         # Condition is `lane.load is None and lane.prep is not None`. With
         # load missing but prep also None, the second operand alone must be
