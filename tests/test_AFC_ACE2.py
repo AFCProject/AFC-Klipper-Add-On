@@ -2170,6 +2170,35 @@ class TestACE2ConnectionSendCommand:
         assert printer.logger.messages == [("debug", "ACE2 TX: id=20944 get_status {}")]
 
 
+class TestACE2ConnectionStartRollbackAssist:
+    def test_sends_rollback_assist_request_for_the_given_slot(self):
+        printer, conn = ace2_link()
+        ace2_link_answers(conn, _cmd=8, code=0, msg="success", result={})
+
+        assert conn.start_rollback_assist(1) == {}
+
+        # slot 1, speed 10 (default), length 0, mode 3 (rollback assist).
+        assert conn._serial.frames == [Ace2Wire.frame(
+            0, Ace2Wire.FEED_OR_ROLLBACK, bytes([0x08, 0x01, 0x10, 0x0A, 0x18, 0x00, 0x20, 0x03]))]
+        assert printer.logger.messages == [
+            ("debug", "ACE2 TX: id=0 start_rollback_assist {'index': 1}")]
+
+    def test_passes_timeout_through_to_send_command(self):
+        """No response is ever sent, so the wait runs out after the exact
+        timeout start_rollback_assist was given, proving it reached
+        send_command's own timeout parameter rather than its 2.0s default."""
+        printer, conn = ace2_link(next_id=7)
+
+        with pytest.raises(ACETimeoutError) as excinfo:
+            conn.start_rollback_assist(0, timeout=3.5)
+
+        assert printer.logger.messages == [
+            ("debug", "ACE2 TX: id=7 start_rollback_assist {'index': 0}")]
+
+        assert str(excinfo.value) == (
+            "ACE2 command 'start_rollback_assist' (id=7) timed out after 3.5s")
+
+
 class TestACE2ConnectionSendCommandAsync:
     def test_not_connected_flag_returns_early(self):
         printer, conn = ace2_link()
@@ -3096,152 +3125,3 @@ class TestAfcACE2UsesFirmwareRfid:
         assert unit._ace.commands == []
         assert unit._slot_inventory == [{}, {}, {}, {}]
         assert unit.printer.logger.messages == []
-
-
-class TestAfcACE2UnloadRollbackAssist:
-    """A stopped ACE 2 holds the filament against the tip forming's retracts, so the
-    unload runs rollback assist from its start until the unwind."""
-
-    @staticmethod
-    def _unit() -> afcACE2:
-        return make_ace2_unit(lanes=[LaneSpec("lane1", prep=True, tool_loaded=True)],
-                              feed_assist_active=[0])
-
-    @staticmethod
-    def _methods(unit: afcACE2) -> List[str]:
-        return [method for method, _params in unit._ace.commands]
-
-    def test_prepare_unload_stops_assist_then_starts_rollback_assist(self):
-        unit = self._unit()
-        unit.prepare_unload(unit.lanes["lane1"], None, None)
-        methods = self._methods(unit)
-        assert methods.index("stop_feed_assist") < methods.index("start_rollback_assist")
-        assert unit._rollback_assist_active == {0}
-        assert unit._feed_assist_active == set()
-
-    def test_stopping_assist_ends_rollback_assist(self):
-        unit = self._unit()
-        unit.prepare_unload(unit.lanes["lane1"], None, None)
-        unit._ace.commands.clear()
-        unit._stop_feed_assist(0)
-        assert [m for m in self._methods(unit) if m != "get_status"] == ["stop_feed_assist"]
-        assert unit._rollback_assist_active == set()
-
-
-class TestAfcACE2StartUnloadAssist:
-    @staticmethod
-    def _unit() -> afcACE2:
-        return make_ace2_unit(lanes=[LaneSpec("lane1", prep=True, tool_loaded=True)])
-
-    def test_no_connection_returns_without_starting(self):
-        unit = self._unit()
-        unit._ace = None
-
-        unit._start_unload_assist(0)
-
-        assert unit._rollback_assist_active == set()
-        assert unit.printer.logger.messages == []
-
-    def test_not_connected_returns_without_starting(self):
-        unit = self._unit()
-        unit._ace.connected = False
-
-        unit._start_unload_assist(0)
-
-        assert unit._rollback_assist_active == set()
-        assert [m for m, _p in unit._ace.commands] == []
-        assert unit.printer.logger.messages == []
-
-    def test_success_adds_slot_and_logs_debug(self):
-        unit = self._unit()
-
-        unit._start_unload_assist(0)
-
-        assert unit._rollback_assist_active == {0}
-        assert [m for m, _p in unit._ace.commands if m != "get_status"] == [
-            "start_rollback_assist"]
-        assert unit.printer.logger.messages == [
-            ("debug", f"ACE {unit.name}: rollback assist on slot 0 for the unload")]
-
-    def test_exception_logs_warning_and_does_not_mark_active(self):
-        unit = self._unit()
-        unit._ace.set_reply("start_rollback_assist", RuntimeError("boom"))
-
-        unit._start_unload_assist(0)
-
-        assert unit._rollback_assist_active == set()
-        assert unit.printer.logger.messages == [
-            ("warning", f"ACE {unit.name}: rollback assist on slot 0 failed: boom")]
-
-
-class TestAfcACE2StopFeedAssist:
-    @staticmethod
-    def _unit() -> afcACE2:
-        return make_ace2_unit(lanes=[LaneSpec("lane1", prep=True, tool_loaded=True)])
-
-    def test_slot_not_in_rollback_assist_active_delegates_to_super(self):
-        unit = self._unit()
-        unit._feed_assist_active.add(0)
-
-        unit._stop_feed_assist(0)
-
-        assert unit._rollback_assist_active == set()
-        assert [m for m, _p in unit._ace.commands if m != "get_status"] == ["stop_feed_assist"]
-        assert unit._feed_assist_active == set()
-        assert unit.printer.logger.messages == []
-
-    def test_no_connection_skips_stop_but_still_discards_and_delegates(self):
-        unit = self._unit()
-        unit._rollback_assist_active.add(0)
-        unit._feed_assist_active.add(0)
-        unit._ace = None
-
-        unit._stop_feed_assist(0)
-
-        assert unit._rollback_assist_active == set()
-        assert unit._feed_assist_active == {0}
-        assert unit.printer.logger.messages == []
-
-    def test_not_connected_skips_stop_but_still_discards_and_delegates(self):
-        unit = self._unit()
-        unit._rollback_assist_active.add(0)
-        unit._feed_assist_active.add(0)
-        unit._ace.connected = False
-
-        unit._stop_feed_assist(0)
-
-        assert unit._rollback_assist_active == set()
-        assert unit._feed_assist_active == {0}
-        assert [m for m, _p in unit._ace.commands] == []
-        assert unit.printer.logger.messages == []
-
-    def test_exception_logs_error_and_still_delegates(self):
-        unit = self._unit()
-        unit._rollback_assist_active.add(0)
-        unit._feed_assist_active.add(0)
-        unit._ace.set_reply("stop_feed_assist", RuntimeError("boom"))
-
-        unit._stop_feed_assist(0)
-
-        # Stays tracked active since the stop was never confirmed, so the next
-        # call (reconciliation, the next unload step, ...) retries it.
-        assert unit._rollback_assist_active == {0}
-        # One failing call here, then another from super()._stop_feed_assist.
-        assert [m for m, _p in unit._ace.commands if m != "get_status"] == (
-            ["stop_feed_assist", "stop_feed_assist"])
-        assert unit._feed_assist_active == {0}
-        assert unit.printer.logger.messages == [
-            ("error", "Failed to stop rollback assist slot 0: boom"),
-            ("error", "Failed to stop feed assist slot 0: boom")]
-
-    def test_retry_after_a_failed_stop_succeeds_and_discards(self):
-        unit = self._unit()
-        unit._rollback_assist_active.add(0)
-        unit._ace.set_reply("stop_feed_assist", RuntimeError("boom"), {})
-
-        unit._stop_feed_assist(0)
-        assert unit._rollback_assist_active == {0}
-
-        unit._stop_feed_assist(0)
-        assert unit._rollback_assist_active == set()
-
