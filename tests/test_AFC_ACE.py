@@ -2161,6 +2161,9 @@ class TestAfcACESyncSlotStates:
         return calls
 
     def test_spool_pulled_while_insert_stages_is_unloaded(self):
+        """Regression test: an insert that never settled before the spool left
+        again must be cleared quietly, not through handle_load_runout(False),
+        which checks global print state and could pause an unrelated print."""
         unit, lane, _ = self._unit(prev_ready=False, status=AFCLaneState.NONE)
         calls = self._stage_on_insert(unit, lane, polls_while_staging=(self._hw("empty"),))
 
@@ -2170,7 +2173,7 @@ class TestAfcACESyncSlotStates:
         unit._sync_slot_states(self._hw("empty"), gcmd="callback")
         unit._sync_slot_states(self._hw("empty"), gcmd="callback")
 
-        assert calls == [True, False]
+        assert calls == [True]
         assert lane.status == AFCLaneState.NONE
         assert lane.prep_state is False
         assert lane.loaded_to_hub is False
@@ -2182,10 +2185,16 @@ class TestAfcACESyncSlotStates:
         unit._sync_slot_states(self._hw("ready"), gcmd="callback")
         unit._sync_slot_states(self._hw("ready"), gcmd="callback")
         unit._sync_slot_states(self._hw("empty", unit_status="busy"), gcmd="callback")
+        # The busy poll alone must not dispatch removal: if the busy guard
+        # regressed, this would already show calls == [True, False] and the
+        # lane reset to NONE here, with the later idle polls just repeating
+        # a no-op and masking the regression.
+        assert calls == [True]
+        assert lane.status == AFCLaneState.LOADED
         unit._sync_slot_states(self._hw("empty"), gcmd="callback")
         unit._sync_slot_states(self._hw("empty"), gcmd="callback")
 
-        assert calls == [True, False]
+        assert calls == [True]
         assert lane.status == AFCLaneState.NONE
 
     def test_insert_confirmed_ready_then_staging_resync_is_not_a_removal(self):
@@ -2352,6 +2361,57 @@ class TestAfcACESyncSlotStates:
 
         assert lane.status == AFCLaneState.LOADED
         assert lane.tool_loaded is True
+
+
+class TestAfcACEOperation:
+    def test_clears_the_stale_loaded_empty_timer_on_entry(self):
+        """Regression test: a genuine `ready` reading during an operation is
+        dropped by the heartbeat gate and can never restart the timer, so the
+        timer is cleared up front instead, when the operation starts."""
+        unit = ace_p1_unit("lane0")
+        unit._empty_since = {"lane0": 100.0, "lane1": 50.0}
+
+        with unit._operation():
+            assert unit._empty_since == {}
+
+        assert unit._empty_since == {}
+
+    def test_restores_previous_operation_active_for_nesting(self):
+        unit = ace_p1_unit("lane0")
+        unit._operation_active = True
+
+        with unit._operation():
+            assert unit._operation_active is True
+
+        assert unit._operation_active is True
+
+    def test_sets_operation_active_false_when_not_nested(self):
+        unit = ace_p1_unit("lane0")
+
+        with unit._operation():
+            assert unit._operation_active is True
+
+        assert unit._operation_active is False
+
+    def test_marks_prev_states_stale_on_exit(self):
+        unit = ace_p1_unit("lane0")
+        unit._prev_states_stale = False
+
+        with unit._operation():
+            pass
+
+        assert unit._prev_states_stale is True
+
+    def test_marks_prev_states_stale_even_on_exception(self):
+        unit = ace_p1_unit("lane0")
+        unit._prev_states_stale = False
+
+        with pytest.raises(RuntimeError, match="boom"):
+            with unit._operation():
+                raise RuntimeError("boom")
+
+        assert unit._operation_active is False
+        assert unit._prev_states_stale is True
 
 
 class TestAfcACEDispatchLoadRunout:
@@ -2822,6 +2882,49 @@ class TestAfcACEOnFilamentInsert:
             "color_converter": None,
             "afc_defaults": {"default_material_type": None, "default_color": None}})]
         assert unit.logger.messages == [("debug", "ACE Ace_1: slot 0 get_filament_info -> {}")]
+
+
+class TestAfcACEUnloadLaneWithEmptySlot:
+    """Direct coverage of _unload_lane_with_empty_slot, independent of the
+    slot-sync and eject callers that already reach it: specifically the
+    remember_spool distinction those callers' own tests don't check."""
+    def test_clears_the_spool_assignment_when_remember_spool_is_off(self):
+        unit = ace_p1_unit(LaneSpec("lane0", prep=True, load=True))
+        lane = unit.lanes["lane0"]
+        lane.remember_spool = False
+        lane.spool_id = 5
+
+        unit._unload_lane_with_empty_slot(lane, gcmd="callback")
+
+        assert unit.afc.spool.clear_values.calls == [((lane,), {})]
+        assert lane.status == AFCLaneState.NONE
+        assert lane.prep_state is False
+        assert lane.loaded_to_hub is False
+
+    def test_keeps_the_spool_assignment_when_remember_spool_is_on(self):
+        unit = ace_p1_unit(LaneSpec("lane0", prep=True, load=True))
+        lane = unit.lanes["lane0"]
+        lane.remember_spool = True
+        lane.spool_id = 5
+
+        unit._unload_lane_with_empty_slot(lane, gcmd="callback")
+
+        assert unit.afc.spool.clear_values.calls == []
+        assert lane.spool_id == 5
+        assert lane.status == AFCLaneState.NONE
+        assert lane.prep_state is False
+
+    def test_pops_prev_slot_state_and_empty_since_and_saves(self):
+        unit = ace_p1_unit(LaneSpec("lane0", prep=True, load=True))
+        lane = unit.lanes["lane0"]
+        unit._prev_slot_states["lane0"] = True
+        unit._empty_since["lane0"] = 100.0
+
+        unit._unload_lane_with_empty_slot(lane, gcmd="callback")
+
+        assert unit._prev_slot_states["lane0"] is False
+        assert "lane0" not in unit._empty_since
+        assert unit.afc.save_vars.call_count == 1
 
 
 class TestAfcACEOnFilamentRemove:
@@ -3795,7 +3898,7 @@ class TestAfcACEEjectLaneInner:
 
 
 class TestAfcACEEjectLaneChecked:
-    """_eject_lane_checked wraps _eject_lane_inner (covered independently above)
+    """_eject_lane_checked wraps _eject_lane_inner, covered independently above,
     with the operation-flag cleanup eject_lane and the hub calibration wizard
     both need. This covers that wrapping on its own, independent of either
     caller's own tests."""
@@ -5237,13 +5340,13 @@ class TestAfcACECmdCalibrateHubEject:
     def _unit(*, loaded_to_hub: bool = False, tool_loaded: bool = False,
               is_direct: bool = False, eject_result: bool = True) -> afcACE:
         """
-        lane0 on a real hub, pending for the wizard, with _eject_lane_checked
+        lane0 on a real hub, pending for the wizard, with _eject_lane_inner
         mocked so the test only observes whether and how it was called.
 
         :param loaded_to_hub: lane0.loaded_to_hub
         :param tool_loaded: lane0.tool_loaded
         :param is_direct: lane0.is_direct_hub() result
-        :param eject_result: _eject_lane_checked's mocked return value
+        :param eject_result: _eject_lane_inner's mocked return value
         :return afcACE: the unit
         """
         unit = ace_p1_unit(LaneSpec("lane0", prep=True))
@@ -5256,27 +5359,28 @@ class TestAfcACECmdCalibrateHubEject:
         if is_direct:
             lane.is_direct_hub = lambda: True
         unit._pending_hub_calibration_lanes = ["lane0"]
-        unit._eject_lane_checked = Recorder(result=eject_result)
+        unit._eject_lane_inner = Recorder(result=eject_result)
         return unit
 
     def test_no_pending_lanes_responds_and_skips_eject(self):
         unit = ace_p1_unit("lane0")
-        unit._eject_lane_checked = Recorder()
+        unit._eject_lane_inner = Recorder()
         gcmd = make_gcmd()
 
         unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
 
         assert gcmd.messages == [("info", "No lanes selected for hub calibration")]
-        assert unit._eject_lane_checked.calls == []
+        assert unit._eject_lane_inner.calls == []
 
     def test_loaded_to_hub_lane_alone_is_ejected(self):
         unit = self._unit(loaded_to_hub=True)
         lane = unit.lanes["lane0"]
         lane.load_to_hub = True
+        gcmd = make_gcmd()
 
-        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(make_gcmd())
+        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
 
-        assert unit._eject_lane_checked.calls == [((lane,), {})]
+        assert unit._eject_lane_inner.calls == [((lane,), {"gcmd": gcmd})]
         assert unit._hub_calibration_saved_lane_load_to_hub == {"lane0": True}
         assert lane.load_to_hub is False
 
@@ -5284,10 +5388,11 @@ class TestAfcACECmdCalibrateHubEject:
         unit = self._unit(is_direct=True)
         lane = unit.lanes["lane0"]
         lane.load_to_hub = True
+        gcmd = make_gcmd()
 
-        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(make_gcmd())
+        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
 
-        assert unit._eject_lane_checked.calls == [((lane,), {})]
+        assert unit._eject_lane_inner.calls == [((lane,), {"gcmd": gcmd})]
         assert unit._hub_calibration_saved_lane_load_to_hub == {"lane0": True}
         assert lane.load_to_hub is False
 
@@ -5298,7 +5403,7 @@ class TestAfcACECmdCalibrateHubEject:
 
         unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(make_gcmd())
 
-        assert unit._eject_lane_checked.calls == []
+        assert unit._eject_lane_inner.calls == []
         # Not ejected, but staging is still suspended for the reinsert step.
         assert unit._hub_calibration_saved_lane_load_to_hub == {"lane0": True}
         assert lane.load_to_hub is False
@@ -5324,7 +5429,7 @@ class TestAfcACECmdCalibrateHubEject:
 
         unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
 
-        assert unit._eject_lane_checked.calls == []
+        assert unit._eject_lane_inner.calls == []
         assert unit._pending_hub_calibration_lanes == []
         assert unit._hub_calibration_saved_lane_load_to_hub == {}
         # Refused before suspension even starts, so the lane's own value is untouched.
@@ -5344,12 +5449,12 @@ class TestAfcACECmdCalibrateHubEject:
         lane0.loaded_to_hub = True
         lane1.tool_loaded = True
         unit._pending_hub_calibration_lanes = ["lane0", "lane1"]
-        unit._eject_lane_checked = Recorder(result=True)
+        unit._eject_lane_inner = Recorder(result=True)
         gcmd = make_gcmd()
 
         unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
 
-        assert unit._eject_lane_checked.calls == [((lane0,), {})]
+        assert unit._eject_lane_inner.calls == [((lane0,), {"gcmd": gcmd})]
         assert unit._pending_hub_calibration_lanes == []
         assert unit.afc.error.AFC_error.calls == [(
             ("lane1 was loaded to the toolhead while this prompt was open, "
@@ -5368,6 +5473,27 @@ class TestAfcACECmdCalibrateHubEject:
         assert unit.afc.error.AFC_error.calls == [(
             ("Failed to eject lane0 for hub calibration.",), {"pause": False, "gcmd": gcmd})]
 
+    def test_refused_eject_preserves_another_lanes_operation_guard(self):
+        """Regression test: another lane's own operation already holds
+        _operation_active when the wizard's eject here is refused. That flag
+        must still be True afterward, not cleared out from under it."""
+        unit = ace_p1_unit(LaneSpec("lane0", prep=True, load=True))
+        hub = unit.printer.add_hub("real_hub", switch_pin="PA1")
+        lane = unit.lanes["lane0"]
+        lane.hub_obj = hub
+        lane.hub = "real_hub"
+        lane.loaded_to_hub = True
+        unit._pending_hub_calibration_lanes = ["lane0"]
+        AceP1Wire(unit).fail("unwind_filament", RuntimeError("bad"))
+        unit._operation_active = True
+        gcmd = make_gcmd()
+
+        unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
+
+        assert unit._operation_active is True
+        assert unit.afc.error.AFC_error.calls == [(
+            ("Failed to eject lane0 for hub calibration.",), {"pause": False, "gcmd": gcmd})]
+
     def test_eject_failure_reports_already_ejected_lanes(self):
         unit = ace_p1_unit(LaneSpec("lane0", prep=True), LaneSpec("lane1", prep=True))
         hub = unit.printer.add_hub("real_hub", switch_pin="PA1")
@@ -5378,7 +5504,7 @@ class TestAfcACECmdCalibrateHubEject:
             lane.loaded_to_hub = True
         unit._pending_hub_calibration_lanes = ["lane0", "lane1"]
         results = iter([True, False])
-        unit._eject_lane_checked = lambda lane: next(results)
+        unit._eject_lane_inner = lambda lane, gcmd: next(results)
         gcmd = make_gcmd()
 
         unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(gcmd)
@@ -5395,7 +5521,7 @@ class TestAfcACECmdCalibrateHubEject:
 
         unit.cmd_AFC_ACE_CALIBRATE_HUB_EJECT(make_gcmd())
 
-        assert unit._eject_lane_checked.calls == []
+        assert unit._eject_lane_inner.calls == []
         assert unit._hub_calibration_saved_lane_load_to_hub == {}
 
     def test_prompts_to_reinsert_filament(self, monkeypatch):
@@ -8826,6 +8952,23 @@ class TestAfcACECmdAFCACELaneReset:
         assert unit._ace.commands == []
         assert unit.printer.logger.messages == []
 
+    def test_lane_from_another_unit_is_rejected(self):
+        """Regression test: a lane that exists globally but belongs to a
+        different ACE unit must be rejected with the usage message, not
+        ejected/cleared here just because self.afc.lanes has it."""
+        unit = ace_p2_unit("lane1", operation_active=True)
+        other_unit_lane = unit.lanes["lane1"]
+        unit.afc.lanes["lane5"] = other_unit_lane
+        gcmd = make_gcmd(LANE="lane5")
+
+        unit.cmd_AFC_ACE_LANE_RESET(gcmd)
+
+        assert gcmd.messages == [("info", "Usage: AFC_ACE_LANE_RESET LANE=<lane_name>")]
+        # eject_lane never ran, so its operation flag is untouched.
+        assert unit._operation_active is True
+        assert unit._ace.commands == []
+        assert unit.printer.logger.messages == []
+
     def test_ejects_known_lane(self):
         unit = ace_p2_unit(LaneSpec("lane1", prep=True, load=True, values={"dist_hub": 100}),
                            operation_active=True)
@@ -11153,14 +11296,17 @@ class TestAfcACERefreshSlotInventory:
 
 
 class TestAfcACEClearSlotInventory:
-    def test_clears_fields_and_drops_uid(self):
+    def test_clears_fields_and_drops_identity(self):
+        """Regression test: rfid and sku must go too, not just uid, or a
+        removed spool's identity can linger and still read as loaded."""
         unit = ace_p2_unit(inventory={1: {"material": "PLA", "color": [1, 2, 3], "uid": "AA",
-                                          "sku": "S"}})
+                                          "sku": "S", "rfid": 2, "brand": "Acme"}})
 
         unit._clear_slot_inventory(1)
 
-        # Only the identity fields go; the rest of the cache stays.
-        assert unit._slot_inventory[1] == {"material": "", "color": [0, 0, 0], "sku": "S"}
+        # material/color are reset, uid/rfid/sku are dropped entirely, and
+        # brand, the rest of the cache, stays.
+        assert unit._slot_inventory[1] == {"material": "", "color": [0, 0, 0], "brand": "Acme"}
         assert unit.printer.logger.messages == []
 
     def test_out_of_range_noop(self):

@@ -1033,13 +1033,17 @@ class afcACE(afcUnit):
                 and not unit_busy):
                 self._hub_load_suppressed.discard(lane.name)
                 prev_ready = self._prev_slot_states.get(lane.name)
-                if (prev_ready
-                    or (lane.name in self._unconfirmed_inserts
-                        and lane.status == AFCLaneState.LOADED
-                        and not lane.tool_loaded)):
+                if prev_ready:
                     self._unconfirmed_inserts.discard(lane.name)
                     eventtime = self.afc.reactor.monotonic()
                     self._dispatch_load_runout(lane, eventtime, False, gcmd=gcmd)
+                elif (lane.name in self._unconfirmed_inserts
+                      and lane.status == AFCLaneState.LOADED
+                      and not lane.tool_loaded):
+                    # Never settled into a confirmed ready before the spool left
+                    # again, so there's no real runout, just a marker to clear.
+                    self._unconfirmed_inserts.discard(lane.name)
+                    self._unload_lane_with_empty_slot(lane, gcmd=gcmd)
                 elif (prep_done
                       and lane.status == AFCLaneState.LOADED
                       and not lane.tool_loaded
@@ -1582,12 +1586,15 @@ class afcACE(afcUnit):
         watchdog for the duration, so a background poll can't fire a runout, re-
         stage a lane, or re-enable assist against an in-flight feed/unwind.
         Saves/restores the previous flag so nested operations compose, and marks
-        prev-states stale on exit so the next poll re-baselines cleanly.
+        prev-states stale on exit so the next poll re-baselines cleanly. Also
+        clears the stale-loaded-empty timer, since a `ready` reading during the
+        gated window is otherwise lost and can never restart it.
 
         :return Any: a context manager that holds the operation flag
         """
         prev = self._operation_active
         self._operation_active = True
+        self._empty_since.clear()
         try:
             yield
         finally:
@@ -3144,7 +3151,10 @@ class afcACE(afcUnit):
             # already at the gripping point, so it's ejected unconditionally.
             if (lane.is_direct_hub()
                 or lane.loaded_to_hub):
-                if not self._eject_lane_checked(lane):
+                # _eject_lane_inner, not _eject_lane_checked: checked's finally
+                # unconditionally clears _operation_active, which would drop
+                # another lane's own staging guard on a refused unwind here.
+                if not self._eject_lane_inner(lane, gcmd=gcmd):
                     msg = f"Failed to eject {lane_name} for hub calibration."
                     if ejected:
                         msg += (f" {', '.join(ejected)} already ejected and can be recovered "
@@ -4141,11 +4151,13 @@ class afcACE(afcUnit):
         ```
         """
         lane_name = gcmd.get('LANE', '')
+        # self.lanes, not self.afc.lanes: a lane valid on another ACE unit must
+        # not be accepted here.
         if (not lane_name
-            or lane_name not in self.afc.lanes):
+            or lane_name not in self.lanes):
             gcmd.respond_info("Usage: AFC_ACE_LANE_RESET LANE=<lane_name>")
             return
-        cur_lane = self.afc.lanes[lane_name]
+        cur_lane = self.lanes[lane_name]
         self.eject_lane(cur_lane, gcmd=gcmd)
         gcmd.respond_info(f"Lane {lane_name} reset")
 
@@ -5081,8 +5093,11 @@ class afcACE(afcUnit):
         if 0 <= slot < self.SLOTS_PER_UNIT:
             self._slot_inventory[slot]["material"] = ""
             self._slot_inventory[slot]["color"] = [0, 0, 0]
-            # Defensively drop any per-spool UID so a removed spool's can't linger.
+            # Drop any per-spool identity too, so a removed spool can't still
+            # read as loaded elsewhere.
             self._slot_inventory[slot].pop("uid", None)
+            self._slot_inventory[slot].pop("rfid", None)
+            self._slot_inventory[slot].pop("sku", None)
 
     def _reader_sibling_slot(self, slot: int) -> Optional[int]:
         """
