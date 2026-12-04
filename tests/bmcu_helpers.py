@@ -1134,6 +1134,8 @@ class FakeGcmd:
 
 # The command context the tests pass where the unit only hands it on
 GCMD = FakeGcmd()
+# A make_unit value that leaves the option out of the config.
+UNSET = object()
 
 
 # Unit builder
@@ -1206,7 +1208,7 @@ def make_unit(monkeypatch: pytest.MonkeyPatch, lanes: Iterable[Tuple[str, int]] 
 
     :param monkeypatch: pytest monkeypatch
     :param lanes: (name, index) pairs
-    :param values: [AFC_BMCU] options over the serial_port/hub/extruder defaults
+    :param values: [AFC_BMCU] options over the rig's defaults, UNSET to leave one out
     :param connected: connect the unit to a fake BMCU
     :param wire: firmware model for the connection
     :param hub_virtual: the hub's is_virtual_pin result (None: no such method)
@@ -1222,6 +1224,8 @@ def make_unit(monkeypatch: pytest.MonkeyPatch, lanes: Iterable[Tuple[str, int]] 
     afc.function.in_print.return_value = False
     afc.function.is_printing.return_value = False
     afc.post_unload_macro = None
+    afc.park = True
+    afc.park_cmd = "MOVE_TO_DISCARD_FILAMENT_POSITION"
     printer = MockPrinter(afc=afc)
     printer._reactor = reactor
     printer.reactor = reactor
@@ -1240,9 +1244,11 @@ def make_unit(monkeypatch: pytest.MonkeyPatch, lanes: Iterable[Tuple[str, int]] 
     printer._objects["AFC_hub BMCU_1_hub"] = hub
     printer._objects["AFC_extruder extruder"] = extruder
     options: Dict[str, Any] = {"serial_port": "/dev/ttyACM0", "hub": "BMCU_1_hub",
-                               "extruder": "extruder"}
+                               "extruder": "extruder",
+                               "arrival_contact_pct": 98}
     if values:
         options.update(values)
+    options = {key: value for key, value in options.items() if value is not UNSET}
     config = MockConfig(name="AFC_BMCU BMCU_1", printer=printer, values=options)
     unit = afcBMCU(config)
     for name, index in lanes:

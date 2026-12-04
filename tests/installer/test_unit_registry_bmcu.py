@@ -110,8 +110,9 @@ class TestMessage:
         ctx = make_ctx(printer_tree)
         ctx.is_snapmaker = True
         message = unit().message(ctx, UnitSelection(installation_type=BMCU))
-        assert ("- On the Snapmaker U1, set tool_stn: 70 in the [AFC_extruder] the BMCU "
-                "feeds (e2 in the template).") in message
+        assert ("- On the Snapmaker U1, set tool_stn: 50, tool_stn_unload: 120 and "
+                "tool_unload_speed: 10 in the [AFC_extruder] the BMCU feeds (e2 in the "
+                "template).") in message
         assert "/etc/udev/rules.d/99-afc-bmcu.rules:\n" in message
         assert '  SUBSYSTEM=="tty", KERNEL=="ttyUSB*", GROUP="lava", MODE="0660"\n' in message
         assert ('  SUBSYSTEM=="tty", KERNEL=="ttyCH343USB*", GROUP="lava", MODE="0660"\n'

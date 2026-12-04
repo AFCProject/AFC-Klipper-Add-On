@@ -94,10 +94,11 @@ OP_QUERY_S = 1.0
 # The unit's own state file holds the lanes left unretracted across a Klipper restart:
 # {"version": 1, "unretracted": [lane names]}. Shape ported from BMCU-Klipper v1.1.1
 # (bmcu_core/state.py load() and save()); the reads are bounded the way it bounds them.
-# PREP's pull: the firmware's shortest pull-back, and its own limit for a retract, below which
-# the buffer is negative (bmcu_protocol.cpp process_distance_op: below 5 is its buffer limit).
+# PREP's pull: the firmware's shortest pull-back.
 PREP_PULL_MIN_MM = 10.0
-PREP_HELD_BUFFER_PCT = 5
+# The firmware's own limit for a retract (bmcu_protocol.cpp process_distance_op: below 5 is
+# its buffer limit). A buffer under it means the filament is held.
+HELD_BUFFER_PCT = 5
 
 PULL_MAX_MM = 2000.0
 PULL_CONFIRM_MARGIN_MM = 20.0
@@ -135,26 +136,13 @@ GATE_POLL_S = 0.15
 # and how long a resume of following waits for a running operation.
 REST_DELAY_S = 1.0
 RESUME_RETRY_S = 0.5
-# U1 toolhead unload assist (BMCU-Klipper v1.1.1 SnapmakerU1Endpoint.assist_unload).
-U1_UNLOAD_ASSIST_MM = 120.0
-U1_UNLOAD_ASSIST_CHUNK_MM = 5.0
-U1_UNLOAD_ASSIST_FEED = 600.0
-U1_UNLOAD_ASSIST_SETTLE_S = 0.08
-# When the assist cannot clear the head sensor (the strand is past the gears, or a thin strand
-# holds the sensor), the BMCU pulls it out instead. Its buffer under the firmware's retract
-# limit (bmcu_protocol.cpp process_distance_op: below 5) means the filament is held: the
-# unload failed.
-U1_PULL_BUFFER_LIMIT_PCT = 5
+# Toolhead unload assist: the wait for the head sensor after each step, and the least step.
+UNLOAD_ASSIST_SETTLE_S = 0.08
+UNLOAD_ASSIST_MIN_STEP_MM = 1.0
 # U1 head park and coil checks (SnapmakerU1Endpoint.wait_parked_for_prestage, load_ready).
 U1_PARK_POLL_S = 0.05
 U1_COIL_SETTLE_S = 0.1
 U1_SOFT_MATERIALS = ("TPE", "FLEX")
-# A U1 load feeds a distance at a 98 % buffer target until the head sensor triggers
-# (BMCU-Klipper v1.1.1 manager._start_endpoint_arrival_operation).
-U1_ARRIVAL_CONTACT_PCT = 98
-# Snapmaker's move to the purge chute, as BMCU-Klipper runs it (SnapmakerU1Endpoint
-# prepare_load_position, prepare_unload).
-U1_CHUTE_MOVE = "MOVE_TO_DISCARD_FILAMENT_POSITION\nM400"
 # U1 feeder channel states that leave the head's path free (SnapmakerU1Endpoint
 # native_path_status).
 U1_FEEDER_SAFE_STATES = ("", "none", "inited", "wait_insert")
@@ -2168,6 +2156,10 @@ class afcBMCU(afcUnit):
         # Feeding: a load stops when the buffer reaches load_contact_pct (filament meets
         # resistance) or the toolhead sensor triggers, whichever comes first.
         self.load_contact_pct = config.getint("load_contact_pct", 82, minval=55, maxval=98)
+        # Buffer percentage that ends a feed to the head sensor short of it. BMCU-Klipper
+        # feeds a U1 head at 98 (manager._start_endpoint_arrival_operation).
+        self.arrival_contact_pct = config.getint("arrival_contact_pct", self.load_contact_pct,
+                                                 minval=55, maxval=98)
         self.feed_timeout = config.getfloat("feed_timeout", 100.0, minval=1.0, maxval=300.0)
         # Extra distance a load may feed past the configured lengths before it is called
         # a failure to reach the toolhead.
@@ -3892,7 +3884,7 @@ class afcBMCU(afcUnit):
                 self._mark_strand_loaded(lane)
             else:
                 self._mark_strand_unloaded(lane)
-        if end < PREP_HELD_BUFFER_PCT:
+        if end < HELD_BUFFER_PCT:
             self._console(f"{lane.name} is held by the gears of {lane.extruder_obj.name}; "
                           "marking it loaded")
             self._clear_records(lane)
@@ -4367,7 +4359,7 @@ class afcBMCU(afcUnit):
                       u1_head: bool) -> Dict[str, Any]:
         """
         Feed a lane to its head sensor: on a U1 head a feed of the budget with
-        U1_ARRIVAL_CONTACT_PCT as BMCU-Klipper's U1 load runs it, elsewhere a feed to
+        arrival_contact_pct as BMCU-Klipper's U1 load runs it, elsewhere a feed to
         contact.
 
         Not in BMCU-Klipper, which fails the load here: a feed the buffer ended short of the
@@ -4388,7 +4380,7 @@ class afcBMCU(afcUnit):
         def feed(millimeters: float) -> Dict[str, Any]:
             if u1_head:
                 return self._feed_distance(conn, channel, millimeters, interrupt,
-                                           U1_ARRIVAL_CONTACT_PCT)
+                                           self.arrival_contact_pct)
             return self._feed_to_contact(conn, channel, millimeters, interrupt)
 
         result = feed(budget)
@@ -5807,7 +5799,11 @@ class afcBMCU(afcUnit):
             return (f"BMCU {self.name}: {cur_extruder.name} tool_stn {total:.1f}mm leaves no "
                     f"push to the nozzle after the {self.bite_mm:.1f}mm bite and the "
                     f"{self.capture_mm:.1f}mm capture")
-        self.afc.run_script(U1_CHUTE_MOVE, gcmd=gcmd)
+        # AFC's park macro puts the head over the purge chute before the bite.
+        if (self.afc.park
+            and self.afc.park_cmd):
+            self.afc.run_script(f"{self.afc.park_cmd} EXTRUDER={cur_extruder.name}\nM400",
+                                gcmd=gcmd)
         name = cur_lane.name
         moved = 0.0
         failure: Optional[str] = None
@@ -6040,24 +6036,29 @@ class afcBMCU(afcUnit):
 
     def _u1_assist_unload(self, cur_lane: AFCLane) -> bool:
         """
-        Pull the filament out of a U1 head with the extruder in short steps until the head
-        sensor reads clear, as BMCU-Klipper v1.1.1's SnapmakerU1Endpoint.assist_unload does.
-        A sensor still reading after the assist is not a failed unload here: the strand is
-        past the gears, which can no longer move it, and the BMCU pulls it out instead.
+        Pull the filament out of a U1 head with the extruder until the head sensor reads
+        clear, as BMCU-Klipper v1.1.1's SnapmakerU1Endpoint.assist_unload does: up to the
+        extruder's `tool_stn_unload` at its `tool_unload_speed`, in steps of the lane's
+        `short_move_dis`. A sensor still reading after the assist is not a failed unload
+        here: the strand is past the gears, which can no longer move it, and the BMCU pulls
+        it out instead.
 
         :param cur_lane: lane being unloaded
         :return bool: True once the sensor reads clear, False when it still reads filament
         """
         afc = self.afc
+        extruder = cur_lane.extruder_obj
+        limit = float(extruder.tool_stn_unload)
+        chunk = max(float(cur_lane.short_move_dis), UNLOAD_ASSIST_MIN_STEP_MM)
         moved = 0.0
         detected = bool(cur_lane.get_toolhead_pre_sensor_state())
         while (detected
-               and moved < U1_UNLOAD_ASSIST_MM):
-            step = min(U1_UNLOAD_ASSIST_CHUNK_MM, U1_UNLOAD_ASSIST_MM - moved)
-            afc.move_e_pos(-step, U1_UNLOAD_ASSIST_FEED / 60.0, "BMCU unload assist",
+               and moved < limit):
+            step = min(chunk, limit - moved)
+            afc.move_e_pos(-step, extruder.tool_unload_speed, "BMCU unload assist",
                            wait_tool=True)
             moved += step
-            afc.reactor.pause(afc.reactor.monotonic() + U1_UNLOAD_ASSIST_SETTLE_S)
+            afc.reactor.pause(afc.reactor.monotonic() + UNLOAD_ASSIST_SETTLE_S)
             detected = bool(cur_lane.get_toolhead_pre_sensor_state())
         if detected:
             self.logger.info(f"BMCU {self.name}: the U1 toolhead still detects filament of "
@@ -6072,8 +6073,8 @@ class afcBMCU(afcUnit):
                             channel: int) -> Optional[str]:
         """
         Pull the filament out of a U1 head with the BMCU after the assist left the head
-        sensor reading filament. The pull-back runs U1_UNLOAD_ASSIST_MM and ends early once
-        the sensor reads clear. The buffer under U1_PULL_BUFFER_LIMIT_PCT stops it at once:
+        sensor reading filament. The pull-back runs the extruder's `tool_stn_unload` and ends
+        early once the sensor reads clear. The buffer under HELD_BUFFER_PCT stops it at once:
         the filament is held and the unload failed. A sensor still reading after the full
         pull is a failed unload too: the filament is still in the head, or a piece of it is
         left at the sensor, and the next load would be refused there anyway.
@@ -6086,9 +6087,9 @@ class afcBMCU(afcUnit):
         try:
             self._wait_unload_buffer_ready(conn, channel)
             pulled = self._retract_distance(
-                conn, channel, U1_UNLOAD_ASSIST_MM, from_rest=True,
+                conn, channel, float(cur_lane.extruder_obj.tool_stn_unload), from_rest=True,
                 stop_when=lambda: not cur_lane.get_toolhead_pre_sensor_state(),
-                limit_pct=U1_PULL_BUFFER_LIMIT_PCT)
+                limit_pct=HELD_BUFFER_PCT)
         except BMCUError as e:
             return f"BMCU pull-back of {cur_lane.name} out of the U1 head failed: {e}"
         if cur_lane.get_toolhead_pre_sensor_state():
@@ -6441,7 +6442,7 @@ class afcBMCU(afcUnit):
         try:
             # Short of the longest pull, so the strand can still be pulled to a confirmed switch.
             result = self._feed_distance(conn, channel, PULL_MAX_MM - PULL_CONFIRM_MARGIN_MM,
-                                         interrupt, U1_ARRIVAL_CONTACT_PCT)
+                                         interrupt, self.arrival_contact_pct)
         except (BMCUError, ValueError) as e:
             message = f"BMCU feed failed for {name}: {e}"
             failure = self._pull_home(conn, cur_lane)

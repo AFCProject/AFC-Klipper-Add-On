@@ -105,8 +105,9 @@ class Bmcu(UnitType):
         )
         if ctx.is_snapmaker:
             message += (
-                "- On the Snapmaker U1, set tool_stn: 70 in the [AFC_extruder] the BMCU "
-                "feeds (e2 in the template).\n\n"
+                "- On the Snapmaker U1, set tool_stn: 50, tool_stn_unload: 120 and "
+                "tool_unload_speed: 10 in the [AFC_extruder] the BMCU feeds (e2 in the "
+                "template).\n\n"
                 "- Klipper runs as lava on the U1, which cannot open the BMCU's USB serial "
                 "port by default. As root, put these two lines in "
                 f"{U1_SERIAL_RULE}:\n"
