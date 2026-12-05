@@ -13,7 +13,7 @@ from configfile import error
 from extras.force_move import calc_move_time
 from functools import cached_property
 
-from typing import Optional, TYPE_CHECKING, Dict
+from typing import Any, Optional, TYPE_CHECKING, Dict
 
 try: from extras.AFC_utils import ERROR_STR
 except:
@@ -95,6 +95,25 @@ class TrapqAppendWrapper:
         trapq_append_fn(*trapq_append_args)
 
 
+def _alloc_x_stepper_kinematics(ffi_main, ffi_lib) -> Any:
+    """
+    Allocate a cartesian stepper_kinematics object for the x axis, detecting which
+    of Klipper's two `cartesian_stepper_alloc` signatures this ffi_lib was built with.
+
+    Klipper f7e0207c4 changed `cartesian_stepper_alloc` to take per-axis coefficients
+    instead of a single axis char. `(1., 0., 0.)`.
+
+    :param ffi_main: cffi FFI instance from `chelper.get_ffi()`
+    :param ffi_lib: compiled C library from `chelper.get_ffi()`
+    :return Any: owned stepper_kinematics pointer
+    """
+    if len(ffi_main.typeof(ffi_lib.cartesian_stepper_alloc).args) == 3:
+        stepper_kinematics_ptr = ffi_lib.cartesian_stepper_alloc(1., 0., 0.)
+    else:
+        stepper_kinematics_ptr = ffi_lib.cartesian_stepper_alloc(b'x')
+    return ffi_main.gc(stepper_kinematics_ptr, ffi_lib.free)
+
+
 class AFCExtruderStepper(AFCLane):
     def __init__(self, config):
         super().__init__(config)
@@ -130,8 +149,7 @@ class AFCExtruderStepper(AFCLane):
         self.next_cmd_time = 0.
 
         ffi_main, ffi_lib = chelper.get_ffi()
-        self.stepper_kinematics = ffi_main.gc(
-            ffi_lib.cartesian_stepper_alloc(b'x'), ffi_lib.free)
+        self.stepper_kinematics = _alloc_x_stepper_kinematics(ffi_main, ffi_lib)
 
         trapq_append_wrapper = TrapqAppendWrapper()
         if self.motion_queuing is not None:
