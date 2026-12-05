@@ -22,12 +22,11 @@ import sys
 import importlib.util
 import configparser
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 import pytest
 
 from extras.AFC_buffer import (
     AFCBuffer,
-    FPSEndstopWrapper,
     AFCFPSBuffer,
     TRAILING_STATE_NAME,
     ADVANCING_STATE_NAME,
@@ -35,6 +34,7 @@ from extras.AFC_buffer import (
     CHECK_RUNOUT_TIMEOUT,
     FPS_ENDSTOP_POLL_TIME,
 )
+from extras.AFC_utils import PollingEndstopWrapper
 from tests.test_AFC_lane import _make_afc_lane
 
 
@@ -47,7 +47,10 @@ def _make_buffer(name="TN", error_sensitivity=0.0):
 
     afc = MockAFC()
     printer = MockPrinter(afc=afc)
-    config = MockConfig(name="AFC_buffer {}".format(name), printer=printer, values={})
+    # advance_pin/trailing_pin have no config.get(...) default; real Klipper
+    # requires them whenever type == "switched" (the default type here).
+    config = MockConfig(name="AFC_buffer {}".format(name), printer=printer,
+                        values={"advance_pin": "PA0", "trailing_pin": "PA1"})
     with patch("extras.AFC_buffer.add_filament_switch",
                return_value=(MagicMock(), MagicMock())):
         buf = AFCBuffer(config)
@@ -98,7 +101,7 @@ def _make_fps_buffer(name="FPS_buffer1", **overrides):
     printer = MockPrinter(afc=afc)
     printer.lookup_object("pins").setup_pin = MagicMock(return_value=MagicMock())
     config = MockConfig(name="AFC_FPS {}".format(name), printer=printer,
-                        values={"type": "FPS_PSF"})
+                        values={"type": "FPS_PSF", "adc_pin": "PA5"})
     buf = AFCFPSBuffer(config)
     reactor = buf.reactor  # alias -- buf.reactor is afc.reactor from real construction
 
@@ -138,8 +141,11 @@ def _make_fps_buffer(name="FPS_buffer1", **overrides):
     buf.sample_time = 0.005
     buf.report_time = 0.1
     buf.reversed = False
+    buf.adc_min_val = 0.0
+    buf.adc_max_val = 1.0
 
     buf.fps_value = 0.0
+    buf.raw_value = 0.0
     buf.set_point = 0.5
     buf.low_point = 0.1
     buf.high_point = 0.9
@@ -180,15 +186,13 @@ def _make_fps_buffer(name="FPS_buffer1", **overrides):
     return buf, afc, reactor, printer
 
 def _make_gcmd(values=None, floats=None):
-    """General-purpose gcmd mock: gcmd.get(key) / gcmd.get_float(key) pull
-    from the given dicts, falling back to the provided default arg."""
-    values = values or {}
-    floats = floats or {}
-    gcmd = MagicMock()
-    gcmd.get = MagicMock(side_effect=lambda k, default=None: values.get(k, default))
-    gcmd.get_float = MagicMock(side_effect=lambda k, default=None, **kw: floats.get(k, default))
-    gcmd.error = MagicMock(side_effect=lambda msg: Exception(msg))
-    return gcmd
+    """General-purpose gcmd mock backed by MockGCodeCommand: values/floats
+    are merged into one params dict, mirroring real Klipper's single
+    underlying params dict (get()/get_float() differ only in how they parse
+    the same stored value, not in where it comes from)."""
+    from tests.conftest import MockGCodeCommand
+    params = {**(values or {}), **(floats or {})}
+    return MockGCodeCommand(params=params)
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -196,12 +200,23 @@ def _build_real_buffer(values=None):
     """Construct a real AFCBuffer via __init__ (not the attribute-bypass
     helper), for exercising __init__'s own logic. add_filament_switch does
     real Klipper config-object wiring that isn't worth reproducing under
-    test, so it's patched out."""
+    test, so it's patched out.
+
+    advance_pin/trailing_pin have no config.get(...) default, so real
+    Klipper requires them whenever type == "switched" (the default type);
+    supplied here so the default construction path succeeds the same way a
+    real, valid user config would. Callers testing a non-"switched" type can
+    still omit them via values={"type": ...}.
+    """
     from tests.conftest import MockConfig, MockPrinter, MockAFC
+
+    all_values = {"advance_pin": "PA0", "trailing_pin": "PA1"}
+    if values:
+        all_values.update(values)
 
     afc = MockAFC()
     printer = MockPrinter(afc=afc)
-    config = MockConfig(name="AFC_buffer TN", printer=printer, values=values or {})
+    config = MockConfig(name="AFC_buffer TN", printer=printer, values=all_values)
     with patch("extras.AFC_buffer.add_filament_switch",
                return_value=(MagicMock(), MagicMock())):
         buf = AFCBuffer(config)
@@ -232,7 +247,11 @@ class TestAFCBufferInit:
         assert buf.fault_timer is None
         assert buf.min_event_systime == buf.reactor.NEVER
         assert buf.led is False
-        assert buf.advance_pin is None
+        # advance_pin/trailing_pin have no config default and are required
+        # whenever type == "switched" (the default type); _build_real_buffer
+        # supplies them the same way a valid real config would.
+        assert buf.advance_pin == "PA0"
+        assert buf.trailing_pin == "PA1"
         assert buf.buffer_distance is None
 
     def test_registers_ready_event_handler(self):
@@ -249,14 +268,14 @@ class TestAFCBufferInit:
     def test_led_colors_config_overrides_afc_defaults(self):
         buf, afc, printer = _build_real_buffer(values={
             "led_buffer_advancing": "1,1,1,1",
-            "led_buffer_trailing": "2,2,2,2",
-            "led_buffer_neutral": "3,3,3,3",
-            "led_buffer_disable": "4,4,4,4",
+            "led_buffer_trailing": "0.2,0.2,0.2,0.2",
+            "led_buffer_neutral": "0.3,0.3,0.3,0.3",
+            "led_buffer_disable": "0.4,0.4,0.4,0.4",
         })
         assert buf.led_advancing == "1,1,1,1"
-        assert buf.led_trailing == "2,2,2,2"
-        assert buf.led_neutral == "3,3,3,3"
-        assert buf.led_buffer_disabled == "4,4,4,4"
+        assert buf.led_trailing == "0.2,0.2,0.2,0.2"
+        assert buf.led_neutral == "0.3,0.3,0.3,0.3"
+        assert buf.led_buffer_disabled == "0.4,0.4,0.4,0.4"
 
     def test_led_index_config_reread_after_enabling_led(self):
         buf, afc, printer = _build_real_buffer(values={"led_index": "afc_led:3"})
@@ -280,7 +299,8 @@ class TestAFCBufferInit:
         afc = MockAFC()
         afc.function = MagicMock()
         printer = MockPrinter(afc=afc)
-        config = MockConfig(name="AFC_buffer TN", printer=printer, values={})
+        config = MockConfig(name="AFC_buffer TN", printer=printer,
+                            values={"advance_pin": "PA0", "trailing_pin": "PA1"})
         with patch("extras.AFC_buffer.add_filament_switch",
                    return_value=(MagicMock(), MagicMock())):
             buf = AFCBuffer(config)
@@ -339,7 +359,8 @@ class TestAFCBufferInit:
         afc = MockAFC()
         afc.enable_sensors_in_gui = True
         printer = MockPrinter(afc=afc)
-        config = MockConfig(name="AFC_buffer TN", printer=printer, values={})
+        config = MockConfig(name="AFC_buffer TN", printer=printer,
+                            values={"advance_pin": "PA0", "trailing_pin": "PA1"})
         with patch("extras.AFC_buffer.add_filament_switch",
                    return_value=(MagicMock(), MagicMock())):
             buf = AFCBuffer(config)
@@ -354,7 +375,8 @@ class TestAFCBufferInit:
         afc = MockAFC()
         afc.gcode.register_mux_command = MagicMock(wraps=afc.gcode.register_mux_command)
         printer = MockPrinter(afc=afc)
-        config = MockConfig(name="AFC_buffer TN", printer=printer, values={})
+        config = MockConfig(name="AFC_buffer TN", printer=printer,
+                            values={"advance_pin": "PA0", "trailing_pin": "PA1"})
         with patch("extras.AFC_buffer.add_filament_switch",
                    return_value=(MagicMock(), MagicMock())):
             AFCBuffer(config)
@@ -678,6 +700,84 @@ class TestBufferToggle:
 
         buf.enable_buffer(lane)
         buf.start_fault_detection.assert_called_once_with(0, multiplier)
+
+    def test_enable_buffer_compressed_overrides_trailing_last_state(self):
+        # Buffer already on its compressed switch with a stale trailing state: feed faster
+        buf = _make_buffer()
+        lane = _make_lane(buf)
+        buf.set_multiplier = MagicMock()
+        buf.last_state = TRAILING_STATE_NAME
+        buf.trailing_state = True
+        buf.enable_buffer(lane)
+        buf.set_multiplier.assert_called_once_with(buf.multiplier_high)
+        assert buf.enable is True
+        assert buf.current_lane is lane
+        assert buf.logger.messages == [("debug", "TN buffer enabled for lane1")]
+
+    def test_enable_buffer_compressed_overrides_trailing_last_state_fault_enabled(self):
+        buf = _make_buffer(error_sensitivity=5)
+        lane = _make_lane(buf)
+        buf.start_fault_detection = MagicMock()
+        buf.last_state = TRAILING_STATE_NAME
+        buf.trailing_state = True
+        buf.enable_buffer(lane)
+        buf.start_fault_detection.assert_called_once_with(0, pytest.approx(1.65))
+        assert buf.enable is True
+        assert buf.current_lane is lane
+        assert buf.logger.messages == [("debug", "TN buffer enabled for lane1")]
+
+    def test_enable_buffer_expanded_overrides_advancing_last_state(self):
+        # Buffer already on its expanded switch with a stale advancing state: feed slower
+        buf = _make_buffer()
+        lane = _make_lane(buf)
+        buf.set_multiplier = MagicMock()
+        buf.last_state = ADVANCING_STATE_NAME
+        buf.advance_state = True
+        buf.enable_buffer(lane)
+        buf.set_multiplier.assert_called_once_with(buf.multiplier_low)
+        assert buf.enable is True
+        assert buf.current_lane is lane
+        assert buf.logger.messages == [("debug", "TN buffer enabled for lane1")]
+
+    def test_enable_buffer_expanded_overrides_advancing_last_state_fault_enabled(self):
+        buf = _make_buffer(error_sensitivity=5)
+        lane = _make_lane(buf)
+        buf.start_fault_detection = MagicMock()
+        buf.last_state = ADVANCING_STATE_NAME
+        buf.advance_state = True
+        buf.enable_buffer(lane)
+        buf.start_fault_detection.assert_called_once_with(0, pytest.approx(0.36))
+        assert buf.enable is True
+        assert buf.current_lane is lane
+        assert buf.logger.messages == [("debug", "TN buffer enabled for lane1")]
+
+    def test_enable_buffer_toolchange_onto_compressed_buffer(self):
+        # Previous lane last slowed (trailing state). The new lane's load leaves the buffer on its
+        # compressed switch; load_sequence enables without fault detection, then
+        # enable_fault_detection enables again with it. Both must feed faster.
+        buf = _make_buffer(error_sensitivity=5)
+        lane = _make_lane(buf)
+        buf.last_state = TRAILING_STATE_NAME
+        buf.trailing_state = True
+        buf.set_multiplier = MagicMock()
+        buf.start_fault_detection = MagicMock()
+
+        buf.disable_fault_sensitivity()
+        assert buf.fault_sensitivity == 0
+        buf.enable_buffer(lane)
+        buf.set_multiplier.assert_called_once_with(buf.multiplier_high)
+        assert buf.enable is True
+        assert buf.current_lane is lane
+        assert buf.logger.messages == [("debug", "TN buffer enabled for lane1")]
+
+        buf.restore_fault_sensitivity()
+        assert buf.fault_sensitivity == 60
+        buf.enable_buffer(lane)
+        buf.start_fault_detection.assert_called_once_with(0, pytest.approx(1.65))
+        assert buf.enable is True
+        assert buf.current_lane is lane
+        assert buf.logger.messages == [("debug", "TN buffer enabled for lane1"),
+                                       ("debug", "TN buffer enabled for lane1")]
 
 class TestSetMultiplier:
     def test_set_multi_not_enabled(self):
@@ -1092,55 +1192,207 @@ class TestCmdSetBufferMultiplier:
     def test_high_with_factor_over_one_sets_multiplier_high(self):
         buf, lane = self._ready_buf()
         buf.type = "switched"
+        buf.last_state = ADVANCING_STATE_NAME
         buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "high"}, {"FACTOR": 1.3}))
         assert buf.multiplier_high == 1.3
-        assert lane.update_rotation_distance.call_args[0][0] == 1.3
-        assert any(
-            c.args == ("multiplier_high set to 1.3",)
-            for c in buf.logger.info.call_args_list)
-        assert any(
-            "multiplier_high: 1.3 MUST be updated under buffer config" in c.args[0]
-            for c in buf.logger.info.call_args_list)
+        assert buf._last_multiplier == 1.3
+        assert buf.last_state == ADVANCING_STATE_NAME
+        lane.update_rotation_distance.assert_called_once_with(1.3)
+        assert [c.args[0] for c in buf.logger.info.call_args_list] == [
+            "multiplier_high set to 1.3",
+            "multiplier_high: 1.3 MUST be updated under buffer config for value to be saved",
+        ]
 
     def test_high_not_switched_type_skips_set_multiplier(self):
         buf, lane = self._ready_buf()
         buf.type = "FPS_PSF"
+        buf.last_state = ADVANCING_STATE_NAME
         buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "HIGH"}, {"FACTOR": 1.3}))
+        assert buf.multiplier_high == 1.3
+        assert buf._last_multiplier == 1
         lane.update_rotation_distance.assert_not_called()
 
     def test_low_with_factor_under_one_sets_multiplier_low(self):
         buf, lane = self._ready_buf()
         buf.type = "switched"
+        buf.last_state = TRAILING_STATE_NAME
         buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "low"}, {"FACTOR": 0.8}))
         assert buf.multiplier_low == 0.8
-        assert lane.update_rotation_distance.call_args[0][0] == 0.8
-        assert any(
-            c.args == ("multiplier_low set to 0.8",)
-            for c in buf.logger.info.call_args_list)
-        assert any(
-            "multiplier_low: 0.8 MUST be updated under buffer config" in c.args[0]
-            for c in buf.logger.info.call_args_list)
+        assert buf._last_multiplier == 0.8
+        assert buf.last_state == TRAILING_STATE_NAME
+        lane.update_rotation_distance.assert_called_once_with(0.8)
+        assert [c.args[0] for c in buf.logger.info.call_args_list] == [
+            "multiplier_low set to 0.8",
+            "multiplier_low: 0.8 MUST be updated under buffer config for value to be saved",
+        ]
+
+    def test_low_not_switched_type_skips_set_multiplier(self):
+        buf, lane = self._ready_buf()
+        buf.type = "FPS_PSF"
+        buf.last_state = TRAILING_STATE_NAME
+        buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "LOW"}, {"FACTOR": 0.8}))
+        assert buf.multiplier_low == 0.8
+        assert buf._last_multiplier == 1
+        lane.update_rotation_distance.assert_not_called()
+
+    def _fault_buf(self, last_state, fault_enabled, advance_state=False, trailing_state=False):
+        buf, lane = self._ready_buf()
+        buf.type = "switched"
+        buf.last_state = last_state
+        buf.fault_sensitivity = 5.0 if fault_enabled else 0.0
+        buf.advance_state = advance_state
+        buf.trailing_state = trailing_state
+        buf.start_fault_detection = MagicMock()
+        return buf, lane
+
+    def test_high_fault_detection_switch_held_applies_boosted_multiplier(self):
+        buf, lane = self._fault_buf(ADVANCING_STATE_NAME, True, trailing_state=True)
+        buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "HIGH"}, {"FACTOR": 1.3}))
+        assert buf.multiplier_high == 1.3
+        assert buf._last_multiplier == pytest.approx(1.95)
+        assert buf.last_state == ADVANCING_STATE_NAME
+        lane.update_rotation_distance.assert_called_once_with(pytest.approx(1.95))
+        buf.start_fault_detection.assert_not_called()
+        assert [c.args[0] for c in buf.logger.info.call_args_list] == [
+            "multiplier_high set to 1.3",
+            "multiplier_high: 1.3 MUST be updated under buffer config for value to be saved",
+        ]
+
+    def test_high_fault_detection_switch_released_applies_plain_multiplier(self):
+        buf, lane = self._fault_buf(ADVANCING_STATE_NAME, True, trailing_state=False)
+        buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "HIGH"}, {"FACTOR": 1.3}))
+        assert buf.multiplier_high == 1.3
+        assert buf._last_multiplier == 1.3
+        lane.update_rotation_distance.assert_called_once_with(1.3)
+        assert [c.args[0] for c in buf.logger.info.call_args_list] == [
+            "multiplier_high set to 1.3",
+            "multiplier_high: 1.3 MUST be updated under buffer config for value to be saved",
+        ]
+
+    def test_high_no_fault_detection_switch_held_applies_plain_multiplier(self):
+        buf, lane = self._fault_buf(ADVANCING_STATE_NAME, False, trailing_state=True)
+        buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "HIGH"}, {"FACTOR": 1.3}))
+        assert buf.multiplier_high == 1.3
+        assert buf._last_multiplier == 1.3
+        lane.update_rotation_distance.assert_called_once_with(1.3)
+        assert [c.args[0] for c in buf.logger.info.call_args_list] == [
+            "multiplier_high set to 1.3",
+            "multiplier_high: 1.3 MUST be updated under buffer config for value to be saved",
+        ]
+
+    def test_low_fault_detection_switch_held_applies_reduced_multiplier(self):
+        buf, lane = self._fault_buf(TRAILING_STATE_NAME, True, advance_state=True)
+        buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "LOW"}, {"FACTOR": 0.8}))
+        assert buf.multiplier_low == 0.8
+        assert buf._last_multiplier == pytest.approx(0.32)
+        assert buf.last_state == TRAILING_STATE_NAME
+        lane.update_rotation_distance.assert_called_once_with(pytest.approx(0.32))
+        buf.start_fault_detection.assert_not_called()
+        assert [c.args[0] for c in buf.logger.info.call_args_list] == [
+            "multiplier_low set to 0.8",
+            "multiplier_low: 0.8 MUST be updated under buffer config for value to be saved",
+        ]
+
+    def test_low_fault_detection_switch_released_applies_plain_multiplier(self):
+        buf, lane = self._fault_buf(TRAILING_STATE_NAME, True, advance_state=False)
+        buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "LOW"}, {"FACTOR": 0.8}))
+        assert buf.multiplier_low == 0.8
+        assert buf._last_multiplier == 0.8
+        lane.update_rotation_distance.assert_called_once_with(0.8)
+        assert [c.args[0] for c in buf.logger.info.call_args_list] == [
+            "multiplier_low set to 0.8",
+            "multiplier_low: 0.8 MUST be updated under buffer config for value to be saved",
+        ]
+
+    def test_low_no_fault_detection_switch_held_applies_plain_multiplier(self):
+        buf, lane = self._fault_buf(TRAILING_STATE_NAME, False, advance_state=True)
+        buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "LOW"}, {"FACTOR": 0.8}))
+        assert buf.multiplier_low == 0.8
+        assert buf._last_multiplier == 0.8
+        lane.update_rotation_distance.assert_called_once_with(0.8)
+        assert [c.args[0] for c in buf.logger.info.call_args_list] == [
+            "multiplier_low set to 0.8",
+            "multiplier_low: 0.8 MUST be updated under buffer config for value to be saved",
+        ]
 
     def test_high_with_factor_not_over_one_falls_to_else(self):
         buf, lane = self._ready_buf()
         buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "HIGH"}, {"FACTOR": 0.9}))
         assert any(
-            "multiplier_high must be greater than 1" in c.args[0]
+            "multiplier_high must be greater than or equal to 1" in c.args[0]
             for c in buf.logger.info.call_args_list)
 
     def test_low_with_factor_not_under_one_falls_to_else(self):
         buf, lane = self._ready_buf()
         buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "LOW"}, {"FACTOR": 1.1}))
         assert any(
-            "multiplier_high must be greater than 1" in c.args[0]
+            "multiplier_high must be greater than or equal to 1" in c.args[0]
             for c in buf.logger.info.call_args_list)
 
     def test_unrecognized_multiplier_falls_to_else(self):
         buf, lane = self._ready_buf()
         buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "SIDEWAYS"}, {"FACTOR": 1.1}))
         assert any(
-            "multiplier_high must be greater than 1" in c.args[0]
+            "multiplier_high must be greater than or equal to 1" in c.args[0]
             for c in buf.logger.info.call_args_list)
+
+    def test_high_with_factor_one_sets_multiplier_high(self):
+        buf, lane = self._ready_buf()
+        buf.type = "switched"
+        buf.last_state = ADVANCING_STATE_NAME
+        buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "high"}, {"FACTOR": 1.0}))
+        assert buf.multiplier_high == 1.0
+        assert lane.update_rotation_distance.call_args[0][0] == 1.0
+        assert any(
+            c.args == ("multiplier_high set to 1.0",)
+            for c in buf.logger.info.call_args_list)
+        assert any(
+            "multiplier_high: 1.0 MUST be updated under buffer config" in c.args[0]
+            for c in buf.logger.info.call_args_list)
+
+    def test_low_with_factor_one_sets_multiplier_low(self):
+        buf, lane = self._ready_buf()
+        buf.type = "switched"
+        buf.last_state = TRAILING_STATE_NAME
+        buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "low"}, {"FACTOR": 1.0}))
+        assert buf.multiplier_low == 1.0
+        assert lane.update_rotation_distance.call_args[0][0] == 1.0
+        assert any(
+            c.args == ("multiplier_low set to 1.0",)
+            for c in buf.logger.info.call_args_list)
+        assert any(
+            "multiplier_low: 1.0 MUST be updated under buffer config" in c.args[0]
+            for c in buf.logger.info.call_args_list)
+
+    def test_set_multiplier_low_cant_change_buffer_state(self):
+        buf, lane = self._ready_buf()
+        buf.trailing_callback(100.0, True)
+        assert buf.last_state == ADVANCING_STATE_NAME
+        buf.logger.reset_mock()
+        buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "LOW"}, {"FACTOR": 0.8}))
+        assert buf.multiplier_low == 0.8
+        buf.cmd_QUERY_BUFFER(_make_gcmd())
+        assert buf.last_state == ADVANCING_STATE_NAME
+        assert [c.args[0] for c in buf.logger.info.call_args_list] == [
+            "multiplier_low set to 0.8",
+            "multiplier_low: 0.8 MUST be updated under buffer config for value to be saved",
+            f"TN : Advancing (buffer is expanding)\n{lane.name} Rotation distance: 20.0000",
+        ]
+
+    def test_set_multiplier_high_cant_change_buffer_state(self):
+        buf, lane = self._ready_buf()
+        buf.advance_callback(100.0, True)
+        assert buf.last_state == TRAILING_STATE_NAME
+        buf.logger.reset_mock()
+        buf.cmd_SET_BUFFER_MULTIPLIER(_make_gcmd({"MULTIPLIER": "High"}, {"FACTOR": 1.2}))
+        assert buf.multiplier_high == 1.2
+        buf.cmd_QUERY_BUFFER(_make_gcmd())
+        assert buf.last_state == TRAILING_STATE_NAME
+        assert [c.args[0] for c in buf.logger.info.call_args_list] == [
+            "multiplier_high set to 1.2",
+            "multiplier_high: 1.2 MUST be updated under buffer config for value to be saved",
+            f"TN : Trailing (buffer is compressing)\n{lane.name} Rotation distance: 20.0000",
+        ]
 
 
 class TestCmdSetRotationFactor:
@@ -1239,14 +1491,53 @@ class TestCmdQueryBufferBase:
         assert "18.7500" in msg
         assert lane.name in msg
 
+    def _enabled_buf_with_lane(self):
+        buf = _make_buffer()
+        buf.enable = True
+        buf.last_state = NEUTRAL_STATE_NAME
+        buf.error_sensitivity = 4.0
+        buf.logger = MagicMock()
+        lane = _make_lane(buf)
+        lane.name = "lane1"
+        buf.current_lane = lane
+        return buf, lane
+
+    def test_lane_without_extruder_stepper_skips_rotation_distance(self):
+        buf, lane = self._enabled_buf_with_lane()
+        lane.extruder_stepper = None
+        buf.cmd_QUERY_BUFFER(_make_gcmd())
+        expected = (f"{buf.name} : {NEUTRAL_STATE_NAME}"
+                    "\nFault detection enabled, sensitivity 4.0")
+        assert buf.logger.info.call_args_list == [call(expected)]
+
+    def test_lane_with_none_stepper_skips_rotation_distance(self):
+        buf, lane = self._enabled_buf_with_lane()
+        lane.extruder_stepper = MagicMock()
+        lane.extruder_stepper.stepper = None
+        buf.cmd_QUERY_BUFFER(_make_gcmd())
+        expected = (f"{buf.name} : {NEUTRAL_STATE_NAME}"
+                    "\nFault detection enabled, sensitivity 4.0")
+        assert buf.logger.info.call_args_list == [call(expected)]
+
+    def test_lane_with_stepper_reports_rotation_distance_exact(self):
+        buf, lane = self._enabled_buf_with_lane()
+        lane.extruder_stepper = MagicMock()
+        lane.extruder_stepper.stepper.get_rotation_distance.return_value = [18.75]
+        buf.cmd_QUERY_BUFFER(_make_gcmd())
+        expected = (f"{buf.name} : {NEUTRAL_STATE_NAME}"
+                    "\nlane1 Rotation distance: 18.7500"
+                    "\nFault detection enabled, sensitivity 4.0")
+        assert buf.logger.info.call_args_list == [call(expected)]
+
     def test_enabled_no_lane_skips_rotation_distance(self):
         buf = _make_buffer()
         buf.enable = True
         buf.current_lane = None
+        buf.error_sensitivity = 0
+        buf.last_state = NEUTRAL_STATE_NAME
         buf.logger = MagicMock()
         buf.cmd_QUERY_BUFFER(_make_gcmd())
-        msg = buf.logger.info.call_args[0][0]
-        assert "Rotation distance" not in msg
+        assert buf.logger.info.call_args_list == [call(f"{buf.name} : {NEUTRAL_STATE_NAME}")]
 
     def test_enabled_with_fault_detection_reports_sensitivity(self):
         buf = _make_buffer()
@@ -1273,7 +1564,7 @@ class TestPauseOnError:
         buf = _make_buffer()
         buf.enable = False
         buf.afc.error = MagicMock()
-        buf.pause_on_error("fault", pause=True)
+        buf.pause_on_error("fault", pause=True, gcmd="callback")
         buf.afc.error.AFC_error.assert_not_called()
 
     def test_does_not_pause_before_min_event_systime(self):
@@ -1282,7 +1573,7 @@ class TestPauseOnError:
         buf.min_event_systime = 9_999_999.0  # far in the future
         buf.afc.error = MagicMock()
         buf.afc.function.is_paused.return_value = False
-        buf.pause_on_error("fault", pause=True)
+        buf.pause_on_error("fault", pause=True, gcmd="callback")
         buf.afc.error.AFC_error.assert_not_called()
 
     def test_does_not_pause_when_already_paused(self):
@@ -1291,7 +1582,7 @@ class TestPauseOnError:
         buf.min_event_systime = 0.0
         buf.afc.error = MagicMock()
         buf.afc.function.is_paused.return_value = True
-        buf.pause_on_error("fault", pause=True)
+        buf.pause_on_error("fault", pause=True, gcmd="callback")
         buf.afc.error.AFC_error.assert_not_called()
 
     def test_pauses_when_all_conditions_met(self):
@@ -1301,7 +1592,7 @@ class TestPauseOnError:
         buf.afc.error = MagicMock()
         buf.afc.function.is_paused.return_value = False
         buf.last_state = TRAILING_STATE_NAME
-        buf.pause_on_error("Something went wrong", pause=True)
+        buf.pause_on_error("Something went wrong", pause=True, gcmd="callback")
         buf.afc.error.AFC_error.assert_called_once()
     
     def test_pauses_when_all_conditions_met_pause_false(self):
@@ -1311,7 +1602,7 @@ class TestPauseOnError:
         buf.afc.error = MagicMock()
         buf.afc.function.is_paused.return_value = False
         buf.last_state = TRAILING_STATE_NAME
-        buf.pause_on_error("Something went wrong", pause=False)
+        buf.pause_on_error("Something went wrong", pause=False, gcmd="callback")
         buf.afc.error.AFC_error.assert_not_called()
 
     def test_clog_message_appended_when_trailing(self):
@@ -1321,7 +1612,7 @@ class TestPauseOnError:
         buf.afc.error = MagicMock()
         buf.afc.function.is_paused.return_value = False
         buf.last_state = TRAILING_STATE_NAME
-        buf.pause_on_error("Base message", pause=True)
+        buf.pause_on_error("Base message", pause=True, gcmd="callback")
         call_msg = buf.afc.error.AFC_error.call_args[0][0]
         assert "CLOG DETECTED" in call_msg
 
@@ -1332,7 +1623,7 @@ class TestPauseOnError:
         buf.afc.error = MagicMock()
         buf.afc.function.is_paused.return_value = False
         buf.last_state = ADVANCING_STATE_NAME
-        buf.pause_on_error("Base message", pause=True)
+        buf.pause_on_error("Base message", pause=True, gcmd="callback")
         call_msg = buf.afc.error.AFC_error.call_args[0][0]
         assert "AFC NOT FEEDING" in call_msg
 
@@ -1490,7 +1781,8 @@ class TestExtruderPosUpdateEvent:
         buf.get_extruder_pos = MagicMock(return_value=55.0)  # > 50.0
         buf.update_filament_error_pos = MagicMock()
         buf.extruder_pos_update_event(100.0)
-        buf.afc.error.AFC_error.assert_called_once_with("AFC filament fault detected! Take necessary action.", True)
+        buf.afc.error.AFC_error.assert_called_once_with(
+            "AFC filament fault detected! Take necessary action.", True, gcmd="callback")
         buf.update_filament_error_pos.assert_called_once()
     
     def test_triggers_pause_when_extruder_pos_exceeds_threshold_not_stepperless_lane(self):
@@ -1507,7 +1799,8 @@ class TestExtruderPosUpdateEvent:
         buf.update_filament_error_pos = MagicMock()
         lane.unit_obj.stepperless_drive = None
         buf.extruder_pos_update_event(100.0)
-        buf.afc.error.AFC_error.assert_called_once_with("AFC filament fault detected! Take necessary action.", True)
+        buf.afc.error.AFC_error.assert_called_once_with(
+            "AFC filament fault detected! Take necessary action.", True, gcmd="callback")
         buf.update_filament_error_pos.assert_called_once()
     
     def test_triggers_pause_when_extruder_pos_exceeds_threshold_stepperless_lane(self):
@@ -1628,8 +1921,7 @@ class TestCmdEnableBuffer:
         """cmd_ENABLE_BUFFER should call enable_buffer() exactly once."""
         buf = _make_buffer()
         lane = _make_lane(buf)
-        gcmd = MagicMock()
-        gcmd.get.return_value = "lane1"
+        gcmd = _make_gcmd({"LANE": "lane1"})
         buf.enable_buffer = MagicMock()
         buf.cmd_ENABLE_BUFFER(gcmd)
         buf.enable_buffer.assert_called_once()
@@ -1639,17 +1931,14 @@ class TestCmdEnableBuffer:
         buf = _make_buffer()
         lane = _make_lane(buf)
         buf.set_multiplier = MagicMock()
-        gcmd = MagicMock()
-        gcmd.get.return_value = "lane1"
+        gcmd = _make_gcmd({"LANE": "lane1"})
         buf.cmd_ENABLE_BUFFER(gcmd)
         assert buf.enable is True
         assert buf.current_lane == lane
 
     def test_unassigned_lane_raises_gcmd_error(self):
         buf = _make_buffer()
-        gcmd = MagicMock()
-        gcmd.get.return_value = "not_a_real_lane"
-        gcmd.error = MagicMock(side_effect=lambda msg: Exception(msg))
+        gcmd = _make_gcmd({"LANE": "not_a_real_lane"})
         with pytest.raises(Exception, match="not_a_real_lane not assigned"):
             buf.cmd_ENABLE_BUFFER(gcmd)
 
@@ -1680,10 +1969,9 @@ class TestCmdDisableBuffer:
 # ── cmd_AFC_SET_ERROR_SENSITIVITY ─────────────────────────────────────────────
 
 def _gcmd(sensitivity):
-    """Return a mock gcmd whose get_float returns the given sensitivity."""
-    gcmd = MagicMock()
-    gcmd.get_float.return_value = sensitivity
-    return gcmd
+    """Return a mock gcmd whose get_float('SENSITIVITY', ...) returns the
+    given sensitivity."""
+    return _make_gcmd(floats={"SENSITIVITY": sensitivity})
 
 
 class TestCmdSetErrorSensitivity:
@@ -1849,179 +2137,6 @@ class TestExtruderProperty:
         toolhead.get_extruder.assert_called_once()
 
 # ═════════════════════════════════════════════════════════════════════════
-# FPSEndstopWrapper
-# ═════════════════════════════════════════════════════════════════════════
-
-def _make_endstop(trigger_value=False):
-    """Build a FPSEndstopWrapper with a mock owning fps_buffer."""
-    from tests.conftest import MockReactor
-    fps_buffer = MagicMock()
-    fps_buffer.reactor = MockReactor()
-    triggered = {"value": trigger_value}
-    endstop = FPSEndstopWrapper(fps_buffer, lambda: triggered["value"])
-    return endstop, fps_buffer, triggered
-
-
-class TestFPSEndstopWrapperInit:
-    def test_initial_state(self):
-        endstop, fps_buffer, triggered = _make_endstop()
-        assert endstop._steppers == []
-        assert endstop._trigger_time == 0.
-        assert endstop._completion is None
-        assert endstop._poll_timer is None
-        assert endstop._fps_buffer is fps_buffer
-        assert endstop._reactor is fps_buffer.reactor
-
-
-class TestFPSEndstopWrapperGetMcu:
-    def test_returns_adc_mcu(self):
-        endstop, fps_buffer, triggered = _make_endstop()
-        mcu = MagicMock()
-        fps_buffer.adc.get_mcu.return_value = mcu
-        assert endstop.get_mcu() is mcu
-
-
-class TestFPSEndstopWrapperSteppers:
-    def test_add_stepper_appends(self):
-        endstop, fps_buffer, triggered = _make_endstop()
-        s1, s2 = MagicMock(), MagicMock()
-        endstop.add_stepper(s1)
-        endstop.add_stepper(s2)
-        assert endstop._steppers == [s1, s2]
-    
-    def test_add_stepper_duplicate_stepper(self):
-        endstop, fps_buffer, triggered = _make_endstop()
-        s1 = MagicMock()
-        endstop.add_stepper(s1)
-        endstop.add_stepper(s1)
-        assert endstop._steppers == [s1]
-
-    def test_get_steppers_returns_copy(self):
-        endstop, fps_buffer, triggered = _make_endstop()
-        s1 = MagicMock()
-        endstop.add_stepper(s1)
-        result = endstop.get_steppers()
-        assert result == [s1]
-        result.append(MagicMock())
-        assert endstop._steppers == [s1]  # original list untouched
-
-
-class TestFPSEndstopWrapperHomeStart:
-    def test_already_triggered_completes_immediately(self):
-        endstop, fps_buffer, triggered = _make_endstop(trigger_value=True)
-        mcu = MagicMock()
-        mcu.estimated_print_time.return_value = 42.0
-        fps_buffer.adc.get_mcu.return_value = mcu
-        fps_buffer.reactor.register_timer = MagicMock()
-
-        completion = endstop.home_start(0, 0, 0, 0, triggered=True)
-
-        assert endstop._trigger_time == 42.0
-        assert completion.result is True
-        fps_buffer.reactor.register_timer.assert_not_called()
-
-    def test_not_triggered_starts_poll_timer(self):
-        endstop, fps_buffer, triggered = _make_endstop(trigger_value=False)
-        endstop._trigger_time = 999.0  # seed nonzero so the reset is proven
-        fps_buffer.reactor.register_timer = MagicMock(return_value="timer1")
-
-        endstop.home_start(0, 0, 0, 0, triggered=True)
-
-        fps_buffer.reactor.register_timer.assert_called_once_with(
-            endstop._poll_fps, fps_buffer.reactor.NOW)
-        assert endstop._poll_timer == "timer1"
-        assert endstop._trigger_time == 0.
-
-    def test_triggered_false_target_completes_when_untriggered(self):
-        """triggered=False means we're homing toward the *un*triggered state;
-        with the sensor currently untriggered, that condition is already met."""
-        endstop, fps_buffer, triggered = _make_endstop(trigger_value=False)
-        mcu = MagicMock()
-        mcu.estimated_print_time.return_value = 10.0
-        fps_buffer.adc.get_mcu.return_value = mcu
-        fps_buffer.reactor.register_timer = MagicMock()
-
-        completion = endstop.home_start(0, 0, 0, 0, triggered=False)
-
-        assert completion.result is True
-        fps_buffer.reactor.register_timer.assert_not_called()
-    
-    # TODO: add test_triggered_false_target_waits_until_untriggered when code is updated to home to
-    # untriggered state
-
-    def test_resets_trigger_time_and_creates_new_completion(self):
-        endstop, fps_buffer, triggered = _make_endstop(trigger_value=True)
-        endstop._trigger_time = 999.0
-        mcu = MagicMock()
-        mcu.estimated_print_time.return_value = 5.0
-        fps_buffer.adc.get_mcu.return_value = mcu
-
-        endstop.home_start(0, 0, 0, 0, triggered=True)
-
-        assert endstop._trigger_time == 5.0
-        assert endstop._completion is not None
-
-
-class TestFPSEndstopWrapperPollFps:
-    def test_triggered_completes_and_returns_never(self):
-        endstop, fps_buffer, triggered = _make_endstop(trigger_value=True)
-        endstop._completion = fps_buffer.reactor.completion()
-        mcu = MagicMock()
-        mcu.estimated_print_time.return_value = 7.5
-        fps_buffer.adc.get_mcu.return_value = mcu
-
-        result = endstop._poll_fps(100.0)
-
-        assert result == fps_buffer.reactor.NEVER
-        assert endstop._trigger_time == 7.5
-        assert endstop._completion.result is True
-
-    def test_not_triggered_reschedules(self):
-        endstop, fps_buffer, triggered = _make_endstop(trigger_value=False)
-        endstop._completion = fps_buffer.reactor.completion()
-
-        result = endstop._poll_fps(100.0)
-
-        assert result == 100.0 + FPS_ENDSTOP_POLL_TIME
-        assert endstop._completion.result is None
-
-
-class TestFPSEndstopWrapperHomeWait:
-    def test_stops_poll_timer_when_active(self):
-        endstop, fps_buffer, triggered = _make_endstop()
-        endstop._poll_timer = "timer1"
-        endstop._trigger_time = 12.5
-        fps_buffer.reactor.unregister_timer = MagicMock()
-
-        result = endstop.home_wait(999.0)
-
-        fps_buffer.reactor.unregister_timer.assert_called_once_with("timer1")
-        assert endstop._poll_timer is None
-        assert result == 12.5
-
-    def test_no_poll_timer_is_noop(self):
-        endstop, fps_buffer, triggered = _make_endstop()
-        endstop._poll_timer = None
-        endstop._trigger_time = 3.0
-        fps_buffer.reactor.unregister_timer = MagicMock()
-
-        result = endstop.home_wait(999.0)
-
-        fps_buffer.reactor.unregister_timer.assert_not_called()
-        assert result == 3.0
-
-
-class TestFPSEndstopWrapperQueryEndstop:
-    def test_triggered_returns_one(self):
-        endstop, fps_buffer, triggered = _make_endstop(trigger_value=True)
-        assert endstop.query_endstop(0) == 1
-
-    def test_not_triggered_returns_zero(self):
-        endstop, fps_buffer, triggered = _make_endstop(trigger_value=False)
-        assert endstop.query_endstop(0) == 0
-
-
-# ═════════════════════════════════════════════════════════════════════════
 # AFCFPSBuffer
 # ═════════════════════════════════════════════════════════════════════════
 
@@ -2130,6 +2245,50 @@ class TestAdcCallback:
         buf.reversed = True
         buf._adc_callback(1.0, 0.3)
         assert buf.fps_value == pytest.approx(0.7)
+
+    def test_raw_value_captures_unscaled_reading(self):
+        buf, afc, reactor, printer = _make_fps_buffer()
+        buf._lane_has_rotation_control = MagicMock(return_value=False)
+        buf._adc_callback(1.0, 0.42)
+        assert buf.raw_value == pytest.approx(0.42)
+        assert buf.fps_value == pytest.approx(0.42)
+
+    def test_rescales_within_custom_adc_range(self):
+        buf, afc, reactor, printer = _make_fps_buffer()
+        buf._lane_has_rotation_control = MagicMock(return_value=False)
+        buf.adc_min_val = 0.1
+        buf.adc_max_val = 0.9
+        buf._adc_callback(1.0, 0.5)
+        assert buf.raw_value == pytest.approx(0.5)
+        assert buf.fps_value == pytest.approx(0.5)
+
+    def test_rescale_clamps_reading_below_min_to_zero(self):
+        buf, afc, reactor, printer = _make_fps_buffer()
+        buf._lane_has_rotation_control = MagicMock(return_value=False)
+        buf.adc_min_val = 0.2
+        buf.adc_max_val = 0.8
+        buf._adc_callback(1.0, 0.1)
+        assert buf.raw_value == pytest.approx(0.1)
+        assert buf.fps_value == pytest.approx(0.0)
+
+    def test_rescale_clamps_reading_above_max_to_one(self):
+        buf, afc, reactor, printer = _make_fps_buffer()
+        buf._lane_has_rotation_control = MagicMock(return_value=False)
+        buf.adc_min_val = 0.2
+        buf.adc_max_val = 0.8
+        buf._adc_callback(1.0, 0.9)
+        assert buf.raw_value == pytest.approx(0.9)
+        assert buf.fps_value == pytest.approx(1.0)
+
+    def test_reversed_applies_after_rescale_not_to_raw_value(self):
+        buf, afc, reactor, printer = _make_fps_buffer()
+        buf._lane_has_rotation_control = MagicMock(return_value=False)
+        buf.adc_min_val = 0.2
+        buf.adc_max_val = 0.8
+        buf.reversed = True
+        buf._adc_callback(1.0, 0.35)
+        assert buf.raw_value == pytest.approx(0.35)
+        assert buf.fps_value == pytest.approx(0.75)
 
     def test_not_reversed_leaves_value_unchanged(self):
         buf, afc, reactor, printer = _make_fps_buffer()
@@ -2986,7 +3145,7 @@ def _build_real_fps_buffer(values=None, adc=None):
     printer = MockPrinter(afc=afc)
     adc = adc if adc is not None else _FakeADC()
     printer.lookup_object("pins").setup_pin = MagicMock(return_value=adc)
-    merged = {"type": "FPS_PSF"}
+    merged = {"type": "FPS_PSF", "adc_pin": "PA5"}
     merged.update(values or {})
     config = MockConfig(name="AFC_FPS FPS1", printer=printer, values=merged)
     buf = AFCFPSBuffer(config)
@@ -3016,6 +3175,9 @@ class TestAFCFPSBufferInit:
         assert buf._latch_enabled is False
         assert buf.reversed is False
         assert buf.fps_value == 0.0
+        assert buf.raw_value == 0.0
+        assert buf.adc_min_val == 0.0
+        assert buf.adc_max_val == 1.0
         assert buf._homing_high_point == 0.7
         assert buf._last_logged_integral == 0.0
         assert buf.integral_extrusion_threshold == 0.02
@@ -3033,6 +3195,24 @@ class TestAFCFPSBufferInit:
     def test_homing_high_point_config_override(self):
         buf, afc, printer, adc = _build_real_fps_buffer(values={"homing_high_point": 0.8})
         assert buf._homing_high_point == 0.8
+
+    def test_adc_min_val_config_override(self):
+        buf, afc, printer, adc = _build_real_fps_buffer(values={"adc_min_val": 0.05})
+        assert buf.adc_min_val == 0.05
+        assert buf.adc_max_val == 1.0
+
+    def test_adc_max_val_config_override(self):
+        buf, afc, printer, adc = _build_real_fps_buffer(values={"adc_max_val": 0.95})
+        assert buf.adc_min_val == 0.0
+        assert buf.adc_max_val == 0.95
+
+    def test_adc_max_val_equal_to_adc_min_val_raises(self):
+        with pytest.raises(Exception, match="adc_max_val .* must be greater than adc_min_val"):
+            _build_real_fps_buffer(values={"adc_min_val": 0.5, "adc_max_val": 0.5})
+
+    def test_adc_max_val_less_than_adc_min_val_raises(self):
+        with pytest.raises(Exception, match="adc_max_val .* must be greater than adc_min_val"):
+            _build_real_fps_buffer(values={"adc_min_val": 0.6, "adc_max_val": 0.4})
 
     def test_kalico_adc_logs_setup_message(self):
         adc = _FakeADC(has_minmax=True)
@@ -3079,8 +3259,23 @@ class TestAFCFPSBufferInit:
 
     def test_creates_fps_endstops(self):
         buf, afc, printer, adc = _build_real_fps_buffer()
-        assert isinstance(buf.fps_endstop, FPSEndstopWrapper)
-        assert isinstance(buf.fps_trailing_endstop, FPSEndstopWrapper)
+        assert isinstance(buf.fps_endstop, PollingEndstopWrapper)
+        assert isinstance(buf.fps_trailing_endstop, PollingEndstopWrapper)
+
+    def test_fps_endstops_wired_to_the_adc_mcu_and_buffer_thresholds(self):
+        buf, afc, printer, adc = _build_real_fps_buffer()
+        assert buf.fps_endstop.get_mcu() is adc.get_mcu()
+        assert buf.fps_trailing_endstop.get_mcu() is adc.get_mcu()
+
+        buf.smoothed_fps = buf._homing_high_point
+        assert buf.fps_endstop._trigger_func() is True
+        buf.smoothed_fps = buf.set_point
+        assert buf.fps_endstop._trigger_func() is False
+
+        buf.smoothed_fps = buf.low_point
+        assert buf.fps_trailing_endstop._trigger_func() is True
+        buf.smoothed_fps = buf.set_point
+        assert buf.fps_trailing_endstop._trigger_func() is False
 
     def test_registers_set_fps_set_point_command(self):
         afc = None
@@ -3089,7 +3284,8 @@ class TestAFCFPSBufferInit:
         afc.gcode.register_mux_command = MagicMock(wraps=afc.gcode.register_mux_command)
         printer = MockPrinter(afc=afc)
         printer.lookup_object("pins").setup_pin = MagicMock(return_value=_FakeADC())
-        config = MockConfig(name="AFC_FPS FPS1", printer=printer, values={"type": "FPS_PSF"})
+        config = MockConfig(name="AFC_FPS FPS1", printer=printer,
+                            values={"type": "FPS_PSF", "adc_pin": "PA5"})
         AFCFPSBuffer(config)
         names = [c[0][0] for c in afc.gcode.register_mux_command.call_args_list]
         assert "AFC_SET_FPS_SET_POINT" in names
@@ -3146,6 +3342,94 @@ class TestEnableClearAdvanceLatch:
         buf.clear_advance_latch()
         assert buf._latch_enabled is False
         assert buf._advance_latched is False
+
+
+class TestGetFpsEndstopForLane:
+    """Covers get_fps_endstop_for_lane, the fix for lanes sharing one FPS_PSF
+    buffer piling every lane's stepper onto one shared PollingEndstopWrapper:
+    each lane name must get its own clone."""
+
+    def _make_buffer_with_query_endstops(self, query_endstops=None):
+        buf, afc, printer, adc = _build_real_fps_buffer()
+        printer.objects["query_endstops"] = query_endstops or MagicMock()
+        return buf
+
+    def test_creates_and_registers_a_per_lane_clone(self):
+        query_endstops = MagicMock()
+        buf = self._make_buffer_with_query_endstops(query_endstops)
+
+        result = buf.get_fps_endstop_for_lane("lane1")
+
+        assert isinstance(result, PollingEndstopWrapper)
+        assert result is not buf.fps_endstop
+        query_endstops.register_endstop.assert_called_once_with(result, "lane1_buffer")
+
+    def test_caches_the_clone_per_lane_name(self):
+        query_endstops = MagicMock()
+        buf = self._make_buffer_with_query_endstops(query_endstops)
+
+        first = buf.get_fps_endstop_for_lane("lane1")
+        second = buf.get_fps_endstop_for_lane("lane1")
+
+        assert first is second
+        query_endstops.register_endstop.assert_called_once_with(first, "lane1_buffer")
+
+    def test_different_lanes_get_distinct_clones_with_isolated_steppers(self):
+        """The actual bug this fixes: two lanes sharing one buffer must not
+        end up with each other's stepper in get_steppers()."""
+        buf = self._make_buffer_with_query_endstops()
+
+        lane1_endstop = buf.get_fps_endstop_for_lane("lane1")
+        lane2_endstop = buf.get_fps_endstop_for_lane("lane2")
+        lane1_stepper = MagicMock()
+        lane1_endstop.add_stepper(lane1_stepper)
+
+        assert lane1_endstop is not lane2_endstop
+        assert lane1_endstop.get_steppers() == [lane1_stepper]
+        assert lane2_endstop.get_steppers() == []
+
+
+class TestGetFpsTrailingEndstopForLane:
+    """Covers get_fps_trailing_endstop_for_lane, the trailing-threshold
+    counterpart of get_fps_endstop_for_lane."""
+
+    def _make_buffer_with_query_endstops(self, query_endstops=None):
+        buf, afc, printer, adc = _build_real_fps_buffer()
+        printer.objects["query_endstops"] = query_endstops or MagicMock()
+        return buf
+
+    def test_creates_and_registers_a_per_lane_clone(self):
+        query_endstops = MagicMock()
+        buf = self._make_buffer_with_query_endstops(query_endstops)
+
+        result = buf.get_fps_trailing_endstop_for_lane("lane1")
+
+        assert isinstance(result, PollingEndstopWrapper)
+        assert result is not buf.fps_trailing_endstop
+        query_endstops.register_endstop.assert_called_once_with(
+            result, "lane1_buffer_trailing")
+
+    def test_caches_the_clone_per_lane_name(self):
+        query_endstops = MagicMock()
+        buf = self._make_buffer_with_query_endstops(query_endstops)
+
+        first = buf.get_fps_trailing_endstop_for_lane("lane1")
+        second = buf.get_fps_trailing_endstop_for_lane("lane1")
+
+        assert first is second
+        query_endstops.register_endstop.assert_called_once_with(first, "lane1_buffer_trailing")
+
+    def test_different_lanes_get_distinct_clones_with_isolated_steppers(self):
+        buf = self._make_buffer_with_query_endstops()
+
+        lane1_endstop = buf.get_fps_trailing_endstop_for_lane("lane1")
+        lane2_endstop = buf.get_fps_trailing_endstop_for_lane("lane2")
+        lane1_stepper = MagicMock()
+        lane1_endstop.add_stepper(lane1_stepper)
+
+        assert lane1_endstop is not lane2_endstop
+        assert lane1_endstop.get_steppers() == [lane1_stepper]
+        assert lane2_endstop.get_steppers() == []
 
 
 class TestFPSEnableBuffer:
@@ -3242,7 +3526,7 @@ class TestFPSEnableBuffer:
         lane.extruder_obj = MagicMock(th_extruder_name="extruder")
         buf._lane_has_rotation_control = MagicMock(return_value=True)
         buf.fault_detection_enabled = MagicMock(return_value=False)
-        buf._saved_multipliers["extruder"] = ("some_other_lane", 1.08)
+        buf._saved_multipliers[("extruder", lane.name)] = ("some_other_lane", 1.08)
         buf.set_multiplier = MagicMock()
         buf._last_multiplier = 99.0
         buf.enable_buffer(lane)
@@ -3255,10 +3539,12 @@ class TestFPSEnableBuffer:
         lane.extruder_obj = MagicMock(th_extruder_name="extruder")
         buf._lane_has_rotation_control = MagicMock(return_value=True)
         buf.fault_detection_enabled = MagicMock(return_value=False)
-        buf._saved_multipliers["extruder"] = (lane.name, 1.0)
+        buf._saved_multipliers[("extruder", lane.name)] = (lane.name, 1.0)
         buf.set_multiplier = MagicMock()
+        buf._last_multiplier = 99.0
         buf.enable_buffer(lane)
         buf.set_multiplier.assert_not_called()
+        assert buf._last_multiplier == 1.0
 
     def test_has_stepper_with_fault_detection_starts_it(self):
         buf, afc, reactor, printer = _make_fps_buffer()
@@ -3728,7 +4014,7 @@ class TestFPSExtruderPosUpdateEvent:
         buf.get_extruder_pos = MagicMock(return_value=150.0)  # > filament_error_pos (100)
         buf.extruder_pos_update_event(100.0)
         buf.pause_on_error.assert_called_once_with(
-            "AFC FPS buffer filament fault detected! Take necessary action.", True)
+            "AFC FPS buffer filament fault detected! Take necessary action.", True, gcmd="callback")
         buf.update_filament_error_pos.assert_called_once()
 
     def test_fps_stuck_extreme_but_pos_not_past_trip_is_noop(self):
@@ -3779,7 +4065,8 @@ class TestFPSCmdQueryBuffer:
     def test_reports_raw_smoothed_and_set_point(self):
         buf, afc, reactor, printer = _make_fps_buffer()
         buf.enable = False
-        buf.fps_value = 0.321
+        buf.reversed = False
+        buf.raw_value = 0.321
         buf.smoothed_fps = 0.456
         buf.set_point = 0.5
         buf.logger = MagicMock()
@@ -3788,6 +4075,28 @@ class TestFPSCmdQueryBuffer:
         assert "raw: 0.321" in msg
         assert "smoothed: 0.456" in msg
         assert "set_point: 0.50" in msg
+
+    def test_not_reversed_omits_raw_flipped_line(self):
+        buf, afc, reactor, printer = _make_fps_buffer()
+        buf.enable = False
+        buf.reversed = False
+        buf.raw_value = 0.2
+        buf.fps_value = 0.2
+        buf.logger = MagicMock()
+        buf.cmd_QUERY_BUFFER(MagicMock())
+        msg = buf.logger.info.call_args[0][0]
+        assert "raw flipped" not in msg
+
+    def test_reversed_reports_raw_flipped_line(self):
+        buf, afc, reactor, printer = _make_fps_buffer()
+        buf.enable = False
+        buf.reversed = True
+        buf.raw_value = 0.2
+        buf.fps_value = 0.8
+        buf.logger = MagicMock()
+        buf.cmd_QUERY_BUFFER(MagicMock())
+        msg = buf.logger.info.call_args[0][0]
+        assert "raw flipped: 0.800" in msg
 
     def test_not_enabled_skips_rotation_distance(self):
         buf, afc, reactor, printer = _make_fps_buffer()
@@ -3913,10 +4222,12 @@ class TestCmdAfcSetFpsSetPoint:
 class TestFPSGetStatus:
     def test_includes_base_and_fps_specific_keys(self):
         buf, afc, reactor, printer = _make_fps_buffer()
+        buf.raw_value = 0.234
         buf.fps_value = 0.3456
         buf.smoothed_fps = 0.4567
         buf.set_point = 0.5
         result = buf.get_status()
+        assert result["raw_value"] == 0.234
         assert result["fps_value"] == 0.346
         assert result["smoothed_fps"] == 0.457
         assert result["set_point"] == 0.5
@@ -3934,7 +4245,8 @@ class TestLoadConfigPrefix:
         from tests.conftest import MockConfig, MockPrinter, MockAFC
         afc = MockAFC()
         printer = MockPrinter(afc=afc)
-        config = MockConfig(name="AFC_buffer TN", printer=printer, values={})
+        config = MockConfig(name="AFC_buffer TN", printer=printer,
+                            values={"advance_pin": "PA0", "trailing_pin": "PA1"})
         with patch("extras.AFC_buffer.add_filament_switch",
                    return_value=(MagicMock(), MagicMock())):
             result = load_config_prefix(config)
@@ -3946,7 +4258,22 @@ class TestLoadConfigPrefix:
         afc = MockAFC()
         printer = MockPrinter(afc=afc)
         printer.lookup_object("pins").setup_pin = MagicMock(return_value=_FakeADC())
-        config = MockConfig(name="AFC_FPS FPS1", printer=printer, values={"type": "FPS_PSF"})
+        config = MockConfig(name="AFC_FPS FPS1", printer=printer,
+                            values={"type": "FPS_PSF", "adc_pin": "PA5"})
+        result = load_config_prefix(config)
+        assert isinstance(result, AFCFPSBuffer)
+
+    def test_comp_type_builds_afcfpsbuffer(self):
+        """type=COMP shares AFCFPSBuffer with FPS_PSF (see the
+        AFC_stepper.py FPS_PSF-endstop tests for the one place their
+        behavior actually diverges)."""
+        from extras.AFC_buffer import load_config_prefix
+        from tests.conftest import MockConfig, MockPrinter, MockAFC
+        afc = MockAFC()
+        printer = MockPrinter(afc=afc)
+        printer.lookup_object("pins").setup_pin = MagicMock(return_value=_FakeADC())
+        config = MockConfig(name="AFC_FPS FPS1", printer=printer,
+                            values={"type": "COMP", "adc_pin": "PA5"})
         result = load_config_prefix(config)
         assert isinstance(result, AFCFPSBuffer)
 
@@ -4010,3 +4337,26 @@ class TestModuleImportGuard:
             _exec_afc_buffer_with_blocked_dependency("extras.AFC_utils")
         assert str(exc_info.value).startswith(
             "Error when trying to import AFC_utils.add_filament_switch")
+
+
+class TestAFCBufferLedColorValidation:
+    OPTIONS = {
+        "led_buffer_advancing": "led_advancing",
+        "led_buffer_trailing": "led_trailing",
+        "led_buffer_neutral": "led_neutral",
+        "led_buffer_disable": "led_buffer_disabled",
+    }
+
+    @pytest.mark.parametrize("option", list(OPTIONS))
+    def test_invalid_color_raises_at_init(self, option):
+        from configfile import error
+        with pytest.raises(error) as exc:
+            _build_real_buffer(values={option: "0.1.0,0,0"})
+        assert str(exc.value) == (
+            f"[AFC_buffer TN] option '{option}' has invalid LED color '0.1.0,0,0', "
+            f"expected 3 or 4 comma separated numbers from 0 to 1 (R,G,B[,W])")
+
+    @pytest.mark.parametrize("option", list(OPTIONS))
+    def test_valid_color_stored_on_attribute(self, option):
+        buf, _, _ = _build_real_buffer(values={option: "0.2,0.4,0.6,0.8"})
+        assert getattr(buf, self.OPTIONS[option]) == "0.2,0.4,0.6,0.8"

@@ -12,7 +12,7 @@ Covers:
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, call
+from unittest.mock import MagicMock, call, patch
 import pytest
 
 from extras.AFC_lane import (
@@ -136,13 +136,14 @@ class TestAFCLaneState:
         assert AFCLaneState.CALIBRATING == "Calibrating"
 
     def test_all_constants_are_strings(self):
-        attrs = [a for a in dir(AFCLaneState) if not a.startswith("_")]
-        for attr in attrs:
-            assert isinstance(getattr(AFCLaneState, attr), str)
+        # Iterate enum members directly rather than dir(), since dir() on a
+        # (str, Enum) class also picks up inherited str methods like
+        # "capitalize" which aren't members of the enum at all.
+        for member in AFCLaneState:
+            assert isinstance(member.value, str)
 
     def test_all_constants_unique(self):
-        attrs = [a for a in dir(AFCLaneState) if not a.startswith("_")]
-        values = [getattr(AFCLaneState, a) for a in attrs]
+        values = [member.value for member in AFCLaneState]
         assert len(values) == len(set(values))
 
 
@@ -150,7 +151,9 @@ class TestAFCLaneState:
 
 class TestAFCHomingPoints:
     def test_none_constant(self):
-        assert AFCHomingPoints.NONE is None
+        # AFCHomingPoints is a (str, Enum), so NONE can't literally be the
+        # value None -- it's the empty string, used as the "no endstop" marker.
+        assert AFCHomingPoints.NONE == None
 
     def test_hub_constant(self):
         assert AFCHomingPoints.HUB == "hub"
@@ -198,6 +201,7 @@ def _make_afc_lane(fullname="AFC_stepper lane1"):
     lane.afc = MagicMock()
     lane.unit = "Turtle_1"
     lane.unit_obj = MagicMock()
+    lane.unit_obj.lane_load_state_follows_staging.return_value = False
     lane.hub_obj = None
     lane.buffer_obj = None
     lane.extruder_obj = MagicMock()
@@ -222,10 +226,64 @@ def _make_afc_lane(fullname="AFC_stepper lane1"):
     lane.short_moves_accel = 100
     lane._load_state = False
     lane.runout_lane = None
-    lane.map = "T0"
+    lane.map = ["T0"]
+    lane._map = ["T0"]
+    lane.current_map = "T0"
+    lane._sent_lane_data_keys = []
     lane.gcode = MagicMock()
     lane.need_purge = False
+    lane._afc_prep_done = False
+    lane.multi_color = []
+    lane.color_mode = ""
+    lane.custom_load_cmd = None
+    lane.filament_id = ""
     return lane
+
+
+class TestGetToolheadPreSensorState:
+    def test_buffer_mode_reads_the_buffer_advance_state(self):
+        lane = _make_afc_lane()
+        del lane.get_toolhead_pre_sensor_state
+        lane.extruder_obj.tool_start = "buffer"
+        lane.buffer_obj = MagicMock(advance_state=True)
+
+        assert lane.get_toolhead_pre_sensor_state() is True
+
+    def test_u1_button_state_true(self):
+        lane = _make_afc_lane()
+        del lane.get_toolhead_pre_sensor_state
+        lane.extruder_obj.tool_start = "tool_start_pin"
+        lane.extruder_obj.fila_tool_start = MagicMock(runout_buttun_state=1)
+
+        assert lane.get_toolhead_pre_sensor_state() is True
+
+    def test_u1_button_state_false(self):
+        lane = _make_afc_lane()
+        del lane.get_toolhead_pre_sensor_state
+        lane.extruder_obj.tool_start = "tool_start_pin"
+        lane.extruder_obj.fila_tool_start = MagicMock(runout_buttun_state=0)
+        lane.extruder_obj.tool_start_state = True
+
+        assert lane.get_toolhead_pre_sensor_state() is False
+
+    def test_plain_sensor_without_button_state_falls_back_to_tool_start_state(self):
+        lane = _make_afc_lane()
+        del lane.get_toolhead_pre_sensor_state
+        lane.extruder_obj.tool_start = "tool_start_pin"
+        # A switch sensor with no runout_buttun_state.
+        lane.extruder_obj.fila_tool_start = MagicMock(spec=[])
+        lane.extruder_obj.tool_start_state = True
+
+        assert lane.get_toolhead_pre_sensor_state() is True
+
+    def test_no_u1_sensor_falls_back_to_tool_start_state(self):
+        lane = _make_afc_lane()
+        del lane.get_toolhead_pre_sensor_state
+        lane.extruder_obj.tool_start = "tool_start_pin"
+        lane.extruder_obj.fila_tool_start = None
+        lane.extruder_obj.tool_start_state = False
+
+        assert lane.get_toolhead_pre_sensor_state() is False
 
 
 class TestAFCLaneInit:
@@ -255,6 +313,157 @@ class TestAFCLaneInit:
 
     def test_update_weight_delay_class_constant(self):
         assert AFCLane.UPDATE_WEIGHT_DELAY == 10.0
+
+
+# ── selector_cal_dis (real __init__ construction) ────────────────────────────
+# The rest of this file bypasses AFCLane.__init__ via __new__, but
+# selector_cal_dis's fix (always read, not just when a selector pin is
+# configured) only shows up in __init__ itself, so this drives a real
+# construction. add_filament_switch does real Klipper config-object wiring
+# that isn't worth reproducing under test, so it's patched out; the "unit"
+# config option has no default in AFCLane.__init__ and so must be supplied.
+
+def _make_real_afc_lane(name="lane1", values=None):
+    """Construct a real AFCLane via its actual __init__."""
+    from tests.conftest import MockAFC, MockConfig, MockPrinter
+
+    afc = MockAFC()
+    printer = MockPrinter(afc=afc)
+    all_values = {"unit": "Turtle_1:1"}
+    if values:
+        all_values.update(values)
+    config = MockConfig(name=f"AFC_stepper {name}", printer=printer, values=all_values)
+    with patch("extras.AFC_lane.add_filament_switch",
+               return_value=(MagicMock(), MagicMock())):
+        return AFCLane(config)
+
+
+class TestAFCLaneLoadState:
+    @staticmethod
+    def _lane(load_pin=None, follows=None, hub_pin=None):
+        values = {"load": load_pin} if load_pin else {}
+        lane = _make_real_afc_lane(values=values)
+        if follows is not None:
+            lane.unit_obj = MagicMock()
+            lane.unit_obj.lane_load_state_follows_staging.return_value = follows
+        lane.hub_obj = (None if hub_pin is None
+                        else MagicMock(is_virtual_pin=MagicMock(return_value=hub_pin == "virtual")))
+        return lane
+
+    def test_no_unit_yet_reads_the_load_sensor(self):
+        lane = self._lane(load_pin="PA1", hub_pin="PB1")
+        assert lane.unit_obj is None
+        lane._load_state = True
+        lane.loaded_to_hub = False
+        assert lane.load_state is True
+
+    def test_unit_that_does_not_follow_staging_reads_the_load_sensor(self):
+        lane = self._lane(load_pin="PA1", follows=False, hub_pin="PB1")
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is False
+        lane.unit_obj.lane_load_state_follows_staging.assert_called_with(lane)
+
+    def test_real_hub_reads_the_load_sensor(self):
+        lane = self._lane(load_pin="PA1", hub_pin="PB1")
+        lane._load_state = True
+        lane.loaded_to_hub = False
+        assert lane.load_state is True
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is False
+
+    def test_no_hub_reads_the_load_sensor(self):
+        lane = self._lane(load_pin="PA1")
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is False
+
+    def test_virtual_hub_follows_loaded_to_hub(self):
+        lane = self._lane(load_pin="PA1", hub_pin="virtual")
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is True
+        lane._load_state = True
+        lane.loaded_to_hub = False
+        assert lane.load_state is False
+
+    def test_follows_staging_on_a_real_hub(self):
+        lane = self._lane(follows=True, hub_pin="PB1")
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is True
+        lane._load_state = True
+        lane.loaded_to_hub = False
+        assert lane.load_state is False
+
+    def test_follows_staging_with_no_hub(self):
+        lane = self._lane(follows=True)
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is True
+
+
+class TestSelectorCalDis:
+    def test_defaults_to_zero_when_selector_not_configured(self):
+        lane = _make_real_afc_lane()
+        assert lane.selector_cal_dis == 0.0
+
+    def test_reads_from_config_when_selector_not_configured(self):
+        """This exact case (selector unset, selector_cal_distance set) used
+        to leave selector_cal_dis at None, since the read was nested inside
+        "if self.selector is not None"."""
+        lane = _make_real_afc_lane(values={"selector_cal_distance": 2.5})
+        assert lane.selector_cal_dis == 2.5
+
+    def test_reads_from_config_when_selector_also_configured(self):
+        lane = _make_real_afc_lane(values={"selector": "PA5", "selector_cal_distance": 1.5})
+        assert lane.selector_cal_dis == 1.5
+
+
+def _make_loader_lane(tool_end="PA2", custom_load_cmd=None, unit_loader=False):
+    """
+    Build a real lane with the given toolhead and loader setup.
+
+    :param tool_end: `pin_tool_end` value, None when not configured
+    :param custom_load_cmd: lane `custom_load_cmd`, None when not set
+    :param unit_loader: True when the lane's unit has its own `unit_load_lane`
+    :return AFCLane: lane under test
+    """
+    values = {"custom_load_cmd": custom_load_cmd} if custom_load_cmd else None
+    lane = _make_real_afc_lane(values=values)
+    spec = ["lane_loading", "unit_load_lane"] if unit_loader else ["lane_loading"]
+    lane.unit_obj = MagicMock(spec=spec)
+    lane.extruder_obj = MagicMock(tool_end=tool_end)
+    return lane
+
+
+class TestUsesStandardLoad:
+    def test_standard_lane_is_true(self):
+        assert _make_loader_lane().uses_standard_load() is True
+
+    def test_custom_load_cmd_is_false(self):
+        lane = _make_loader_lane(custom_load_cmd="MY_LOAD")
+        assert lane.custom_load_cmd == "MY_LOAD"
+        assert lane.uses_standard_load() is False
+
+    def test_unit_load_lane_is_false(self):
+        assert _make_loader_lane(unit_loader=True).uses_standard_load() is False
+
+
+class TestToolStnStartsAtToolEnd:
+    def test_standard_path_with_tool_end_is_true(self):
+        assert _make_loader_lane().tool_stn_starts_at_tool_end() is True
+
+    def test_no_tool_end_is_false(self):
+        assert _make_loader_lane(tool_end=None).tool_stn_starts_at_tool_end() is False
+
+    def test_custom_load_cmd_is_false(self):
+        lane = _make_loader_lane(custom_load_cmd="MY_LOAD")
+        assert lane.tool_stn_starts_at_tool_end() is False
+
+    def test_unit_load_lane_is_false(self):
+        assert _make_loader_lane(unit_loader=True).tool_stn_starts_at_tool_end() is False
 
 
 # ── _get_steppers: stepperless unit early return ─────────────────────────────
@@ -352,6 +561,508 @@ class TestSetHomingEndstop:
         ppins.setup_pin.assert_called_once_with("endstop", "!PA0")
         query_endstops.register_endstop.assert_called_once_with(endstop, f"{lane.name}_hub")
 
+    def test_pulldown_pin_strips_prefix_for_allow_multi_use_pin(self):
+        lane = _make_afc_lane()
+        ppins = MagicMock()
+        endstop = MagicMock()
+        ppins.setup_pin.return_value = endstop
+        query_endstops = MagicMock()
+
+        lane._set_homing_endstop(query_endstops, ppins, "!~PA0", "hub")
+
+        ppins.allow_multi_use_pin.assert_called_once_with("PA0")
+        ppins.parse_pin.assert_called_once_with("!~PA0", True, True)
+        ppins.setup_pin.assert_called_once_with("endstop", "!~PA0")
+        query_endstops.register_endstop.assert_called_once_with(endstop, f"{lane.name}_hub")
+
+
+# ── _set_object_homing_endstop ────────────────────────────────────────────────
+# Mirrors _set_homing_endstop but for a pre-built endstop object (e.g. a U1
+# sensor's PollingEndstopWrapper), which has no MCU pin to resolve one from.
+
+class TestSetObjectHomingEndstop:
+    def test_registers_the_object_and_updates_endstops(self):
+        lane = _make_afc_lane()
+        query_endstops = MagicMock()
+        endstop = MagicMock()
+
+        lane._set_object_homing_endstop(query_endstops, endstop, "tool")
+
+        query_endstops.register_endstop.assert_called_once_with(endstop, f"{lane.name}_tool")
+        assert lane.endstops["tool"] == {"endstop": endstop, "endstop_name": f"{lane.name}_tool"}
+
+    def test_register_failure_raises_wrapped_error(self):
+        lane = _make_afc_lane()
+        query_endstops = MagicMock()
+        query_endstops.register_endstop.side_effect = RuntimeError("boom")
+
+        with pytest.raises(Exception):
+            lane._set_object_homing_endstop(query_endstops, MagicMock(), "tool")
+
+
+# ── _setup_tool_start_endstop ─────────────────────────────────────────────────
+# Dispatches a TOOL endstop registration between a real pin_tool_start switch
+# and a U1-style motion sensor's software endstop (no pin to resolve); buffer,
+# virtual, and no-sensor-at-all extruders register nothing.
+
+class TestSetupToolStartEndstop:
+    def test_real_pin_registers_a_pin_based_endstop(self):
+        lane = _make_afc_lane()
+        query_endstops = MagicMock()
+        ppins = MagicMock()
+        endstop = MagicMock()
+        ppins.setup_pin.return_value = endstop
+        extruder = MagicMock(tool_start="PD3", tool_start_endstop=None)
+
+        lane._setup_tool_start_endstop(query_endstops, ppins, extruder)
+
+        ppins.setup_pin.assert_called_once_with("endstop", "PD3")
+        assert lane.endstops["tool"]["endstop"] is endstop
+
+    def test_u1_sensor_registers_its_polling_endstop(self):
+        lane = _make_afc_lane()
+        query_endstops = MagicMock()
+        ppins = MagicMock()
+        u1_endstop = MagicMock()
+        extruder = MagicMock(tool_start=None, tool_start_endstop=u1_endstop)
+
+        lane._setup_tool_start_endstop(query_endstops, ppins, extruder)
+
+        query_endstops.register_endstop.assert_called_once_with(u1_endstop, f"{lane.name}_tool")
+        ppins.setup_pin.assert_not_called()
+        assert lane.endstops["tool"]["endstop"] is u1_endstop
+
+    def test_buffer_tool_start_registers_nothing(self):
+        lane = _make_afc_lane()
+        query_endstops = MagicMock()
+        ppins = MagicMock()
+        extruder = MagicMock(tool_start="buffer", tool_start_endstop=None)
+
+        lane._setup_tool_start_endstop(query_endstops, ppins, extruder)
+
+        ppins.setup_pin.assert_not_called()
+        query_endstops.register_endstop.assert_not_called()
+        assert "tool" not in lane.endstops
+
+    def test_virtual_tool_start_registers_nothing(self):
+        lane = _make_afc_lane()
+        query_endstops = MagicMock()
+        ppins = MagicMock()
+        extruder = MagicMock(tool_start="virtual", tool_start_endstop=None)
+
+        lane._setup_tool_start_endstop(query_endstops, ppins, extruder)
+
+        ppins.setup_pin.assert_not_called()
+        query_endstops.register_endstop.assert_not_called()
+        assert "tool" not in lane.endstops
+
+    def test_no_sensor_at_all_registers_nothing(self):
+        lane = _make_afc_lane()
+        query_endstops = MagicMock()
+        ppins = MagicMock()
+        extruder = MagicMock(tool_start=None, tool_start_endstop=None)
+
+        lane._setup_tool_start_endstop(query_endstops, ppins, extruder)
+
+        ppins.setup_pin.assert_not_called()
+        query_endstops.register_endstop.assert_not_called()
+        assert "tool" not in lane.endstops
+
+
+class TestSyncToExtruder:
+    def test_noop_when_no_drive_stepper(self):
+        lane = _make_afc_lane()
+        lane.drive_stepper = None
+
+        lane.sync_to_extruder(gcmd=MagicMock())
+
+        # No AttributeError from calling into a None drive_stepper is itself
+        # the proof the early return fired.
+
+    def test_delegates_to_drive_stepper_with_update_current_and_extruder_name(self):
+        lane = _make_afc_lane()
+        lane.drive_stepper = MagicMock()
+        lane.extruder_obj.th_extruder_name = "extruder1"
+        gcmd = MagicMock()
+
+        lane.sync_to_extruder(False, gcmd=gcmd)
+
+        lane.drive_stepper.sync_to_extruder.assert_called_once_with(
+            False, th_extruder_name="extruder1", gcmd=gcmd)
+
+    def test_passes_gcmd_through(self):
+        lane = _make_afc_lane()
+        lane.drive_stepper = MagicMock()
+        gcmd = MagicMock()
+
+        lane.sync_to_extruder(gcmd=gcmd)
+
+        lane.drive_stepper.sync_to_extruder.assert_called_once_with(
+            True, th_extruder_name=lane.extruder_obj.th_extruder_name, gcmd=gcmd)
+
+
+class TestUnsyncToExtruder:
+    def test_noop_when_no_drive_stepper(self):
+        lane = _make_afc_lane()
+        lane.drive_stepper = None
+
+        lane.unsync_to_extruder(gcmd=MagicMock())
+
+        # No AttributeError from calling into a None drive_stepper is itself
+        # the proof the early return fired.
+
+    def test_delegates_to_drive_stepper_with_update_current(self):
+        lane = _make_afc_lane()
+        lane.drive_stepper = MagicMock()
+        gcmd = MagicMock()
+
+        lane.unsync_to_extruder(False, gcmd=gcmd)
+
+        lane.drive_stepper.unsync_to_extruder.assert_called_once_with(False, gcmd=gcmd)
+
+    def test_passes_gcmd_through(self):
+        lane = _make_afc_lane()
+        lane.drive_stepper = MagicMock()
+        gcmd = MagicMock()
+
+        lane.unsync_to_extruder(gcmd=gcmd)
+
+        lane.drive_stepper.unsync_to_extruder.assert_called_once_with(True, gcmd=gcmd)
+
+
+class TestSetLoadCurrent:
+    def test_noop_when_no_drive_stepper(self):
+        lane = _make_afc_lane()
+        lane.drive_stepper = None
+
+        lane.set_load_current(gcmd=MagicMock())
+
+        # No AttributeError from calling into a None drive_stepper is itself
+        # the proof the early return fired.
+
+    def test_delegates_to_drive_stepper(self):
+        lane = _make_afc_lane()
+        lane.drive_stepper = MagicMock()
+        gcmd = MagicMock()
+
+        lane.set_load_current(gcmd)
+
+        lane.drive_stepper.set_load_current.assert_called_once_with(gcmd=gcmd)
+
+
+class TestSetPrintCurrent:
+    def test_noop_when_no_drive_stepper(self):
+        lane = _make_afc_lane()
+        lane.drive_stepper = None
+
+        lane.set_print_current(gcmd=MagicMock())
+
+        # No AttributeError from calling into a None drive_stepper is itself
+        # the proof the early return fired.
+
+    def test_delegates_to_drive_stepper(self):
+        lane = _make_afc_lane()
+        lane.drive_stepper = MagicMock()
+        gcmd = MagicMock()
+
+        lane.set_print_current(gcmd)
+
+        lane.drive_stepper.set_print_current.assert_called_once_with(gcmd=gcmd)
+
+
+class TestResetDriveStepper:
+    def test_no_drive_stepper_returns_none(self):
+        lane = _make_real_afc_lane()
+        lane.drive_stepper = None
+
+        assert lane.reset_drive_stepper() is None
+
+    def test_sets_rotation_distance_to_base(self):
+        lane = _make_real_afc_lane()
+        lane.drive_stepper = MagicMock()
+        lane.drive_stepper.get_current_rotation_distance.return_value = 22.6789
+
+        lane.reset_drive_stepper()
+
+        lane.drive_stepper.update_rotation_distance.assert_called_once_with(1)
+
+    def test_returns_previous_rotation_distance(self):
+        lane = _make_real_afc_lane()
+        lane.drive_stepper = MagicMock()
+        lane.drive_stepper.get_current_rotation_distance.return_value = 22.6789
+
+        assert lane.reset_drive_stepper() == 22.6789
+
+
+class TestRestoreDriveStepper:
+    def test_no_drive_stepper_does_nothing(self):
+        lane = _make_real_afc_lane()
+        lane.drive_stepper = None
+
+        lane.restore_drive_stepper(22.6789)
+
+        # No AttributeError from calling into a None drive_stepper is itself
+        # the proof the guard fired.
+
+    def test_previous_rotation_distance_none_does_nothing(self):
+        lane = _make_real_afc_lane()
+        lane.drive_stepper = MagicMock()
+
+        lane.restore_drive_stepper(None)
+
+        lane.drive_stepper.set_current_rotation_distance.assert_not_called()
+
+    def test_restores_previous_rotation_distance(self):
+        lane = _make_real_afc_lane()
+        lane.drive_stepper = MagicMock()
+
+        lane.restore_drive_stepper(22.6789)
+
+        lane.drive_stepper.set_current_rotation_distance.assert_called_once_with(22.6789)
+
+
+class TestToolSwap:
+    def test_noop_when_no_toolchanger(self):
+        lane = _make_afc_lane()
+        lane.extruder_obj.tc_unit_obj = None
+
+        lane.tool_swap(gcmd=MagicMock())
+
+        # No AttributeError from calling into a None tc_unit_obj is itself
+        # the proof the early return fired.
+
+    def test_delegates_to_toolchanger_unit_with_set_start_time_false(self):
+        lane = _make_afc_lane()
+        lane.extruder_obj.tc_unit_obj = MagicMock()
+        gcmd = MagicMock()
+
+        lane.tool_swap(gcmd)
+
+        lane.extruder_obj.tc_unit_obj.tool_swap.assert_called_once_with(
+            lane, set_start_time=False, gcmd=gcmd)
+
+    def test_passes_gcmd_through(self):
+        lane = _make_afc_lane()
+        lane.extruder_obj.tc_unit_obj = MagicMock()
+        gcmd = MagicMock()
+
+        lane.tool_swap(gcmd)
+
+        lane.extruder_obj.tc_unit_obj.tool_swap.assert_called_once_with(
+            lane, set_start_time=False, gcmd=gcmd)
+
+
+# ── _attach_tool_start_endstop_to_stepper ─────────────────────────────────────
+# Lanes with no extruder of their own (e.g. Vivid) never set a TOOL endstop in
+# __init__; handle_unit_connect attaches the extruder's U1 endstop instead.
+
+class TestAttachToolStartEndstopToStepper:
+    def test_attaches_to_the_shared_drive_stepper(self):
+        lane = _make_afc_lane()
+        drive_stepper = MagicMock()
+        drive_stepper._endstops = {}
+        drive_stepper.name = "toolchanger_stepper"
+        lane.drive_stepper = drive_stepper
+        per_lane_endstop = MagicMock()
+        lane.extruder_obj = MagicMock(tool_start_endstop=MagicMock())
+        lane.extruder_obj.get_tool_start_endstop_for_lane = MagicMock(
+            return_value=per_lane_endstop)
+
+        lane._attach_tool_start_endstop_to_stepper()
+
+        lane.extruder_obj.get_tool_start_endstop_for_lane.assert_called_once_with(
+            "toolchanger_stepper")
+        assert drive_stepper._endstops["tool_start"] == (
+            per_lane_endstop, "toolchanger_stepper_tool_start")
+        per_lane_endstop.add_stepper.assert_called_once_with(
+            drive_stepper.extruder_stepper.stepper)
+
+    def test_attaches_to_its_own_stepper_when_not_shared(self):
+        """A lane with its own real stepper (self.drive_stepper is None) and
+        a U1 sensor instead of its own AFC_extruder resolution attaches onto
+        itself, asking for a clone keyed on its own name rather than reusing
+        the extruder's shared endstop object directly."""
+        lane = _make_afc_lane()
+        lane.drive_stepper = None
+        lane._endstops = {}
+        lane.name = "lane1"
+        lane.extruder_stepper = MagicMock()
+        per_lane_endstop = MagicMock()
+        lane.extruder_obj = MagicMock(tool_start_endstop=MagicMock())
+        lane.extruder_obj.get_tool_start_endstop_for_lane = MagicMock(
+            return_value=per_lane_endstop)
+
+        lane._attach_tool_start_endstop_to_stepper()
+
+        lane.extruder_obj.get_tool_start_endstop_for_lane.assert_called_once_with("lane1")
+        assert lane._endstops["tool_start"] == (per_lane_endstop, "lane1_tool_start")
+
+    def test_noop_when_real_pin_tool_start_already_registered(self):
+        """A real pin_tool_start endstop already resolved correctly (via the
+        normal AFCExtruderStepper._init_endstops path); must not be
+        overwritten by the U1 fallback."""
+        lane = _make_afc_lane()
+        drive_stepper = MagicMock()
+        existing = (MagicMock(), "tool_start")
+        drive_stepper._endstops = {"tool_start": existing}
+        lane.drive_stepper = drive_stepper
+        lane.extruder_obj = MagicMock(tool_start_endstop=MagicMock())
+
+        lane._attach_tool_start_endstop_to_stepper()
+
+        assert drive_stepper._endstops["tool_start"] is existing
+
+    def test_noop_when_no_u1_sensor(self):
+        lane = _make_afc_lane()
+        drive_stepper = MagicMock()
+        drive_stepper._endstops = {}
+        lane.drive_stepper = drive_stepper
+        lane.extruder_obj = MagicMock(tool_start_endstop=None)
+
+        lane._attach_tool_start_endstop_to_stepper()
+
+        assert "tool_start" not in drive_stepper._endstops
+
+    def test_noop_for_stepperless_lane(self):
+        """A lane with no drive_stepper and no _endstops of its own (e.g. a
+        stepperless unit like ACE/OpenAMS) has nothing to attach to."""
+        lane = _make_afc_lane()
+        lane.drive_stepper = None
+        assert not hasattr(lane, "_endstops")
+        lane.extruder_obj = MagicMock(tool_start_endstop=MagicMock())
+
+        lane._attach_tool_start_endstop_to_stepper()  # should not raise
+
+
+# _attach_fps_psf_buffer_endstop_to_stepper
+# Lanes that share one physical drive stepper (HTLF, NightOwl, QuattroBox) but
+# each have their own FPS_PSF buffer never get wired up by
+# AFC_stepper._handle_ready, which only fires once for the shared drive
+# stepper itself. handle_unit_connect attaches each lane's own buffer here
+# instead, under a lane-prefixed name.
+
+class TestAttachFpsPsfBufferEndstopToStepper:
+    def _make_fps_buffer(self):
+        buffer_obj = MagicMock()
+        buffer_obj.type = "FPS_PSF"
+        buffer_obj.get_fps_endstop_for_lane = MagicMock(return_value=MagicMock())
+        buffer_obj.get_fps_trailing_endstop_for_lane = MagicMock(return_value=MagicMock())
+        return buffer_obj
+
+    def test_attaches_buffer_and_trailing_on_the_shared_drive_stepper(self):
+        lane = _make_afc_lane(fullname="AFC_lane lane4")
+        drive_stepper = MagicMock()
+        drive_stepper._endstops = {}
+        lane.drive_stepper = drive_stepper
+        lane.buffer_obj = self._make_fps_buffer()
+        lane.extruder_obj = MagicMock(tool_start="PD3")
+
+        lane._attach_fps_psf_buffer_endstop_to_stepper()
+
+        lane_fps_endstop = lane.buffer_obj.get_fps_endstop_for_lane.return_value
+        lane_fps_trailing_endstop = lane.buffer_obj.get_fps_trailing_endstop_for_lane.return_value
+        lane.buffer_obj.get_fps_endstop_for_lane.assert_called_once_with("lane4")
+        lane.buffer_obj.get_fps_trailing_endstop_for_lane.assert_called_once_with("lane4")
+        assert drive_stepper._endstops["lane4_buffer"] == (
+            lane_fps_endstop, "lane4_buffer")
+        assert drive_stepper._endstops["lane4_buffer_trailing"] == (
+            lane_fps_trailing_endstop, "lane4_buffer_trailing")
+        assert "lane4_tool_start" not in drive_stepper._endstops
+        assert lane.endstops[AFCHomingPoints.BUFFER] == {
+            "endstop": lane_fps_endstop, "endstop_name": "lane4_buffer"}
+        lane_fps_endstop.add_stepper.assert_called_once_with(
+            drive_stepper.extruder_stepper.stepper)
+        lane_fps_trailing_endstop.add_stepper.assert_called_once_with(
+            drive_stepper.extruder_stepper.stepper)
+
+    def test_also_attaches_tool_start_when_extruder_uses_buffer(self):
+        lane = _make_afc_lane(fullname="AFC_lane lane4")
+        drive_stepper = MagicMock()
+        drive_stepper._endstops = {}
+        lane.drive_stepper = drive_stepper
+        lane.buffer_obj = self._make_fps_buffer()
+        lane.extruder_obj = MagicMock(tool_start="buffer")
+
+        lane._attach_fps_psf_buffer_endstop_to_stepper()
+
+        lane_fps_endstop = lane.buffer_obj.get_fps_endstop_for_lane.return_value
+        assert drive_stepper._endstops["lane4_tool_start"] == (
+            lane_fps_endstop, "lane4_tool_start")
+        assert drive_stepper._endstops["lane4_buffer"] == (
+            lane_fps_endstop, "lane4_buffer")
+
+    def test_noop_when_lane_owns_its_own_stepper(self):
+        """A lane with its own real stepper (self.drive_stepper is None) is
+        handled by AFC_stepper._handle_ready instead; must not be touched here."""
+        lane = _make_afc_lane()
+        lane.drive_stepper = None
+        lane.buffer_obj = self._make_fps_buffer()
+        lane.extruder_obj = MagicMock(tool_start="buffer")
+
+        lane._attach_fps_psf_buffer_endstop_to_stepper()  # should not raise
+
+        lane.buffer_obj.get_fps_endstop_for_lane.assert_not_called()
+
+    def test_noop_when_no_buffer_obj(self):
+        lane = _make_afc_lane(fullname="AFC_lane lane4")
+        drive_stepper = MagicMock()
+        drive_stepper._endstops = {}
+        lane.drive_stepper = drive_stepper
+        lane.buffer_obj = None
+        lane.extruder_obj = MagicMock(tool_start="buffer")
+
+        lane._attach_fps_psf_buffer_endstop_to_stepper()
+
+        assert drive_stepper._endstops == {}
+
+    def test_attaches_buffer_and_trailing_when_buffer_is_comp(self):
+        """COMP shares AFCFPSBuffer with FPS_PSF (see AFC_buffer.py's
+        load_config_prefix) and is in FPS_PSF_TYPES, so it must be attached
+        the same way a true FPS_PSF buffer is."""
+        lane = _make_afc_lane(fullname="AFC_lane lane4")
+        drive_stepper = MagicMock()
+        drive_stepper._endstops = {}
+        lane.drive_stepper = drive_stepper
+        lane.buffer_obj = self._make_fps_buffer()
+        lane.buffer_obj.type = "COMP"
+        lane.extruder_obj = MagicMock(tool_start="PD3")
+
+        lane._attach_fps_psf_buffer_endstop_to_stepper()
+
+        lane_fps_endstop = lane.buffer_obj.get_fps_endstop_for_lane.return_value
+        assert drive_stepper._endstops["lane4_buffer"] == (
+            lane_fps_endstop, "lane4_buffer")
+
+    def test_noop_when_buffer_is_not_fps_psf(self):
+        lane = _make_afc_lane(fullname="AFC_lane lane4")
+        drive_stepper = MagicMock()
+        drive_stepper._endstops = {}
+        lane.drive_stepper = drive_stepper
+        lane.buffer_obj = MagicMock(type="switched")
+        lane.extruder_obj = MagicMock(tool_start="buffer")
+
+        lane._attach_fps_psf_buffer_endstop_to_stepper()
+
+        assert drive_stepper._endstops == {}
+
+    def test_does_not_overwrite_an_already_registered_buffer_endstop(self):
+        lane = _make_afc_lane(fullname="AFC_lane lane4")
+        drive_stepper = MagicMock()
+        existing_buffer = (MagicMock(), "lane4_buffer")
+        existing_trailing = (MagicMock(), "lane4_buffer_trailing")
+        drive_stepper._endstops = {
+            "lane4_buffer": existing_buffer, "lane4_buffer_trailing": existing_trailing}
+        lane.drive_stepper = drive_stepper
+        lane.buffer_obj = self._make_fps_buffer()
+        lane.extruder_obj = MagicMock(tool_start="PD3")
+
+        lane._attach_fps_psf_buffer_endstop_to_stepper()
+
+        assert drive_stepper._endstops["lane4_buffer"] is existing_buffer
+        assert drive_stepper._endstops["lane4_buffer_trailing"] is existing_trailing
+        lane.buffer_obj.get_fps_endstop_for_lane.assert_not_called()
+        lane.buffer_obj.get_fps_trailing_endstop_for_lane.assert_not_called()
+
 
 # ── move_advanced: stepperless unit delegation ───────────────────────────────
 # New branch: stepperless units (e.g. OpenAMS) delegate the move to the unit's
@@ -370,7 +1081,7 @@ class TestMoveAdvancedStepperlessDelegation:
         lane.unit_obj = MagicMock(spec=["stepperless_drive", "lane_move"])
         lane.unit_obj.stepperless_drive = True
 
-        lane.move_advanced(25.0, SpeedMode.SHORT)
+        lane.move_advanced(25.0, SpeedMode.SHORT, gcmd=MagicMock())
 
         lane.unit_obj.lane_move.assert_called_once_with(lane, 25.0, SpeedMode.SHORT)
         lane.move.assert_not_called()
@@ -378,29 +1089,32 @@ class TestMoveAdvancedStepperlessDelegation:
     def test_unit_obj_none_does_not_delegate(self):
         lane = self._make()
         lane.unit_obj = None
+        gcmd = MagicMock()
 
-        lane.move_advanced(25.0, SpeedMode.SHORT)
+        lane.move_advanced(25.0, SpeedMode.SHORT, gcmd=gcmd)
 
-        lane.move.assert_called_once_with(25.0, 50, 100, False)
+        lane.move.assert_called_once_with(25.0, 50, 100, False, gcmd=gcmd)
 
     def test_stepperless_false_does_not_delegate(self):
         lane = self._make()
         lane.unit_obj = MagicMock(spec=["stepperless_drive", "lane_move"])
         lane.unit_obj.stepperless_drive = False
+        gcmd = MagicMock()
 
-        lane.move_advanced(25.0, SpeedMode.SHORT)
+        lane.move_advanced(25.0, SpeedMode.SHORT, gcmd=gcmd)
 
         lane.unit_obj.lane_move.assert_not_called()
-        lane.move.assert_called_once_with(25.0, 50, 100, False)
+        lane.move.assert_called_once_with(25.0, 50, 100, False, gcmd=gcmd)
 
     def test_stepperless_true_but_no_lane_move_does_not_delegate(self):
         lane = self._make()
         lane.unit_obj = MagicMock(spec=["stepperless_drive"])
         lane.unit_obj.stepperless_drive = True
+        gcmd = MagicMock()
 
-        lane.move_advanced(25.0, SpeedMode.SHORT)
+        lane.move_advanced(25.0, SpeedMode.SHORT, gcmd=gcmd)
 
-        lane.move.assert_called_once_with(25.0, 50, 100, False)
+        lane.move.assert_called_once_with(25.0, 50, 100, False, gcmd=gcmd)
 
 
 # ── _prep_capture_td1: unit hook interception ────────────────────────────────
@@ -421,36 +1135,39 @@ class TestPrepCaptureTd1UnitHook:
         lane = self._make()
         lane.unit_obj = MagicMock(spec=["prep_capture_td1"])
         lane.unit_obj.prep_capture_td1.return_value = ("ok", "msg")
+        gcmd = MagicMock()
 
-        lane._prep_capture_td1()
+        lane._prep_capture_td1(gcmd)
 
-        lane.unit_obj.prep_capture_td1.assert_called_once_with(lane)
+        lane.unit_obj.prep_capture_td1.assert_called_once_with(lane, gcmd=gcmd)
         lane.get_td1_data.assert_not_called()
 
     def test_hook_returns_none_falls_through_to_default_capture(self):
         lane = self._make()
         lane.unit_obj = MagicMock(spec=["prep_capture_td1"])
         lane.unit_obj.prep_capture_td1.return_value = None
+        gcmd = MagicMock()
 
-        lane._prep_capture_td1()
+        lane._prep_capture_td1(gcmd)
 
-        lane.unit_obj.prep_capture_td1.assert_called_once_with(lane)
-        lane.get_td1_data.assert_called_once_with()
+        lane.unit_obj.prep_capture_td1.assert_called_once_with(lane, gcmd=gcmd)
+        lane.get_td1_data.assert_called_once_with(gcmd=gcmd)
 
     def test_no_hook_falls_through_to_default_capture(self):
         lane = self._make()
         lane.unit_obj = MagicMock(spec=[])
+        gcmd = MagicMock()
 
-        lane._prep_capture_td1()
+        lane._prep_capture_td1(gcmd)
 
-        lane.get_td1_data.assert_called_once_with()
+        lane.get_td1_data.assert_called_once_with(gcmd=gcmd)
 
     def test_td1_when_loaded_false_skips_entire_block(self):
         lane = self._make(td1_when_loaded=False)
         lane.unit_obj = MagicMock(spec=["prep_capture_td1"])
         lane.unit_obj.prep_capture_td1.return_value = ("ok", "msg")
 
-        lane._prep_capture_td1()
+        lane._prep_capture_td1(MagicMock())
 
         lane.unit_obj.prep_capture_td1.assert_not_called()
         lane.get_td1_data.assert_not_called()
@@ -474,20 +1191,23 @@ class TestGetTd1DataUnitHook:
         lane = self._make_no_device()
         lane.unit_obj = MagicMock(spec=["capture_td1_data"])
         lane.unit_obj.capture_td1_data.return_value = (True, "captured via unit")
+        gcmd = MagicMock()
 
-        result = lane.get_td1_data()
+        result = lane.get_td1_data(gcmd)
 
         assert result == (True, "captured via unit")
-        lane.unit_obj.capture_td1_data.assert_called_once_with(lane)
+        lane.unit_obj.capture_td1_data.assert_called_once_with(lane, gcmd)
 
     def test_hook_returns_none_falls_through_to_default_logic(self):
         lane = self._make_no_device()
-        lane.unit_obj = MagicMock(spec=["capture_td1_data"])
+        lane.unit_obj = MagicMock(spec=["capture_td1_data", "lane_load_state_follows_staging"])
         lane.unit_obj.capture_td1_data.return_value = None
+        gcmd = MagicMock()
+        lane.unit_obj.lane_load_state_follows_staging.return_value = False
 
-        status, msg = lane.get_td1_data()
+        status, msg = lane.get_td1_data(gcmd)
 
-        lane.unit_obj.capture_td1_data.assert_called_once_with(lane)
+        lane.unit_obj.capture_td1_data.assert_called_once_with(lane, gcmd)
         # Default logic reaches the "not loaded" check, proving execution
         # actually continued past the hook instead of using its result.
         assert status is False
@@ -495,12 +1215,88 @@ class TestGetTd1DataUnitHook:
 
     def test_no_hook_falls_through_to_default_logic(self):
         lane = self._make_no_device()
-        lane.unit_obj = MagicMock(spec=[])
+        lane.unit_obj = MagicMock(spec=["lane_load_state_follows_staging"])
+        lane.unit_obj.lane_load_state_follows_staging.return_value = False
 
-        status, msg = lane.get_td1_data()
+        status, msg = lane.get_td1_data(MagicMock())
 
         assert status is False
         assert "not loaded" in msg.lower()
+
+
+# ── get_td1_data_load / _apply_td1_data_load ──────────────────────────────────
+# Runs at the end of every TOOL_LOAD, so this fetches asynchronously (unlike
+# get_td1_data above, used by calibration/PREP capture, which stays synchronous).
+
+class TestGetTd1DataLoad:
+    def _make(self, td1_present=True, td1_device_id="SN1"):
+        lane = _make_afc_lane()
+        lane.afc.td1_present = td1_present
+        lane.td1_device_id = td1_device_id
+        lane.afc.moonraker = MagicMock()
+        return lane
+
+    def test_td1_not_present_skips_entirely(self):
+        lane = self._make(td1_present=False)
+        lane.get_td1_data_load()
+        lane.afc.moonraker.get_td1_data_async.assert_not_called()
+
+    def test_no_device_id_skips_entirely(self):
+        lane = self._make(td1_device_id=None)
+        lane.get_td1_data_load()
+        lane.afc.moonraker.get_td1_data_async.assert_not_called()
+
+    def test_no_moonraker_skips_entirely(self):
+        lane = self._make()
+        lane.afc.moonraker = None
+        lane.get_td1_data_load()  # must not raise
+
+    def test_dispatches_async_fetch_with_apply_callback(self):
+        lane = self._make()
+        lane.get_td1_data_load()
+        lane.afc.moonraker.get_td1_data_async.assert_called_once_with(
+            lane._apply_td1_data_load)
+
+
+class TestApplyTd1DataLoad:
+    def _make(self, td1_device_id="SN1"):
+        lane = _make_afc_lane()
+        lane.td1_device_id = td1_device_id
+        lane.unit_obj = MagicMock()
+        return lane
+
+    def test_invalid_device_skips_apply(self):
+        lane = self._make()
+        lane.afc.function._check_td1_id_in_data.return_value = (False, "not found")
+
+        lane._apply_td1_data_load({"OTHER": {}})
+
+        lane.afc.function._check_td1_id_in_data.assert_called_once_with({"OTHER": {}}, "SN1")
+        lane.unit_obj._apply_td1_data.assert_not_called()
+
+    def test_valid_device_applies_with_ignore_time(self):
+        lane = self._make()
+        lane.afc.function._check_td1_id_in_data.return_value = (True, "")
+        devices = {"SN1": {"td": "PLA", "color": "#FF0000", "scan_time": "2024-01-01T12:00:00Z"}}
+
+        lane._apply_td1_data_load(devices)
+
+        args = lane.unit_obj._apply_td1_data.call_args[0]
+        assert args[0] is lane
+        assert args[2] == devices
+        kwargs = lane.unit_obj._apply_td1_data.call_args[1]
+        assert kwargs.get("ignore_time") is True
+
+    def test_none_devices_from_failed_fetch_is_treated_as_invalid(self):
+        """A failed async fetch delivers None; _check_td1_id_in_data already
+        handles that (device can't be found in no data), so apply is skipped."""
+        lane = self._make()
+        lane.afc.function._check_td1_id_in_data.return_value = (False, "not found")
+
+        lane._apply_td1_data_load(None)
+
+        lane.afc.function._check_td1_id_in_data.assert_called_once_with(None, "SN1")
+        lane.unit_obj._apply_td1_data.assert_not_called()
 
 
 # ── handle_load_runout ────────────────────────────────────────────────────────
@@ -586,7 +1382,7 @@ class TestHandleLoadRunout:
     def test_outer_gate_all_true_processes_load(self):
         lane = self._make()
         lane.handle_load_runout(100.0, True)
-        lane.set_loaded.assert_called_once_with()
+        lane.set_loaded.assert_called_once_with(gcmd="callback")
 
     # -- load_state True: staged spool id stashing --
 
@@ -609,7 +1405,7 @@ class TestHandleLoadRunout:
         lane = self._make()
         lane._load_suppressed = False
         lane.handle_load_runout(100.0, True)
-        lane.unit_obj.on_filament_insert.assert_called_once_with(lane)
+        lane.unit_obj.on_filament_insert.assert_called_once_with(lane, gcmd="callback")
 
     def test_missing_on_filament_insert_hook_does_not_raise(self):
         lane = self._make()
@@ -639,7 +1435,7 @@ class TestHandleLoadRunout:
         lane.td1_device_id = "td1_1"
         lane.tool_loaded = False
         lane.handle_load_runout(100.0, True)
-        lane._prep_capture_td1.assert_called_once_with()
+        lane._prep_capture_td1.assert_called_once_with(gcmd="callback")
 
     # -- load_state True: direct_load hub --
 
@@ -650,7 +1446,8 @@ class TestHandleLoadRunout:
         lane.handle_load_runout(100.0, True)
         lane.afc.function.is_printing.assert_called_once_with(check_movement=True)
         lane.afc.error.AFC_error.assert_called_once_with(
-            "Cannot load spool to toolhead while printer is actively moving or homing", False
+            "Cannot load spool to toolhead while printer is actively moving or homing", False,
+            gcmd="callback"
         )
         lane.afc.TOOL_LOAD.assert_not_called()
 
@@ -658,9 +1455,21 @@ class TestHandleLoadRunout:
         lane = self._make()
         lane.hub = "direct_load"
         lane.afc.function.is_printing = MagicMock(return_value=False)
+        lane.afc.TOOL_LOAD.return_value = True
         lane.handle_load_runout(100.0, True)
-        lane.afc.TOOL_LOAD.assert_called_once_with(lane)
+        lane.afc.TOOL_LOAD.assert_called_once_with(lane, gcmd="callback")
         lane.afc.error.AFC_error.assert_not_called()
+        lane.afc.afc_stats.increase_load_error_count.assert_not_called()
+
+    def test_direct_load_tool_load_failure_increases_load_error_count(self):
+        """When TOOL_LOAD fails in the direct_load branch, the failure is
+        recorded via increase_load_error_count(self.afc)."""
+        lane = self._make()
+        lane.hub = "direct_load"
+        lane.afc.function.is_printing = MagicMock(return_value=False)
+        lane.afc.TOOL_LOAD.return_value = False
+        lane.handle_load_runout(100.0, True)
+        lane.afc.afc_stats.increase_load_error_count.assert_called_once_with(lane.afc)
 
     def test_non_direct_load_hub_skips_tool_load_branch(self):
         lane = self._make()
@@ -672,7 +1481,7 @@ class TestHandleLoadRunout:
     def test_load_state_true_always_runs_post_prep_macro(self):
         lane = self._make()
         lane.handle_load_runout(100.0, True)
-        lane._post_prep_user_macro.assert_called_once_with()
+        lane._post_prep_user_macro.assert_called_once_with(gcmd="callback")
 
     # -- load_state False: on_filament_remove always fires --
 
@@ -681,7 +1490,7 @@ class TestHandleLoadRunout:
         lane.unit_obj.check_runout.return_value = False
         lane.status = "None"
         lane.handle_load_runout(100.0, False)
-        lane.unit_obj.on_filament_remove.assert_called_once_with(lane)
+        lane.unit_obj.on_filament_remove.assert_called_once_with(lane, gcmd="callback")
 
     # -- load_state False: disabled-sensor warning gate (each alone False) --
 
@@ -691,7 +1500,7 @@ class TestHandleLoadRunout:
         lane.unit_obj.check_runout.return_value = False
         lane.handle_load_runout(100.0, False)
         assert lane.logger.messages == []
-        lane.set_unloaded.assert_called_once_with()
+        lane.set_unloaded.assert_called_once_with(gcmd="callback")
 
     def test_sensor_enabled_true_skips_disabled_warning(self):
         lane = self._make()
@@ -701,7 +1510,7 @@ class TestHandleLoadRunout:
         lane.unit_obj.check_runout.return_value = False
         lane.handle_load_runout(100.0, False)
         assert lane.logger.messages == []
-        lane.set_unloaded.assert_called_once_with()
+        lane.set_unloaded.assert_called_once_with(gcmd="callback")
 
     def test_not_printing_skips_disabled_warning(self):
         lane = self._make()
@@ -711,7 +1520,7 @@ class TestHandleLoadRunout:
         lane.unit_obj.check_runout.return_value = False
         lane.handle_load_runout(100.0, False)
         assert lane.logger.messages == []
-        lane.set_unloaded.assert_called_once_with()
+        lane.set_unloaded.assert_called_once_with(gcmd="callback")
 
     def test_disabled_sensor_while_printing_logs_warning_exactly(self):
         lane = self._make()
@@ -742,7 +1551,7 @@ class TestHandleLoadRunout:
         lane.unit_obj.handle_runout = MagicMock(return_value=False)
         lane.runout_lane = "lane2"
         lane.handle_load_runout(100.0, False)
-        lane._perform_infinite_runout.assert_called_once_with()
+        lane._perform_infinite_runout.assert_called_once_with(gcmd="callback")
         lane._perform_pause_runout.assert_not_called()
 
     def test_check_runout_true_unit_declines_and_no_runout_lane_uses_pause(self):
@@ -751,7 +1560,7 @@ class TestHandleLoadRunout:
         lane.unit_obj.handle_runout = MagicMock(return_value=False)
         lane.runout_lane = None
         lane.handle_load_runout(100.0, False)
-        lane._perform_pause_runout.assert_called_once_with()
+        lane._perform_pause_runout.assert_called_once_with(gcmd="callback")
         lane._perform_infinite_runout.assert_not_called()
 
     def test_check_runout_true_no_handle_runout_hook_treated_as_undeclined(self):
@@ -762,14 +1571,14 @@ class TestHandleLoadRunout:
         lane.runout_lane = None
         lane.handle_load_runout(100.0, False)
         assert not hasattr(lane.unit_obj, "handle_runout")
-        lane._perform_pause_runout.assert_called_once_with()
+        lane._perform_pause_runout.assert_called_once_with(gcmd="callback")
 
     def test_check_runout_false_and_not_calibrating_sets_unloaded(self):
         lane = self._make()
         lane.unit_obj.check_runout.return_value = False
         lane.status = "None"
         lane.handle_load_runout(100.0, False)
-        lane.set_unloaded.assert_called_once_with()
+        lane.set_unloaded.assert_called_once_with(gcmd="callback")
 
     def test_check_runout_false_and_calibrating_skips_set_unloaded(self):
         lane = self._make()
@@ -782,6 +1591,246 @@ class TestHandleLoadRunout:
         lane = self._make()
         lane.unit_obj.check_runout.return_value = False
         lane.handle_load_runout(100.0, False)
+        lane.afc.save_vars.assert_called_once_with()
+
+
+# ── handle_prep_runout — TTC (Timer Too Close) cross-lane guard ────────────────
+#
+# handle_prep_runout() reacts to the PREP switch returning to rest. Its
+# set_unloaded() call changes lane state and updates the LED, which can collide
+# with real-time step scheduling if a PREP cycle (this lane's own, or another
+# lane's) is still actively driving a stepper — tripping Klipper's trsync
+# watchdog and shutting the hub MCU down with "Timer too close". The guard
+# below is scoped to that one branch only; the mid-print runout/pause branch
+# must never be delayed by it (that's a safety-relevant path).
+
+class TestHandlePrepRunout:
+    def _make(self, prep_debounce_button=True):
+        from tests.conftest import MockReactor
+        lane = _make_afc_lane()
+        lane.printer = MagicMock()
+        lane.printer.state_message = "Printer is ready"
+        lane._afc_prep_done = True
+        lane.status = "None"
+        lane.name = "lane1"
+        lane.prep_state = False
+        lane.prep_active = False
+        lane.prep_recheck_pending = False
+        lane.afc.current = "lane2"  # not this lane, so the mid-print branch's name check fails
+        lane.afc.function.is_printing = MagicMock(return_value=False)
+        lane._load_state = False
+        lane.runout_lane = None
+        lane.set_unloaded = MagicMock()
+        lane._perform_infinite_runout = MagicMock()
+        lane._perform_pause_runout = MagicMock()
+        lane.afc.save_vars = MagicMock()
+        # Real dict, not the MagicMock default — _any_lane_prep_active() iterates it.
+        # Starts with just this lane, itself not active.
+        lane.afc.lanes = {lane.name: lane}
+        lane.afc.last_prep_activity_time = 0.0
+        lane.fila_prep = MagicMock()
+        lane.fila_prep.runout_helper.sensor_enabled = True
+        # Deferred-recheck fix (Jimmy's review on PR #827): a blocked edge now schedules
+        # a reactor callback instead of just returning, so tests need a reactor stand-in.
+        lane.reactor = MockReactor()
+        lane.reactor.register_callback = MagicMock()
+        if prep_debounce_button:
+            lane.prep_debounce_button = MagicMock()
+        else:
+            if hasattr(lane, "prep_debounce_button"):
+                del lane.prep_debounce_button
+        return lane
+
+    def _add_other_active_lane(self, lane):
+        """Add a second lane to lane.afc.lanes with prep_active=True."""
+        lane.afc.lanes["lane2"] = MagicMock(prep_active=True)
+
+    # -- _any_lane_prep_active() in isolation --
+
+    def test_any_lane_prep_active_true_when_self_active(self):
+        lane = self._make()
+        lane.prep_active = True
+        assert lane._any_lane_prep_active() is True
+
+    def test_any_lane_prep_active_true_when_other_lane_active(self):
+        lane = self._make()
+        self._add_other_active_lane(lane)
+        assert lane._any_lane_prep_active() is True
+
+    def test_any_lane_prep_active_false_when_none_active(self):
+        lane = self._make()
+        assert lane._any_lane_prep_active() is False
+
+    # -- debounce button forwarding (mirrors TestHandleLoadRunout) --
+
+    def test_button_present_try_path_uses_keyword_form(self):
+        lane = self._make()
+        lane.handle_prep_runout(100.0, True)
+        lane.prep_debounce_button._old_note_filament_present.assert_called_once_with(
+            is_filament_present=True
+        )
+
+    def test_button_present_except_path_uses_positional_form(self):
+        lane = self._make()
+        lane.prep_debounce_button._old_note_filament_present.side_effect = [
+            TypeError("old style"), None
+        ]
+        lane.handle_prep_runout(100.0, True)
+        assert lane.prep_debounce_button._old_note_filament_present.call_args_list == [
+            call(is_filament_present=True),
+            call(100.0, True),
+        ]
+
+    def test_button_absent_skips_forwarding_entirely(self):
+        lane = self._make(prep_debounce_button=False)
+        # Should not raise despite there being no prep_debounce_button attribute.
+        lane.handle_prep_runout(100.0, False)
+        assert not hasattr(lane, "prep_debounce_button")
+
+    # -- TTC guard: any-lane-active signal --
+
+    def test_guard_blocks_set_unloaded_when_another_lane_active(self):
+        lane = self._make()
+        self._add_other_active_lane(lane)
+        lane.afc.last_prep_activity_time = -100.0  # far in the past on its own
+        lane.handle_prep_runout(100.0, False)
+        lane.set_unloaded.assert_not_called()
+
+    def test_guard_blocks_schedules_a_recheck_instead_of_dropping(self):
+        """The deferred-recheck fix (Jimmy's review on PR #827): a blocked
+        edge must not just vanish -- it has to be scheduled for a later
+        re-evaluation, or a lane's runout can get permanently stuck stale."""
+        lane = self._make()
+        self._add_other_active_lane(lane)
+        lane.handle_prep_runout(100.0, False)
+        lane.reactor.register_callback.assert_called_once_with(
+            lane._recheck_prep_runout, 100.0 + lane.PREP_GUARD_WINDOW
+        )
+
+    def test_guard_allows_set_unloaded_when_no_lane_active_and_outside_window(self):
+        lane = self._make()
+        lane.afc.last_prep_activity_time = 0.0  # eventtime=100.0 -> delta=100s
+        lane.handle_prep_runout(100.0, False)
+        lane.set_unloaded.assert_called_once_with(gcmd="callback")
+
+    def test_guard_allows_does_not_schedule_a_recheck(self):
+        lane = self._make()
+        lane.afc.last_prep_activity_time = 0.0
+        lane.handle_prep_runout(100.0, False)
+        lane.reactor.register_callback.assert_not_called()
+
+    # -- TTC guard: last_prep_activity_time window signal --
+
+    def test_guard_blocks_set_unloaded_within_time_window(self):
+        lane = self._make()
+        lane.afc.last_prep_activity_time = 99.5  # delta=0.5s < 2.0s window
+        lane.handle_prep_runout(100.0, False)
+        lane.set_unloaded.assert_not_called()
+
+    def test_guard_allows_set_unloaded_at_window_boundary(self):
+        lane = self._make()
+        lane.afc.last_prep_activity_time = 98.0  # delta=2.0s, not < 2.0
+        lane.handle_prep_runout(100.0, False)
+        lane.set_unloaded.assert_called_once_with(gcmd="callback")
+
+    def test_guard_blocks_save_vars_too(self):
+        lane = self._make()
+        self._add_other_active_lane(lane)
+        lane.handle_prep_runout(100.0, False)
+        lane.afc.save_vars.assert_not_called()
+
+    # -- TTC guard must never gate the mid-print runout/pause branch --
+
+    def test_mid_print_pause_runout_never_gated_by_ttc_guard(self):
+        lane = self._make()
+        self._add_other_active_lane(lane)  # deliberately active, would normally gate
+        lane.afc.last_prep_activity_time = 99.99  # deliberately inside the window too
+        lane.afc.current = "lane1"
+        lane.afc.function.is_printing = MagicMock(return_value=True)
+        lane._load_state = True
+        lane.runout_lane = None
+        lane.handle_prep_runout(100.0, False)
+        lane._perform_pause_runout.assert_called_once_with(gcmd="callback")
+        lane.set_unloaded.assert_not_called()  # took the printing branch, not the unload one
+        lane.reactor.register_callback.assert_not_called()  # never reaches the deferred-recheck logic
+
+    def test_mid_print_infinite_runout_never_gated_by_ttc_guard(self):
+        lane = self._make()
+        self._add_other_active_lane(lane)
+        lane.afc.last_prep_activity_time = 99.99
+        lane.afc.current = "lane1"
+        lane.afc.function.is_printing = MagicMock(return_value=True)
+        lane._load_state = True
+        lane.runout_lane = "lane3"
+        lane.handle_prep_runout(100.0, False)
+        lane._perform_infinite_runout.assert_called_once_with(gcmd="callback")
+
+    # -- deferred recheck (Jimmy's review on PR #827: an edge silently dropped by
+    # the guard could leave a lane's internal status stale forever -- e.g. eject
+    # lane A without fully pulling the filament, insert into lane B, then finish
+    # removing A's filament; B's activity kept A's release gated and it never got
+    # reprocessed). _recheck_prep_runout() is the reactor callback scheduled above. --
+
+    def test_recheck_does_nothing_if_filament_was_reinserted(self):
+        lane = self._make()
+        lane.prep_state = True  # filament is back -- the original release is moot
+        lane._recheck_prep_runout(200.0)
+        lane.set_unloaded.assert_not_called()
+        lane.reactor.register_callback.assert_not_called()
+
+    def test_recheck_defers_again_if_still_blocked_by_another_lane(self):
+        lane = self._make()
+        self._add_other_active_lane(lane)  # e.g. a different lane started a new cycle meanwhile
+        lane._recheck_prep_runout(200.0)
+        lane.set_unloaded.assert_not_called()
+        # Rescheduled relative to wall-clock now (reactor.monotonic(), fixed at 100.0 by
+        # MockReactor), not the eventtime argument -- matches the production code, which
+        # has no reason to anchor off a timestamp from a possibly-stale deferred call.
+        lane.reactor.register_callback.assert_called_once_with(
+            lane._recheck_prep_runout, 100.0 + lane.PREP_GUARD_WINDOW
+        )
+
+    def test_recheck_defers_again_if_still_inside_time_window(self):
+        lane = self._make()
+        lane.afc.last_prep_activity_time = 199.5  # delta=0.5s < window
+        lane._recheck_prep_runout(200.0)
+        lane.set_unloaded.assert_not_called()
+        lane.reactor.register_callback.assert_called_once()
+
+    def test_recheck_proceeds_once_clear(self):
+        lane = self._make()
+        lane.afc.last_prep_activity_time = 0.0
+        lane._recheck_prep_runout(200.0)
+        lane.set_unloaded.assert_called_once_with(gcmd="callback")
+        lane.afc.save_vars.assert_called_once_with()
+        lane.reactor.register_callback.assert_not_called()
+
+    def test_deferred_edge_actually_resolves_once_reactor_fires_the_recheck(self):
+        """End-to-end: the callback handle_prep_runout schedules is the same
+        one that eventually finishes the job -- not just each piece tested
+        in isolation against hand-picked constants."""
+        lane = self._make()
+        self._add_other_active_lane(lane)
+        lane.handle_prep_runout(100.0, False)
+        lane.set_unloaded.assert_not_called()
+
+        recheck_callback, recheck_time = lane.reactor.register_callback.call_args[0]
+        lane.afc.lanes["lane2"].prep_active = False  # the other lane's cycle has since ended
+        recheck_callback(recheck_time)
+
+        lane.set_unloaded.assert_called_once_with(gcmd="callback")
+
+    # -- outer gate / save_vars sanity (mirrors TestHandleLoadRunout) --
+
+    def test_outer_gate_wrong_state_message_blocks_processing(self):
+        lane = self._make()
+        lane.printer.state_message = "Starting"
+        lane.handle_prep_runout(100.0, False)
+        lane.set_unloaded.assert_not_called()
+
+    def test_save_vars_called_after_normal_processing(self):
+        lane = self._make()
+        lane.handle_prep_runout(100.0, False)
         lane.afc.save_vars.assert_called_once_with()
 
 
@@ -891,20 +1940,114 @@ class TestAFCLaneLoadEs:
 
         assert lane_a.load_es != lane_b.load_es
 
+
+# ── map_to_string ─────────────────────────────────────────────────────────────
+
+class TestMapToString:
+    def test_returns_none_when_map_is_empty(self):
+        lane = _make_afc_lane()
+        lane.map = []
+        assert lane.map_to_string() == "NONE"
+
+    def test_joins_single_entry(self):
+        lane = _make_afc_lane()
+        lane.map = ["T0"]
+        assert lane.map_to_string() == "T0"
+
+    def test_sorts_entries_naturally_low_to_high(self):
+        lane = _make_afc_lane()
+        lane.map = ["T10", "T2", "T0"]
+        assert lane.map_to_string() == "T0, T2, T10"
+
+
+# ── _map_to_string ────────────────────────────────────────────────────────────
+
+class Test_MapToString:
+    def test_joins_single_entry(self):
+        lane = _make_afc_lane()
+        lane._map = ["T0"]
+        assert lane._map_to_string() == "T0"
+
+    def test_sorts_entries_naturally_low_to_high(self):
+        lane = _make_afc_lane()
+        lane._map = ["T10", "T2", "T0"]
+        assert lane._map_to_string() == "T0, T2, T10"
+
+    def test_empty_list_returns_none_placeholder(self):
+        lane = _make_afc_lane()
+        lane._map = []
+        assert lane._map_to_string() == "NONE"
+
+
+# ── get_status: map sorting ───────────────────────────────────────────────────
+
+def _make_lane_for_get_status(map_value):
+    """Build a lane with just enough state for get_status() to run."""
+    lane = _make_afc_lane()
+    lane.connect_done = True
+    lane.unit = "Turtle_1"
+    lane.hub = "PB1"
+    lane.afc_extruder_name = "extruder"
+    lane.buffer_name = None
+    lane.buffer_status = lambda: "None"
+    lane.index = "0"
+    lane.map = map_value
+    lane.current_map = "T0"
+    lane.prep_state = False
+    lane._selector_state = None
+    lane.tool_loaded = False
+    lane.loaded_to_hub = False
+    lane.material = ""
+    lane.remember_spool = False
+    lane.spool_id = None
+    lane.color = ""
+    lane.filament_name = ""
+    lane.spool_vendor = ""
+    lane.filament_id = ""
+    lane.multi_color = []
+    lane.weight = 0
+    lane.extruder_temp = None
+    lane.bed_temp = None
+    lane.runout_lane = None
+    lane.status = None
+    lane.dist_hub = 900
+    lane.td1_data = {}
+    lane.afc.function.get_filament_status = MagicMock(return_value="a:b")
+    return lane
+
+
+class TestGetStatusMapSorting:
+    def test_map_returns_raw_unsorted_list(self):
+        """Unlike map_to_string(), the live (not save_to_file) branch returns
+        self.map as-is -- other code relies on map[0] being the first
+        assigned mapping, not the naturally-lowest one, so insertion order
+        must be preserved here."""
+        lane = _make_lane_for_get_status(["T10", "T2", "T0"])
+        response = lane.get_status()
+        assert response["map"] == ["T10", "T2", "T0"]
+        assert lane.map == ["T10", "T2", "T0"]
+
+    def test_save_to_file_uses_map_to_string_instead_of_raw_list(self):
+        lane = _make_lane_for_get_status(["T10", "T2", "T0"])
+        lane.td1_data = {"td": "", "color": "", "scan_time": ""}
+        response = lane.get_status(save_to_file=True)
+        assert response["map"] == "T0, T2, T10"
+
+
 class TestAFCLaneIndexProperty:
     def test_lane_index_property_map_none(self):
         lane = _make_afc_lane()
-        lane.map = None
+        lane.current_map = None
         assert lane.lane_index == ""
-    
+
     def test_lane_index_property_map_set(self):
         lane = _make_afc_lane()
-        lane.map = "T5"
+        lane.current_map = "T5"
         assert lane.lane_index == "5"
-    
+
     def test_lane_index_property_is_str(self):
         lane = _make_afc_lane()
-        lane.map = "T5"
+        lane.current_map = "T5"
         assert isinstance(lane.lane_index, str)
 
 class TestAFCLaneExtruderIndexProperty:
@@ -1180,7 +2323,9 @@ class TestIsNormalPrintingState:
 def _make_lane_for_moonraker(extruder_name="extruder", map_value="T0"):
     """Build a minimal AFCLane wired up for send/clear lane data tests."""
     lane = _make_afc_lane("AFC_stepper lane1")
-    lane.map = map_value
+    lane.map = [map_value] if map_value is not None else []
+    lane._sent_lane_data_keys = []
+    lane.afc.tool_cmds = {}
     lane.extruder_obj = MagicMock()
     lane.extruder_obj.th_extruder_name = lane.extruder_obj.name = extruder_name
     lane.color = "#FF0000"
@@ -1190,21 +2335,231 @@ def _make_lane_for_moonraker(extruder_name="extruder", map_value="T0"):
     lane.td1_data = {"scan_time": "1.23", "td": "0.95"}
     lane.spool_id = "abc123"
     lane.weight = 750.0
+    lane.spool_vendor = "Overture"
+    lane.filament_name = "Overture Gray ASA"
+    lane.espooler.espooler_values.full_weight = 1000
     return lane
 
 
 def _get_sent_payload(lane):
-    """Call send_lane_data and return the payload passed to moonraker."""
+    """Call send_lane_data and return the single payload passed to moonraker."""
     lane.send_lane_data()
     lane.afc.moonraker.send_lane_data.assert_called_once()
     return lane.afc.moonraker.send_lane_data.call_args[0][0]
 
 
 def _get_cleared_payload(lane):
-    """Call clear_lane_data and return the payload passed to moonraker."""
+    """Call clear_lane_data and return the single payload passed to moonraker."""
     lane.clear_lane_data()
     lane.afc.moonraker.send_lane_data.assert_called_once()
     return lane.afc.moonraker.send_lane_data.call_args[0][0]
+
+
+def _make_real_lane_for_colors():
+    """Build a lane through the real __init__, wired for lane_data and get_status."""
+    lane = _make_real_afc_lane()
+    lane.connect_done = True
+    lane.map = ["T0"]
+    lane._sent_lane_data_keys = []
+    lane.afc.tool_cmds = {}
+    lane.afc.moonraker = MagicMock()
+    lane.afc.function.get_filament_status = MagicMock(return_value="a:b")
+    lane.extruder_obj = MagicMock()
+    lane.extruder_obj.th_extruder_name = lane.extruder_obj.name = "extruder"
+    lane.espooler = MagicMock()
+    lane.espooler.espooler_values.full_weight = 1000
+    lane.unit_obj = MagicMock()
+    lane.buffer_status = lambda: "None"
+    return lane
+
+
+class TestRealLaneColorDefaults:
+    def test_new_lane_has_no_colors(self):
+        lane = _make_real_lane_for_colors()
+        assert lane.multi_color == []
+        assert lane.color_mode == ""
+
+
+class TestLaneDataColors:
+    def test_single_color_is_solid(self):
+        lane = _make_real_lane_for_colors()
+        lane.color = "#FF0000"
+        assert lane.lane_data_colors() == (["#FF0000"], "solid")
+
+    def test_multi_color_keeps_mode(self):
+        lane = _make_real_lane_for_colors()
+        lane.multi_color = ["#FFD700", "C0C0C0"]
+        lane.color_mode = "coaxial"
+        assert lane.lane_data_colors() == (["#FFD700", "#C0C0C0"], "coaxial")
+
+    def test_multi_color_without_mode_is_gradient(self):
+        lane = _make_real_lane_for_colors()
+        lane.multi_color = ["AABBCC", "001122"]
+        assert lane.lane_data_colors() == (["#AABBCC", "#001122"], "gradient")
+
+    def test_bare_hash_is_no_color(self):
+        lane = _make_real_lane_for_colors()
+        lane.color = "#"
+        assert lane.lane_data_colors() == ([], "")
+
+    def test_empty_color_is_no_color(self):
+        lane = _make_real_lane_for_colors()
+        lane.color = ""
+        assert lane.lane_data_colors() == ([], "")
+
+    def test_single_rgba_color_drops_alpha(self):
+        lane = _make_real_lane_for_colors()
+        lane.color = "#FF000080"
+        assert lane.lane_data_colors() == (["#FF0000"], "solid")
+        assert lane.color == "#FF000080"
+
+    def test_multi_rgba_colors_drop_alpha(self):
+        lane = _make_real_lane_for_colors()
+        lane.multi_color = ["FF000080", "#00FF00FF"]
+        lane.color_mode = "coaxial"
+        assert lane.lane_data_colors() == (["#FF0000", "#00FF00"], "coaxial")
+
+
+class TestSendLaneDataColors:
+    def test_single_color_is_solid(self):
+        lane = _make_real_lane_for_colors()
+        lane.color = "#FF0000"
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["colors"] == ["#FF0000"]
+        assert payload["value"]["color_mode"] == "solid"
+
+    def test_multi_color_lists_every_color(self):
+        lane = _make_real_lane_for_colors()
+        lane.color = "#FFD700"
+        lane.multi_color = ["FFD700", "C0C0C0"]
+        lane.color_mode = "coaxial"
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["color"] == "#FFD700"
+        assert payload["value"]["colors"] == ["#FFD700", "#C0C0C0"]
+        assert payload["value"]["color_mode"] == "coaxial"
+
+    def test_multi_color_without_mode_is_gradient(self):
+        lane = _make_real_lane_for_colors()
+        lane.multi_color = ["AABBCC", "001122"]
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["color_mode"] == "gradient"
+
+    def test_no_color_gives_empty_list(self):
+        lane = _make_real_lane_for_colors()
+        lane.color = "#"
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["colors"] == []
+        assert payload["value"]["color_mode"] == ""
+
+
+class TestClearLaneDataColors:
+    def test_colors_are_cleared(self):
+        lane = _make_real_lane_for_colors()
+        lane.multi_color = ["AABBCC", "001122"]
+        lane.color_mode = "coaxial"
+        payload = _get_cleared_payload(lane)
+        assert payload["value"]["colors"] == []
+        assert payload["value"]["color_mode"] == ""
+
+
+class TestGetStatusColors:
+    def test_new_lane_reports_no_colors(self):
+        lane = _make_real_lane_for_colors()
+        response = lane.get_status()
+        assert response["multi_color_hexes"] == []
+        assert response["color_mode"] == ""
+
+    def test_color_mode_reported_live(self):
+        lane = _make_real_lane_for_colors()
+        lane.multi_color = ["AABBCC", "001122"]
+        lane.color_mode = "coaxial"
+        response = lane.get_status()
+        assert response["multi_color_hexes"] == ["AABBCC", "001122"]
+        assert response["color_mode"] == "coaxial"
+
+    def test_colors_persisted_when_saving_to_file(self):
+        lane = _make_real_lane_for_colors()
+        lane.multi_color = ["AABBCC", "001122"]
+        lane.color_mode = "gradient"
+        response = lane.get_status(save_to_file=True)
+        assert response["multi_color_hexes"] == ["AABBCC", "001122"]
+        assert response["color_mode"] == "gradient"
+
+
+class TestGetStatusSpoolVendor:
+    def test_spool_vendor_reported(self):
+        lane = _make_lane_for_get_status(["T0"])
+        lane.spool_vendor = "Overture"
+        response = lane.get_status()
+        assert response["spool_vendor"] == "Overture"
+
+    def test_spool_vendor_tracks_the_attribute(self):
+        lane = _make_lane_for_get_status(["T0"])
+        lane.spool_vendor = ""
+        response = lane.get_status()
+        assert response["spool_vendor"] == ""
+
+    def test_vendor_and_name_persisted_when_saving_to_file(self):
+        lane = _make_lane_for_get_status(["T0"])
+        lane.spool_vendor = "Polymaker"
+        lane.filament_name = "PolyTerra PLA"
+        lane.td1_data = {"td": "", "color": "", "scan_time": ""}
+        response = lane.get_status(save_to_file=True)
+        assert response["spool_vendor"] == "Polymaker"
+        assert response["filament_name"] == "PolyTerra PLA"
+
+    def test_filament_name_reported_live(self):
+        lane = _make_lane_for_get_status(["T0"])
+        lane.filament_name = "Overture Gray ASA"
+        response = lane.get_status()
+        assert response["filament_name"] == "Overture Gray ASA"
+
+
+def _make_real_lane_for_filament_id():
+    """A real AFCLane, mapped to T0, with moonraker and get_status's helpers mocked."""
+    lane = _make_real_afc_lane()
+    lane.connect_done = True
+    lane.map = ["T0"]
+    lane.afc.moonraker = MagicMock()
+    lane.afc.function = MagicMock()
+    lane.afc.function.get_filament_status.return_value = "a:b"
+    return lane
+
+
+class TestGetStatusFilamentId:
+    def test_filament_id_reported_live(self):
+        lane = _make_real_lane_for_filament_id()
+        lane.filament_id = "OFDSrzZ8"
+        response = lane.get_status()
+        assert response["filament_id"] == "OFDSrzZ8"
+
+    def test_filament_id_persisted_when_saving_to_file(self):
+        lane = _make_real_lane_for_filament_id()
+        lane.filament_id = "OFDSrzZ8"
+        response = lane.get_status(save_to_file=True)
+        assert response["filament_id"] == "OFDSrzZ8"
+
+
+class TestSendLaneDataFilamentId:
+    def test_filament_id_is_published(self):
+        lane = _make_real_lane_for_filament_id()
+        lane.filament_id = "OFDSrzZ8"
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["filament_id"] == "OFDSrzZ8"
+
+    def test_filament_id_empty_when_unset(self):
+        """An unset id is published as an empty string rather than omitted."""
+        lane = _make_real_lane_for_filament_id()
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["filament_id"] == ""
+
+
+class TestClearLaneDataFilamentId:
+    def test_filament_id_is_cleared(self):
+        lane = _make_real_lane_for_filament_id()
+        lane.filament_id = "OFDSrzZ8"
+        payload = _get_cleared_payload(lane)
+        assert payload["value"]["filament_id"] == ""
 
 
 class TestSendLaneDataExtruderIndex:
@@ -1236,17 +2591,122 @@ class TestSendLaneDataExtruderIndex:
         payload = _get_sent_payload(lane)
         assert payload["namespace"] == "lane_data"
 
-    def test_no_send_when_map_is_none(self):
+    def test_key_is_the_t_command_not_the_lane_name(self):
+        """The record's "key" is now the T(n) mapping itself, not the lane
+        name -- see test_multiple_mappings_send_one_record_each for why."""
+        lane = _make_lane_for_moonraker(map_value="T2")
+        payload = _get_sent_payload(lane)
+        assert payload["key"] == "T2"
+        assert payload["value"]["lane"] == "2"
+
+    def test_weight_is_included(self):
         lane = _make_lane_for_moonraker()
-        lane.map = None
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["weight"] == 750.0
+
+    def test_vendor_published_as_vendor_name(self):
+        """`lane_data` is a shared namespace with an established key for this
+        value, so the record uses that key rather than the lane attribute's."""
+        lane = _make_lane_for_moonraker()
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["vendor_name"] == "Overture"
+        assert "spool_vendor" not in payload["value"]
+        assert "vendor" not in payload["value"]
+
+    def test_filament_name_published_as_name(self):
+        """Same shared-namespace key rule as the vendor above."""
+        lane = _make_lane_for_moonraker()
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["name"] == "Overture Gray ASA"
+        assert "filament_name" not in payload["value"]
+
+    def test_initial_weight_is_included(self):
+        lane = _make_lane_for_moonraker()
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["initial_weight"] == 1000
+
+    def test_vendor_and_name_empty_for_unlinked_lane(self):
+        """A lane with no Spoolman link publishes the keys as empty strings
+        rather than omitting them."""
+        lane = _make_lane_for_moonraker()
+        lane.spool_vendor = ""
+        lane.filament_name = ""
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["vendor_name"] == ""
+        assert payload["value"]["name"] == ""
+
+    def test_no_send_when_map_is_empty(self):
+        lane = _make_lane_for_moonraker(map_value=None)
         lane.send_lane_data()
         lane.afc.moonraker.send_lane_data.assert_not_called()
 
-    def test_no_send_when_map_has_no_T(self):
-        lane = _make_lane_for_moonraker()
-        lane.map = "0"
+    def test_no_send_when_map_is_none_placeholder(self):
+        lane = _make_lane_for_moonraker(map_value="NONE")
         lane.send_lane_data()
         lane.afc.moonraker.send_lane_data.assert_not_called()
+
+    def test_no_send_when_moonraker_is_falsy(self):
+        """Proven independently of map: a valid map alone isn't enough
+        without a moonraker connection."""
+        lane = _make_lane_for_moonraker()
+        lane.afc.moonraker = None
+        lane.send_lane_data()
+        # afc.moonraker is None here, so there's nothing to assert the call
+        # against -- the AttributeError that not-called would otherwise
+        # crash into is exactly what the guard is meant to prevent.
+
+    def test_multiple_mappings_send_one_record_each(self):
+        lane = _make_lane_for_moonraker(map_value="T0")
+        lane.map = ["T0", "T3"]
+        lane.send_lane_data()
+        calls = lane.afc.moonraker.send_lane_data.call_args_list
+        assert len(calls) == 2
+        keys = {c.args[0]["key"] for c in calls}
+        assert keys == {"T0", "T3"}
+        lane_fields = {c.args[0]["value"]["lane"] for c in calls}
+        assert lane_fields == {"0", "3"}
+
+    def test_multiple_mappings_share_same_spool_data(self):
+        lane = _make_lane_for_moonraker(map_value="T0")
+        lane.map = ["T0", "T3"]
+        lane.send_lane_data()
+        colors = {c.args[0]["value"]["color"] for c in lane.afc.moonraker.send_lane_data.call_args_list}
+        assert colors == {"#FF0000"}
+
+    def test_updates_sent_keys_after_send(self):
+        lane = _make_lane_for_moonraker(map_value="T0")
+        lane.map = ["T0", "T3"]
+        lane.send_lane_data()
+        assert lane._sent_lane_data_keys == ["T0", "T3"]
+
+    def test_removes_stale_key_no_longer_owned_by_anyone(self):
+        """A T(n) that was mapped last call but isn't anymore, and isn't in
+        any lane's own map list, gets its record removed."""
+        lane = _make_lane_for_moonraker(map_value="T0")
+        lane._sent_lane_data_keys = ["T0", "T3"]
+        lane.afc.lanes = {lane.name: lane}
+        lane.send_lane_data()
+        lane.afc.moonraker.remove_database_entry.assert_called_once_with("lane_data", "T3")
+
+    def test_does_not_remove_stale_key_reassigned_to_another_lane(self):
+        """A T(n) that moved to a different lane's own map (e.g. during a
+        swap) must not be removed -- the new owner's own send_lane_data()
+        call is responsible for that key's record."""
+        lane = _make_lane_for_moonraker(map_value="T0")
+        lane._sent_lane_data_keys = ["T0", "T3"]
+        other_lane = MagicMock()
+        other_lane.map = ["T3"]
+        lane.afc.lanes = {lane.name: lane, "lane2": other_lane}
+        lane.send_lane_data()
+        lane.afc.moonraker.remove_database_entry.assert_not_called()
+
+    def test_no_stale_removal_when_key_still_mapped(self):
+        """Covers the `key not in current_keys` half of the removal
+        condition being falsy on its own."""
+        lane = _make_lane_for_moonraker(map_value="T0")
+        lane._sent_lane_data_keys = ["T0"]
+        lane.send_lane_data()
+        lane.afc.moonraker.remove_database_entry.assert_not_called()
 
 
 class TestClearLaneDataExtruderIndex:
@@ -1266,16 +2726,61 @@ class TestClearLaneDataExtruderIndex:
         payload = _get_cleared_payload(lane)
         assert isinstance(payload["value"]["extruder_index"], int)
 
+    def test_key_is_the_t_command(self):
+        lane = _make_lane_for_moonraker(map_value="T2")
+        payload = _get_cleared_payload(lane)
+        assert payload["key"] == "T2"
+        assert payload["value"]["lane"] == "2"
+
     def test_color_is_cleared(self):
         lane = _make_lane_for_moonraker()
         payload = _get_cleared_payload(lane)
         assert payload["value"]["color"] == ""
 
-    def test_no_clear_when_map_is_none(self):
+    def test_weight_is_cleared(self):
         lane = _make_lane_for_moonraker()
-        lane.map = None
+        payload = _get_cleared_payload(lane)
+        assert payload["value"]["weight"] == 0
+
+    def test_vendor_and_name_are_cleared(self):
+        """Cleared independently of the lane attributes, which AFC_spool resets
+        after the push rather than before it."""
+        lane = _make_lane_for_moonraker()
+        payload = _get_cleared_payload(lane)
+        assert payload["value"]["vendor_name"] == ""
+        assert payload["value"]["name"] == ""
+
+    def test_initial_weight_is_cleared(self):
+        lane = _make_lane_for_moonraker()
+        payload = _get_cleared_payload(lane)
+        assert payload["value"]["initial_weight"] == 0
+
+    def test_clears_one_record_per_mapping(self):
+        lane = _make_lane_for_moonraker(map_value="T0")
+        lane.map = ["T0", "T3"]
+        lane.clear_lane_data()
+        calls = lane.afc.moonraker.send_lane_data.call_args_list
+        assert len(calls) == 2
+        keys = {c.args[0]["key"] for c in calls}
+        assert keys == {"T0", "T3"}
+
+    def test_updates_sent_keys_after_clear(self):
+        lane = _make_lane_for_moonraker(map_value="T0")
+        lane.map = ["T0", "T3"]
+        lane.clear_lane_data()
+        assert lane._sent_lane_data_keys == ["T0", "T3"]
+
+    def test_no_clear_when_map_is_empty(self):
+        lane = _make_lane_for_moonraker(map_value=None)
         lane.clear_lane_data()
         lane.afc.moonraker.send_lane_data.assert_not_called()
+
+    def test_no_clear_when_moonraker_is_falsy(self):
+        lane = _make_lane_for_moonraker()
+        lane.afc.moonraker = None
+        lane.clear_lane_data()
+        # afc.moonraker is None here; not raising AttributeError proves the
+        # guard short-circuited before reaching moonraker.send_lane_data(...).
 
 
 # ── _is_normal_printing_state (continued) ─────────────────────────────────────
@@ -1363,7 +2868,7 @@ class TestMoveTo:
         lane.extruder_stepper = None
         lane.extruder_obj.is_standalone.return_value=False
         homed, dist, warn = lane.move_to(100, SpeedMode.SHORT, AFCHomingPoints.BUFFER,
-                                          False, False)
+                                          False, False, gcmd=MagicMock())
         assert homed == False
         assert dist == 0
         assert warn == AFCMoveWarning.ERROR
@@ -1374,7 +2879,7 @@ class TestMoveTo:
         lane.extruder_stepper = None
         lane.extruder_obj.is_standalone.return_value=True
         homed, dist, warn = lane.move_to(100, SpeedMode.SHORT, AFCHomingPoints.BUFFER,
-                                          False, False)
+                                          False, False, gcmd=MagicMock())
         assert homed == True
         assert dist == 0
         assert warn == AFCMoveWarning.NONE
@@ -1384,7 +2889,7 @@ class TestMoveTo:
         lane.drive_stepper = AFCExtruderStepper.__new__(AFCExtruderStepper)
         lane.move_advanced = MagicMock()
         homed, dist, warn = lane.move_to(100, SpeedMode.SHORT, AFCHomingPoints.BUFFER,
-                                          False, False)
+                                          False, False, gcmd=MagicMock())
         assert homed == True
         assert dist == 0
         assert warn == AFCMoveWarning.NONE
@@ -1404,7 +2909,7 @@ class TestMoveTo:
         lane.move_advanced = MagicMock()
         home_to.return_value = (True, MOVE_DISTANCE, False)
         homed, dist, warn = lane.move_to(MOVE_DISTANCE, SpeedMode.SHORT, AFCHomingPoints.BUFFER,
-                                         ASSIST_ACTIVE, HOMING)
+                                         ASSIST_ACTIVE, HOMING, gcmd=MagicMock())
         call_args = home_to.call_args[0]
         kwargs = home_to.call_args[1]
         assert homed == True
@@ -1432,7 +2937,7 @@ class TestMoveTo:
         lane.move_advanced = MagicMock()
         home_to.return_value = (True, abs(MOVE_DISTANCE), False)
         homed, dist, warn = lane.move_to(MOVE_DISTANCE, SpeedMode.SHORT, AFCHomingPoints.BUFFER,
-                                         ASSIST_ACTIVE, HOMING)
+                                         ASSIST_ACTIVE, HOMING, gcmd=MagicMock())
         call_args = home_to.call_args[0]
         kwargs = home_to.call_args[1]
         assert homed == True
@@ -1460,7 +2965,7 @@ class TestMoveTo:
         lane.move_advanced = MagicMock()
         home_to.return_value = (False, 0, True)
         homed, dist, warn = lane.move_to(MOVE_DISTANCE, SpeedMode.SHORT, AFCHomingPoints.BUFFER,
-                                         ASSIST_ACTIVE, HOMING)
+                                         ASSIST_ACTIVE, HOMING, gcmd=MagicMock())
         call_args = home_to.call_args[0]
         kwargs = home_to.call_args[1]
         assert homed == False
@@ -1489,7 +2994,7 @@ class TestMoveTo:
         lane.move_advanced = MagicMock()
         home_to.return_value = (False, MOVE_SHORT, False)
         homed, dist, warn = lane.move_to(MOVE_DISTANCE, SpeedMode.SHORT, AFCHomingPoints.BUFFER,
-                                         ASSIST_ACTIVE, HOMING)
+                                         ASSIST_ACTIVE, HOMING, gcmd=MagicMock())
         call_args = home_to.call_args[0]
         kwargs = home_to.call_args[1]
         assert homed == False
@@ -1518,7 +3023,7 @@ class TestMoveTo:
         lane.move_advanced = MagicMock()
         home_to.return_value = (False, MOVE_SHORT, False)
         homed, dist, warn = lane.move_to(MOVE_DISTANCE, SpeedMode.SHORT, AFCHomingPoints.BUFFER,
-                                         ASSIST_ACTIVE, HOMING)
+                                         ASSIST_ACTIVE, HOMING, gcmd=MagicMock())
         call_args = home_to.call_args[0]
         kwargs = home_to.call_args[1]
         assert homed == False
@@ -1665,7 +3170,7 @@ class TestPerformPauseRunout:
 
     def test_msg_shows_weight_based_when_auto_switch_triggered(self):
         lane = _make_lane_for_pause_runout(auto_switch_triggered=True)
-        lane._perform_pause_runout()
+        lane._perform_pause_runout(MagicMock())
         msg = lane.afc.error.AFC_error.call_args[0][0]
         print(msg)
         assert "Minimum weight" in msg
@@ -1673,12 +3178,46 @@ class TestPerformPauseRunout:
 
     def test_msg_shows_runout_when_not_auto_switch_triggered(self):
         lane = _make_lane_for_pause_runout(auto_switch_triggered=False)
-        lane._perform_pause_runout()
+        lane._perform_pause_runout(MagicMock())
         msg = lane.afc.error.AFC_error.call_args[0][0]
         print(msg)
         assert "Runout" in msg
         assert "Minimum weight" not in msg
         assert lane.name in msg
+
+    def test_unload_on_runout_false_skips_tool_unload_entirely(self):
+        """When unit_obj.unload_on_runout is False, the whole
+        TOOL_UNLOAD/LANE_UNLOAD/error-counting block is skipped."""
+        lane = _make_lane_for_pause_runout(unload_on_runout=False)
+        lane._perform_pause_runout(MagicMock())
+        lane.afc.TOOL_UNLOAD.assert_not_called()
+        lane.afc.LANE_UNLOAD.assert_not_called()
+        lane.afc.afc_stats.increase_unload_error_count.assert_not_called()
+
+    def test_unload_on_runout_true_and_no_error_ejects_lane(self):
+        """When unload_on_runout is True and TOOL_UNLOAD leaves error_state
+        False, the lane is ejected via LANE_UNLOAD and no error is counted."""
+        lane = _make_lane_for_pause_runout(unload_on_runout=True)
+        lane.afc.error_state = False
+        lane.afc.TOOL_UNLOAD.return_value = True
+        gcmd = MagicMock()
+        lane._perform_pause_runout(gcmd)
+        lane.afc.TOOL_UNLOAD.assert_called_once_with(lane, gcmd=gcmd)
+        lane.afc.LANE_UNLOAD.assert_called_once_with(lane, gcmd=gcmd)
+        lane.afc.afc_stats.increase_unload_error_count.assert_not_called()
+
+    def test_unload_on_runout_true_and_error_state_increases_unload_error_count(self):
+        """When unload_on_runout is True and TOOL_UNLOAD leaves error_state
+        True, LANE_UNLOAD is skipped and the failure is recorded via
+        increase_unload_error_count(self.afc)."""
+        lane = _make_lane_for_pause_runout(unload_on_runout=True)
+        lane.afc.error_state = True
+        lane.afc.TOOL_UNLOAD.return_value = False
+        gcmd = MagicMock()
+        lane._perform_pause_runout(gcmd)
+        lane.afc.TOOL_UNLOAD.assert_called_once_with(lane, gcmd=gcmd)
+        lane.afc.LANE_UNLOAD.assert_not_called()
+        lane.afc.afc_stats.increase_unload_error_count.assert_called_once_with(lane.afc)
 
 # ── cmd_SET_LANE_LOADED ───────────────────────────────────────────────────────
 #
@@ -1692,8 +3231,11 @@ class TestPerformPauseRunout:
 #        - Call logger.error(msg), return early.
 #   3. Happy path (load_state True, get_bypass_state() False):
 #        unset_lane_loaded() → handle_activate_extruder() → set_tool_loaded()
-#        → sync_to_extruder() → save_vars() → unit_obj.select_lane(self)
-#        → logger.info(message mentioning lane name)
+#        → sync_to_extruder() → do_enable(True) → enable_buffer() → save_vars()
+#        → unit_obj.select_lane(self) → logger.info(message mentioning lane name)
+#        (do_enable/enable_buffer re-enable what handle_activate_extruder's own
+#        lane loop disabled for this lane, since it can't yet tell this is the
+#        lane becoming active -- see GH #910)
 #
 # get_bypass_state() delegates to afc, so tests mock it directly on afc rather
 # than wiring the full bypass object internals. This also makes the tests
@@ -1732,11 +3274,145 @@ def _make_lane_for_set_loaded(
     # Methods called on the happy path
     lane.set_tool_loaded    = MagicMock()
     lane.sync_to_extruder   = MagicMock()
+    lane.do_enable          = MagicMock()
+    lane.enable_buffer      = MagicMock()
     lane.unit_obj.select_lane = MagicMock()
- 
+
     return lane
- 
- 
+
+
+# ── set_loaded / set_unloaded ──────────────────────────────────────────────
+
+class TestSetLoaded:
+    def test_status_set_to_loaded(self):
+        lane = _make_afc_lane()
+        lane.set_loaded(gcmd=MagicMock())
+        assert lane.status == AFCLaneState.LOADED
+
+    def test_calls_lane_loaded(self):
+        lane = _make_afc_lane()
+        gcmd = MagicMock()
+        lane.set_loaded(gcmd=gcmd)
+        lane.unit_obj.lane_loaded.assert_called_once_with(lane, gcmd=gcmd)
+
+    def test_calls_spool_set_values(self):
+        lane = _make_afc_lane()
+        gcmd = MagicMock()
+        lane.set_loaded(gcmd=gcmd)
+        lane.afc.spool._set_values.assert_called_once_with(lane, gcmd=gcmd)
+
+
+class TestSetUnloaded:
+    def _make_lane(self, remember_spool=False):
+        lane = _make_afc_lane()
+        lane.tool_loaded = True
+        lane.status = AFCLaneState.TOOLED
+        lane.loaded_to_hub = True
+        lane.td1_data = {"scan_time": "1.0"}
+        lane.remember_spool = remember_spool
+        return lane
+
+    def test_tool_loaded_cleared(self):
+        lane = self._make_lane()
+        lane.set_unloaded(MagicMock())
+        assert lane.tool_loaded is False
+
+    def test_status_set_to_none(self):
+        lane = self._make_lane()
+        lane.set_unloaded(MagicMock())
+        assert lane.status == AFCLaneState.NONE
+
+    def test_loaded_to_hub_cleared(self):
+        lane = self._make_lane()
+        lane.set_unloaded(MagicMock())
+        assert lane.loaded_to_hub is False
+
+    def test_td1_data_cleared(self):
+        lane = self._make_lane()
+        lane.set_unloaded(MagicMock())
+        assert lane.td1_data == {}
+
+    def test_clears_spool_values_when_not_remembering(self):
+        lane = self._make_lane(remember_spool=False)
+        lane.set_unloaded(MagicMock())
+        lane.afc.spool.clear_values.assert_called_once_with(lane)
+
+    def test_does_not_clear_spool_values_when_remembering(self):
+        """Covers the `not self.remember_spool` guard's False branch."""
+        lane = self._make_lane(remember_spool=True)
+        lane.set_unloaded(MagicMock())
+        lane.afc.spool.clear_values.assert_not_called()
+
+    def test_calls_lane_not_ready(self):
+        """set_unloaded now marks the lane not_ready (not the old
+        lane_unloaded), so a freshly-emptied lane and one that was never
+        loaded end up in the same LED state."""
+        lane = self._make_lane()
+        gcmd = MagicMock()
+        lane.set_unloaded(gcmd)
+        lane.unit_obj.lane_not_ready.assert_called_once_with(lane, gcmd=gcmd)
+
+
+# ── cmd_AFC_RECOVER_LANE ───────────────────────────────────────────────────
+
+class TestCmdAfcRecoverLane:
+    def _make_lane(self, remember_spool=False):
+        lane = _make_afc_lane()
+        lane.tool_loaded = True
+        lane.status = AFCLaneState.TOOLED
+        lane.loaded_to_hub = True
+        lane.td1_data = {"scan_time": "1.0"}
+        lane.remember_spool = remember_spool
+        return lane
+
+    def test_tool_loaded_cleared(self):
+        lane = self._make_lane()
+        lane.cmd_AFC_RECOVER_LANE(MagicMock())
+        assert lane.tool_loaded is False
+
+    def test_status_set_to_none(self):
+        lane = self._make_lane()
+        lane.cmd_AFC_RECOVER_LANE(MagicMock())
+        assert lane.status == AFCLaneState.NONE
+
+    def test_loaded_to_hub_cleared(self):
+        lane = self._make_lane()
+        lane.cmd_AFC_RECOVER_LANE(MagicMock())
+        assert lane.loaded_to_hub is False
+
+    def test_td1_data_cleared(self):
+        lane = self._make_lane()
+        lane.cmd_AFC_RECOVER_LANE(MagicMock())
+        assert lane.td1_data == {}
+
+    def test_clears_spool_values_when_not_remembering(self):
+        lane = self._make_lane(remember_spool=False)
+        lane.cmd_AFC_RECOVER_LANE(MagicMock())
+        lane.afc.spool.clear_values.assert_called_once_with(lane)
+
+    def test_does_not_clear_spool_values_when_remembering(self):
+        """Covers the `not self.remember_spool` guard's False branch."""
+        lane = self._make_lane(remember_spool=True)
+        lane.cmd_AFC_RECOVER_LANE(MagicMock())
+        lane.afc.spool.clear_values.assert_not_called()
+
+    def test_calls_lane_not_ready(self):
+        lane = self._make_lane()
+        gcmd = MagicMock()
+        lane.cmd_AFC_RECOVER_LANE(gcmd)
+        lane.unit_obj.lane_not_ready.assert_called_once_with(lane, gcmd=gcmd)
+
+    def test_saves_vars(self):
+        lane = self._make_lane()
+        lane.cmd_AFC_RECOVER_LANE(MagicMock())
+        lane.afc.save_vars.assert_called_once_with()
+
+    def test_logs_reset_message_with_lane_name(self):
+        lane = self._make_lane()
+        lane.cmd_AFC_RECOVER_LANE(MagicMock())
+        assert lane.logger.messages == [("info", f"{lane.name} reset")]
+
+
 class TestCmdSetLaneLoaded:
     """Tests for AFCLane.cmd_SET_LANE_LOADED."""
  
@@ -1770,6 +3446,8 @@ class TestCmdSetLaneLoaded:
         lane.afc.function.handle_activate_extruder.assert_not_called()
         lane.set_tool_loaded.assert_not_called()
         lane.sync_to_extruder.assert_not_called()
+        lane.do_enable.assert_not_called()
+        lane.enable_buffer.assert_not_called()
         lane.afc.save_vars.assert_not_called()
         lane.unit_obj.select_lane.assert_not_called()
  
@@ -1818,6 +3496,8 @@ class TestCmdSetLaneLoaded:
         lane.afc.function.handle_activate_extruder.assert_not_called()
         lane.set_tool_loaded.assert_not_called()
         lane.sync_to_extruder.assert_not_called()
+        lane.do_enable.assert_not_called()
+        lane.enable_buffer.assert_not_called()
         lane.afc.save_vars.assert_not_called()
         lane.unit_obj.select_lane.assert_not_called()
  
@@ -1885,7 +3565,23 @@ class TestCmdSetLaneLoaded:
         lane = _make_lane_for_set_loaded()
         lane.cmd_SET_LANE_LOADED(MagicMock())
         lane.sync_to_extruder.assert_called_once()
- 
+
+    def test_do_enable_called_with_true(self):
+        """GH #910: handle_activate_extruder's own lane loop disables this
+        lane's stepper (it can't yet tell this is the lane becoming active),
+        so cmd_SET_LANE_LOADED must explicitly re-enable it."""
+        lane = _make_lane_for_set_loaded()
+        lane.cmd_SET_LANE_LOADED(MagicMock())
+        lane.do_enable.assert_called_once_with(True)
+
+    def test_enable_buffer_called(self):
+        """GH #910: handle_activate_extruder's own lane loop disables this
+        lane's buffer (it can't yet tell this is the lane becoming active),
+        so cmd_SET_LANE_LOADED must explicitly re-enable it."""
+        lane = _make_lane_for_set_loaded()
+        lane.cmd_SET_LANE_LOADED(MagicMock())
+        lane.enable_buffer.assert_called_once()
+
     def test_save_vars_called(self):
         lane = _make_lane_for_set_loaded()
         lane.cmd_SET_LANE_LOADED(MagicMock())
@@ -1894,8 +3590,9 @@ class TestCmdSetLaneLoaded:
     def test_select_lane_called_with_self(self):
         """unit_obj.select_lane must be called with the lane itself."""
         lane = _make_lane_for_set_loaded()
-        lane.cmd_SET_LANE_LOADED(MagicMock())
-        lane.unit_obj.select_lane.assert_called_once_with(lane)
+        gcmd = MagicMock()
+        lane.cmd_SET_LANE_LOADED(gcmd)
+        lane.unit_obj.select_lane.assert_called_once_with(lane, gcmd=gcmd)
  
     def test_logger_info_called_with_lane_name(self):
         """A success info message must be logged that mentions the lane name."""
@@ -1912,16 +3609,20 @@ class TestCmdSetLaneLoaded:
         lane.afc.function.handle_activate_extruder.side_effect = lambda *a, **kw: order.append("handle_activate_extruder")
         lane.set_tool_loaded.side_effect                        = lambda *a, **kw: order.append("set_tool_loaded")
         lane.sync_to_extruder.side_effect                       = lambda *a, **kw: order.append("sync_to_extruder")
+        lane.do_enable.side_effect                              = lambda *a, **kw: order.append("do_enable")
+        lane.enable_buffer.side_effect                          = lambda *a, **kw: order.append("enable_buffer")
         lane.afc.save_vars.side_effect                          = lambda *a, **kw: order.append("save_vars")
         lane.unit_obj.select_lane.side_effect                   = lambda *a, **kw: order.append("select_lane")
- 
+
         lane.cmd_SET_LANE_LOADED(MagicMock())
- 
+
         assert order == [
             "unset_lane_loaded",
             "handle_activate_extruder",
             "set_tool_loaded",
             "sync_to_extruder",
+            "do_enable",
+            "enable_buffer",
             "save_vars",
             "select_lane",
         ]
@@ -1970,25 +3671,25 @@ class TestHandleToolheadRunout:
 
     def test_not_normal_printing_state(self):
         lane = self._make_lane_for_toolhead_runout(normal_printing_state=False)
-        lane.handle_toolhead_runout(sensor="tool_start")
+        lane.handle_toolhead_runout("callback", sensor="tool_start")
         lane.afc.save_pos.assert_not_called()
         lane.afc.save_vars.assert_not_called()
 
     def test_not_printing(self):
         lane = self._make_lane_for_toolhead_runout(printing=False)
-        lane.handle_toolhead_runout(sensor="tool_start")
+        lane.handle_toolhead_runout("callback", sensor="tool_start")
         lane.afc.save_pos.assert_not_called()
         lane.afc.save_vars.assert_not_called()
     
     def test_not_on_shuttle(self):
         lane = self._make_lane_for_toolhead_runout(on_shuttle=False)
-        lane.handle_toolhead_runout(sensor="tool_start")
+        lane.handle_toolhead_runout("callback", sensor="tool_start")
         lane.afc.save_pos.assert_not_called()
         lane.afc.save_vars.assert_not_called()
     
     def test_all_sensors_true(self):
         lane = self._make_lane_for_toolhead_runout()
-        lane.handle_toolhead_runout(sensor="tool_start")
+        lane.handle_toolhead_runout("callback", sensor="tool_start")
         lane.afc.save_pos.assert_called_once()
         lane.afc.error.pause_resume.send_pause_command.assert_called_once()
         lane.afc.error.AFC_error.assert_called_once()
@@ -1996,39 +3697,39 @@ class TestHandleToolheadRunout:
     def test_all_sensors_true_check_error_msg(self):
         sensor_name = "tool_start"
         lane = self._make_lane_for_toolhead_runout()
-        lane.handle_toolhead_runout(sensor=sensor_name)
+        lane.handle_toolhead_runout("callback", sensor=sensor_name)
         assert f"Toolhead runout detected by {sensor_name} sensor" in \
                 lane.afc.error.AFC_error.call_args.args[0]
     
     def test_prep_false(self):
         lane = self._make_lane_for_toolhead_runout(prep=False)
-        lane.handle_toolhead_runout(sensor="tool_start")
+        lane.handle_toolhead_runout("callback", sensor="tool_start")
         lane.afc.error.pause_resume.send_pause_command.assert_not_called()
         lane._perform_pause_runout.assert_called_once()
     
     def test_load_false(self):
         lane = self._make_lane_for_toolhead_runout(load=False)
-        lane.handle_toolhead_runout(sensor="tool_start")
+        lane.handle_toolhead_runout("callback", sensor="tool_start")
         lane.afc.error.pause_resume.send_pause_command.assert_not_called()
         lane._perform_pause_runout.assert_called_once()
     
     def test_hub_false(self):
         lane = self._make_lane_for_toolhead_runout(hub=False)
-        lane.handle_toolhead_runout(sensor="tool_start")
+        lane.handle_toolhead_runout("callback", sensor="tool_start")
         lane.afc.error.pause_resume.send_pause_command.assert_not_called()
         lane._perform_pause_runout.assert_called_once()
 
     def test_no_hub_obj(self):
         lane = self._make_lane_for_toolhead_runout(hub=False)
         lane.hub_obj = None
-        lane.handle_toolhead_runout(sensor="tool_start")
+        lane.handle_toolhead_runout("callback", sensor="tool_start")
         lane.afc.save_pos.assert_called_once()
         lane.afc.error.pause_resume.send_pause_command.assert_called_once()
         lane.afc.error.AFC_error.assert_called_once()
     
     def test_standalone_runout_no_runout_lane(self):
         lane = self._make_lane_for_toolhead_runout(standalone=True)
-        lane.handle_toolhead_runout(sensor="tool_start")
+        lane.handle_toolhead_runout("callback", sensor="tool_start")
         lane.afc.error.pause_resume.send_pause_command.assert_not_called()
         lane._perform_pause_runout.assert_called_once()
         lane._perform_infinite_runout.assert_not_called()
@@ -2041,7 +3742,7 @@ class TestHandleToolheadRunout:
         sensor = "tool_start"
         lane = self._make_lane_for_toolhead_runout(standalone=True)
         lane.extruder_obj.fila_tool_start.runout_helper.sensor_enabled = False
-        lane.handle_toolhead_runout(sensor=sensor)
+        lane.handle_toolhead_runout("callback", sensor=sensor)
 
         warn_msgs = [m for lvl, m in lane.logger.messages if lvl == "warning"]
         assert any(f"{sensor} runout has been detected," in m for m in warn_msgs)
@@ -2053,7 +3754,7 @@ class TestHandleToolheadRunout:
         sensor = "tool_end"
         lane = self._make_lane_for_toolhead_runout(standalone=True)
         lane.extruder_obj.fila_tool_end.runout_helper.sensor_enabled = False
-        lane.handle_toolhead_runout(sensor=sensor)
+        lane.handle_toolhead_runout("callback", sensor=sensor)
 
         warn_msgs = [m for lvl, m in lane.logger.messages if lvl == "warning"]
         assert any(f"{sensor} runout has been detected," in m for m in warn_msgs)
@@ -2061,14 +3762,14 @@ class TestHandleToolheadRunout:
     def test_standalone_runout_disabled_None(self):
         lane = self._make_lane_for_toolhead_runout(standalone=True)
         lane.extruder_obj.fila_tool_end.runout_helper.sensor_enabled = False
-        lane.handle_toolhead_runout()
+        lane.handle_toolhead_runout("callback")
 
         warn_msgs = [m for lvl, m in lane.logger.messages if lvl == "warning"]
         assert any("toolhead runout has been detected," in m for m in warn_msgs)
     
     def test_standalone_runout_has_runout_lane(self):
         lane = self._make_lane_for_toolhead_runout(standalone=True, runout="lane1")
-        lane.handle_toolhead_runout(sensor="tool_start")
+        lane.handle_toolhead_runout("callback", sensor="tool_start")
         lane.afc.error.pause_resume.send_pause_command.assert_not_called()
         lane._perform_pause_runout.assert_not_called()
         lane._perform_infinite_runout.assert_called_once()
@@ -2079,30 +3780,31 @@ class TestSetToolLoaded:
         obj.extruder_obj.on_shuttle.return_value = False
         obj.afc.current_loading = True
 
-        obj.set_tool_loaded()
+        obj.set_tool_loaded(gcmd=MagicMock())
 
         assert obj.tool_loaded is True
         assert obj.extruder_obj.lane_loaded is obj.name
         assert obj.status is AFCLaneState.TOOLED
         assert obj.afc.current_loading is True
         obj.afc.spool.set_active_spool.assert_not_called()
-    
+
     def test_not_normal_toolchange_lane_tool_loaded_called(self):
         obj = _make_afc_lane()
         obj.extruder_obj.on_shuttle.return_value = False
+        gcmd = MagicMock()
 
-        obj.set_tool_loaded()
+        obj.set_tool_loaded(gcmd=gcmd)
         obj.unit_obj.lane_tool_loaded.assert_called_once()
-        obj.unit_obj.lane_tool_loaded.assert_called_with(obj)
+        obj.unit_obj.lane_tool_loaded.assert_called_with(obj, gcmd=gcmd)
         obj.afc.spool.set_active_spool.assert_not_called()
-    
+
     def test_normal_toolchange(self):
         spool_id = 100
         obj = _make_afc_lane()
         obj.spool_id = spool_id
         obj.extruder_obj.on_shuttle.return_value = True
 
-        obj.set_tool_loaded(normal_toolchange=True)
+        obj.set_tool_loaded(normal_toolchange=True, gcmd=MagicMock())
         obj.afc.spool.set_active_spool.assert_called_once()
         obj.afc.spool.set_active_spool.assert_called_with(spool_id)
         assert obj.afc.current_loading is None
@@ -2116,15 +3818,16 @@ class TestPerformInfiniteRunout:
         lane.afc = afc
 
 
-        lane._perform_infinite_runout()
+        lane._perform_infinite_runout("callback")
         info_msgs = [m for lvl, m in lane.logger.messages if lvl == "info"]
 
         assert lane.status is AFCLaneState.NONE
-        lane.unit_obj.lane_not_ready.assert_called_with(lane)
+        lane.unit_obj.lane_not_ready.assert_not_called()
         assert any(f"Infinite Spool triggered for {lane.name}" in m for m in info_msgs), info_msgs
         afc.lanes.get.assert_called_with(afc.current)
         assert afc.lanes.get.call_count == 1
-        afc.error.AFC_error.assert_called_with(f"Error when looking up current lane:{lane.afc.current}")
+        afc.error.AFC_error.assert_called_with(
+            f"Error when looking up current lane:{lane.afc.current}", gcmd="callback")
 
     def test_current_lane_found_runout_none(self):
         afc = MockAFC()
@@ -2134,12 +3837,13 @@ class TestPerformInfiniteRunout:
         afc.current = lane.name
         afc.lanes.get.side_effect = [lane, None]
 
-        lane._perform_infinite_runout()
+        lane._perform_infinite_runout("callback")
 
         afc.lanes.get.assert_any_call(afc.current)
         afc.lanes.get.assert_any_call(None)
         assert afc.lanes.get.call_count == 2
-        afc.error.AFC_error.assert_called_with(f"Error when looking up runout lane:{lane.runout_lane} for lane:{lane.name}")
+        afc.error.AFC_error.assert_called_with(
+            f"Error when looking up runout lane:{lane.runout_lane} for lane:{lane.name}", gcmd="callback")
 
     def test_current_lane_found_runout_lane2_not_found(self):
         afc = MockAFC()
@@ -2151,12 +3855,13 @@ class TestPerformInfiniteRunout:
         afc.current = lane.name
         afc.lanes.get.side_effect = [lane, None]
 
-        lane._perform_infinite_runout()
+        lane._perform_infinite_runout("callback")
 
         afc.lanes.get.assert_any_call(afc.current)
         afc.lanes.get.assert_any_call(lane2.name)
         assert afc.lanes.get.call_count == 2
-        afc.error.AFC_error.assert_called_with(f"Error when looking up runout lane:{lane.runout_lane} for lane:{lane.name}")
+        afc.error.AFC_error.assert_called_with(
+            f"Error when looking up runout lane:{lane.runout_lane} for lane:{lane.name}", gcmd="callback")
     
     def test_current_lane_found_runout_lane2(self):
         afc = MockAFC()
@@ -2168,7 +3873,7 @@ class TestPerformInfiniteRunout:
         afc.current = lane.name
         afc.lanes.get.side_effect = [lane, lane2]
 
-        lane._perform_infinite_runout()
+        lane._perform_infinite_runout("callback")
 
         afc.lanes.get.assert_any_call(afc.current)
         afc.lanes.get.assert_any_call(lane2.name)
@@ -2185,15 +3890,39 @@ class TestPerformInfiniteRunout:
         afc.current = lane.name
         afc.lanes.get.side_effect = [lane, lane2]
 
-        lane._perform_infinite_runout()
+        lane._perform_infinite_runout("callback")
 
         afc.error.pause_resume.send_pause_command.assert_called_once()
         afc.save_pos.assert_called_once()
-        afc.CHANGE_TOOL.assert_called_with(lane2, restore_pos=False)
-        lane.gcode.run_script_from_command.assert_called_with(f"SET_MAP LANE={lane2.name} MAP={lane.map}")
+        afc.CHANGE_TOOL.assert_called_with(lane2, restore_pos=False, gcmd="callback")
+        afc.gcode.run_script_from_command.assert_called_with(
+            f"AFC_SWAP_MAPPING FROM={lane.name} TO={lane2.name}")
+        afc.gcode.run_script.assert_not_called()
         afc.restore_pos.assert_called_once()
         afc.error.pause_resume.send_resume_command.assert_called_once()
-        lane.unit_obj.lane_not_ready.assert_called_with(lane)
+        lane.unit_obj.lane_not_ready.assert_called_with(lane, gcmd="callback")
+
+    def test_current_lane_found_runout_lane2_mutex_state_does_not_matter(self):
+        """_perform_infinite_runout is reached from a weight/sensor callback,
+        never from inside an active gcode command, so it always threads the
+        literal "callback" gcmd. On mainline/old-Kalico (this MockAFC's
+        default), afc.run_script now runs unconditionally via
+        run_script_from_command regardless of the gcode mutex's state."""
+        afc = MockAFC()
+        afc.lanes = MagicMock(spec=dict)
+        afc.gcode.get_mutex().test.return_value = False
+        lane = _make_afc_lane()
+        lane2 = _make_afc_lane()
+        lane.afc = afc
+        lane.runout_lane = lane2.name
+        afc.current = lane.name
+        afc.lanes.get.side_effect = [lane, lane2]
+
+        lane._perform_infinite_runout("callback")
+
+        afc.gcode.run_script_from_command.assert_called_with(
+            f"AFC_SWAP_MAPPING FROM={lane.name} TO={lane2.name}")
+        afc.gcode.run_script.assert_not_called()
 
     def test_current_lane_found_runout_lane2_check_extruder_calls(self):
         afc = MockAFC()
@@ -2205,11 +3934,11 @@ class TestPerformInfiniteRunout:
         afc.current = lane.name
         afc.lanes.get.side_effect = [lane, lane2]
 
-        lane._perform_infinite_runout()
+        lane._perform_infinite_runout("callback")
 
         lane.extruder_obj.set_print_leds.assert_called_with(0, quiet=True)
         lane2.extruder_obj.set_print_leds.assert_called_with(1, quiet=True)
-        lane2.unit_obj.lane_tool_loaded.assert_called_with(lane2)
+        lane2.unit_obj.lane_tool_loaded.assert_called_with(lane2, gcmd="callback")
     
     def test_current_lane_found_runout_lane2_same_extruder(self):
         afc = MockAFC()
@@ -2222,7 +3951,7 @@ class TestPerformInfiniteRunout:
         afc.current = lane.name
         afc.lanes.get.side_effect = [lane, lane2]
 
-        lane._perform_infinite_runout()
+        lane._perform_infinite_runout("callback")
 
         lane.extruder_obj.set_print_leds.assert_not_called()
     
@@ -2242,13 +3971,36 @@ class TestPerformInfiniteRunout:
             change_tool_side_effect(afc)
         )
 
-        lane._perform_infinite_runout()
+        lane._perform_infinite_runout("callback")
 
         afc.lanes.get.assert_any_call(afc.current)
         afc.lanes.get.assert_any_call(lane2.name)
         assert afc.lanes.get.call_count == 2
         assert lane2.status is AFCLaneState.INFINITE_RUNOUT
-        lane.gcode.run_script_from_command.assert_not_called()
+        afc.gcode.run_script_from_command.assert_not_called()
+
+
+class TestPostPrepUserMacro:
+    def test_runs_macro_through_afc_run_script_when_macro_present(self):
+        lane = _make_afc_lane()
+        lane.post_prep_macro = "MY_POST_PREP_MACRO"
+        lane.afc.function.check_macro_present.return_value = True
+
+        lane._post_prep_user_macro("callback")
+
+        lane.afc.function.check_macro_present.assert_called_once_with("MY_POST_PREP_MACRO")
+        lane.afc.run_script.assert_called_once_with(
+            f"MY_POST_PREP_MACRO LANE={lane.name}", gcmd="callback")
+
+    def test_does_nothing_when_macro_not_present(self):
+        lane = _make_afc_lane()
+        lane.post_prep_macro = "MY_POST_PREP_MACRO"
+        lane.afc.function.check_macro_present.return_value = False
+
+        lane._post_prep_user_macro("callback")
+
+        lane.afc.function.check_macro_present.assert_called_once_with("MY_POST_PREP_MACRO")
+        lane.afc.run_script.assert_not_called()
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2651,7 +4403,7 @@ class TestAFCU1LaneHandleReady:
         lane = self._ready_lane()
         self._register_feeder(lane)
         lane._handle_ready()
-        assert lane.logger.messages == [("info", "Not starting timer for lane1")]
+        assert lane.logger.messages == [("debug", "Not starting timer for lane1")]
 
     def test_raises_when_feeder_missing(self):
         lane = self._ready_lane()
@@ -2762,3 +4514,699 @@ class TestAFCU1LaneEventBeforeReady:
         lane.printer.send_event("filament_feed:port", 0, False)
         assert lane.prep_state is False
         assert lane._load_state is False
+
+
+# ── prep_callback ──────────────────────────────────────────────────────────
+
+def _make_lane_for_prep_callback(fullname="AFC_stepper lane1"):
+    """Build an AFCLane wired for prep_callback tests.
+
+    Defaults every guard to its "satisfied" state (printer ready, prep done,
+    status not TOOL_UNLOADING, hub not direct_load, homed, not printing) and
+    prep_state/raw_load_state to False, so calling prep_callback with these
+    defaults is a harmless no-op unless a test flips a specific condition.
+    """
+    lane = _make_afc_lane(fullname)
+    lane.printer = MagicMock()
+    lane.printer.state_message = 'Printer is ready'
+    lane.mutex = MagicMock()
+    lane._afc_prep_done = True
+    lane.status = AFCLaneState.LOADED  # anything but TOOL_UNLOADING
+    lane.prep_active = False
+    lane.last_prep_time = 0
+    # Real dict, not the MagicMock default -- _any_lane_prep_active() iterates it.
+    # Starts with just this lane, itself not active.
+    lane.afc.lanes = {lane.name: lane}
+    lane._load_state = False
+    lane.hub = "PB1"
+    lane.td1_device_id = None
+    lane.afc.auto_home = True
+    lane.afc.function.is_homed = MagicMock(return_value=True)
+    lane.afc.function.is_printing = MagicMock(return_value=False)
+    lane.afc.TOOL_LOAD = MagicMock()
+    lane.afc.spool._set_values = MagicMock()
+    lane.afc.error.AFC_error = MagicMock()
+    lane.afc.save_vars = MagicMock()
+    lane.unit_obj.type = "BoxTurtle"
+    lane.unit_obj.prep_load = MagicMock()
+    lane.unit_obj.prep_post_load = MagicMock()
+    lane.set_loaded = MagicMock()
+    lane.do_enable = MagicMock()
+    lane._post_prep_user_macro = MagicMock()
+    lane._prep_capture_td1 = MagicMock()
+    return lane
+
+
+def _make_lane_ready_to_load(fullname="AFC_stepper lane1"):
+    """Same as _make_lane_for_prep_callback, but pre-armed so calling
+    prep_callback(eventtime=10, state=True) takes the load branch: prep_state
+    True, raw_load_state False, delta_time >= 1.0, not printing."""
+    lane = _make_lane_for_prep_callback(fullname)
+    lane.last_prep_time = 0
+    return lane
+
+
+class TestPrepCallback:
+    """Tests for AFCLane.prep_callback."""
+
+    # ── prep_active re-entrancy guard ────────────────────────────────────
+
+    def test_prep_active_returns_early_without_processing(self):
+        lane = _make_lane_for_prep_callback()
+        lane.prep_active = True
+        lane.prep_callback(10, True)
+        lane.unit_obj.prep_load.assert_not_called()
+        lane.afc.save_vars.assert_not_called()
+
+    def test_prep_active_early_return_still_sets_prep_state(self):
+        """prep_state/last_prep_time are set before the prep_active check, so
+        they update even when the rest of the method is skipped."""
+        lane = _make_lane_for_prep_callback()
+        lane.prep_active = True
+        lane.last_prep_time = 5
+        lane.prep_callback(10, True)
+        assert lane.prep_state is True
+        assert lane.last_prep_time == 10
+
+    def test_prep_active_early_return_leaves_prep_active_true(self):
+        lane = _make_lane_for_prep_callback()
+        lane.prep_active = True
+        lane.prep_callback(10, True)
+        assert lane.prep_active is True
+    
+    def test_integer_state_is_normalized_to_bool(self):
+        lane = _make_lane_for_prep_callback()
+        lane.prep_active = True
+        lane.prep_callback(10, 1)
+        assert lane.prep_state is True
+        lane.prep_callback(11, 0)
+        assert lane.prep_state is False
+
+    # ── "home printer before direct load" guard (5-way AND) ─────────────
+    # Baseline where all 5 conditions are satisfied; each independence test
+    # flips exactly one condition back to its "safe" value.
+
+    def _make_lane_at_home_guard_boundary(self):
+        lane = _make_lane_for_prep_callback()
+        lane.printer.state_message = 'Printer is ready'
+        lane._afc_prep_done = True
+        lane.hub = "direct_load"
+        lane.afc.auto_home = False
+        lane.afc.function.is_homed.return_value = False
+        return lane
+
+    def test_home_guard_fires_when_all_conditions_met(self):
+        lane = self._make_lane_at_home_guard_boundary()
+        result = lane.prep_callback(10, True)
+        assert result is None
+        lane.afc.error.AFC_error.assert_called_once_with(
+            "Please home printer before directly loading to toolhead", False, gcmd="callback"
+        )
+
+    def test_home_guard_skipped_when_hub_is_none(self):
+        """hub is None must not crash on "direct_load" in self.hub, and must
+        skip the guard the same as any other unmatched hub value."""
+        lane = self._make_lane_at_home_guard_boundary()
+        lane.hub = None
+        lane.prep_callback(10, True)
+        lane.afc.error.AFC_error.assert_not_called()
+
+    def test_home_guard_fire_skips_rest_of_method(self):
+        lane = self._make_lane_at_home_guard_boundary()
+        lane.prep_callback(10, True)
+        lane.unit_obj.prep_load.assert_not_called()
+        lane.afc.save_vars.assert_not_called()
+
+    def test_home_guard_skipped_when_printer_not_ready(self):
+        lane = self._make_lane_at_home_guard_boundary()
+        lane.printer.state_message = 'not ready'
+        lane.prep_callback(10, True)
+        lane.afc.error.AFC_error.assert_not_called()
+
+    def test_home_guard_skipped_when_prep_not_done(self):
+        lane = self._make_lane_at_home_guard_boundary()
+        lane._afc_prep_done = False
+        lane.prep_callback(10, True)
+        lane.afc.error.AFC_error.assert_not_called()
+
+    def test_home_guard_skipped_when_hub_not_direct_load(self):
+        lane = self._make_lane_at_home_guard_boundary()
+        lane.hub = "PB1"
+        lane.prep_callback(10, True)
+        lane.afc.error.AFC_error.assert_not_called()
+
+    def test_home_guard_skipped_when_auto_home_enabled(self):
+        lane = self._make_lane_at_home_guard_boundary()
+        lane.afc.auto_home = True
+        lane.prep_callback(10, True)
+        lane.afc.error.AFC_error.assert_not_called()
+
+    def test_home_guard_skipped_when_already_homed(self):
+        lane = self._make_lane_at_home_guard_boundary()
+        lane.afc.function.is_homed.return_value = True
+        lane.prep_callback(10, True)
+        lane.afc.error.AFC_error.assert_not_called()
+
+    # ── outer processing guard (3-way AND): printer ready, prep done, ───
+    # ── status != TOOL_UNLOADING ─────────────────────────────────────────
+
+    def test_outer_guard_skipped_when_printer_not_ready(self):
+        lane = _make_lane_ready_to_load()
+        lane.printer.state_message = 'not ready'
+        lane.prep_callback(10, True)
+        lane.unit_obj.prep_load.assert_not_called()
+
+    def test_outer_guard_skipped_when_prep_not_done(self):
+        lane = _make_lane_ready_to_load()
+        lane._afc_prep_done = False
+        lane.prep_callback(10, True)
+        lane.unit_obj.prep_load.assert_not_called()
+
+    def test_outer_guard_skipped_when_status_tool_unloading(self):
+        lane = _make_lane_ready_to_load()
+        lane.status = AFCLaneState.TOOL_UNLOADING
+        lane.prep_callback(10, True)
+        lane.unit_obj.prep_load.assert_not_called()
+
+    # ── load-branch entry (2-way AND): prep_state, not raw_load_state ───
+
+    def test_load_branch_skipped_when_prep_state_false(self):
+        lane = _make_lane_ready_to_load()
+        lane.prep_callback(10, False)
+        lane.unit_obj.prep_load.assert_not_called()
+
+    def test_load_branch_skipped_when_raw_load_state_true(self):
+        lane = _make_lane_ready_to_load()
+        lane._load_state = True
+        lane.prep_callback(10, True)
+        lane.unit_obj.prep_load.assert_not_called()
+
+    # ── debounce: delta_time < 1.0 ───────────────────────────────────────
+
+    def test_debounce_breaks_before_is_printing_check(self):
+        lane = _make_lane_ready_to_load()
+        lane.last_prep_time = 9.5
+        lane.prep_callback(10, True)
+        lane.afc.function.is_printing.assert_not_called()
+        lane.unit_obj.prep_load.assert_not_called()
+
+    def test_debounce_break_still_resets_prep_active_and_saves_vars(self):
+        """break (not return) still falls through to the trailing
+        prep_active reset and save_vars call."""
+        lane = _make_lane_ready_to_load()
+        lane.last_prep_time = 9.5
+        lane.prep_callback(10, True)
+        assert lane.prep_active is False
+        lane.afc.save_vars.assert_called_once()
+
+    def test_no_debounce_when_delta_time_is_one_or_more(self):
+        lane = _make_lane_ready_to_load()
+        lane.last_prep_time = 0
+        lane.prep_callback(10, True)
+        lane.afc.function.is_printing.assert_called_once_with(check_movement=True)
+
+    # ── is_printing(check_movement=True) abort ───────────────────────────
+
+    def test_is_printing_while_moving_aborts_load(self):
+        lane = _make_lane_ready_to_load()
+        lane.afc.function.is_printing.return_value = True
+        lane.prep_callback(10, True)
+        lane.afc.error.AFC_error.assert_called_once_with(
+            "Cannot load lane1 spool while printer is actively moving or homing", False,
+            gcmd="callback"
+        )
+        lane.unit_obj.prep_load.assert_not_called()
+
+    def test_is_printing_while_moving_sets_prep_active_false(self):
+        lane = _make_lane_ready_to_load()
+        lane.afc.function.is_printing.return_value = True
+        lane.prep_callback(10, True)
+        assert lane.prep_active is False
+
+    def test_is_printing_while_moving_does_not_call_save_vars(self):
+        """This path returns (not breaks), so it must skip the trailing
+        save_vars() call unlike the debounce break path."""
+        lane = _make_lane_ready_to_load()
+        lane.afc.function.is_printing.return_value = True
+        lane.prep_callback(10, True)
+        lane.afc.save_vars.assert_not_called()
+
+    # ── TTC guard: another lane already has a PREP cycle in flight ───────
+
+    def test_another_lane_active_blocks_prep_load(self):
+        lane = _make_lane_ready_to_load()
+        lane.afc.lanes["lane2"] = MagicMock(prep_active=True)
+        lane.prep_callback(10, True)
+        lane.unit_obj.prep_load.assert_not_called()
+
+    def test_another_lane_active_still_resets_prep_active(self):
+        lane = _make_lane_ready_to_load()
+        lane.afc.lanes["lane2"] = MagicMock(prep_active=True)
+        lane.prep_callback(10, True)
+        assert lane.prep_active is False
+
+    def test_another_lane_active_does_not_call_save_vars(self):
+        """Same shape as the is_printing guard above: this path returns
+        (not breaks), so it must skip the trailing save_vars() call."""
+        lane = _make_lane_ready_to_load()
+        lane.afc.lanes["lane2"] = MagicMock(prep_active=True)
+        lane.prep_callback(10, True)
+        lane.afc.save_vars.assert_not_called()
+
+    def test_another_lane_active_shows_error_message(self):
+        """Per review feedback: this guard shares the same if statement (and
+        message) as the is_printing check above, instead of returning
+        silently -- the user must see why the load was refused."""
+        lane = _make_lane_ready_to_load()
+        lane.afc.lanes["lane2"] = MagicMock(prep_active=True)
+        lane.prep_callback(10, True)
+        lane.afc.error.AFC_error.assert_called_once_with(
+            "Cannot load lane1 spool while printer is actively moving or homing", False,
+            gcmd="callback"
+        )
+
+    def test_another_lane_active_checked_together_with_is_printing(self):
+        """Both conditions share one if/or now; is_printing being True is
+        enough on its own, short-circuiting before the lanes check runs."""
+        lane = _make_lane_ready_to_load()
+        lane.afc.function.is_printing.return_value = True
+        lane.afc.lanes["lane2"] = MagicMock(prep_active=True)
+        lane.prep_callback(10, True)
+        lane.afc.error.AFC_error.assert_called_once_with(
+            "Cannot load lane1 spool while printer is actively moving or homing", False,
+            gcmd="callback"
+        )
+
+    def test_only_this_lane_in_afc_lanes_does_not_block_prep_load(self):
+        """Baseline: with no other lane present, _any_lane_prep_active() must
+        not block the lane's own load -- guards against a helper regression
+        that would make every prep_callback test fail closed."""
+        lane = _make_lane_ready_to_load()
+        assert list(lane.afc.lanes.keys()) == ["lane1"]
+        lane.prep_callback(10, True)
+        lane.unit_obj.prep_load.assert_called_once_with(lane, gcmd="callback")
+
+    # ── last_prep_activity_time: only set when a load actually starts ────
+    # Per review feedback (CodeRabbit + Jimmy): recording this on every edge,
+    # including releases, made handle_prep_runout's guard window always look
+    # "recently active" for a release triggering itself -- moved past all the
+    # guards above so only a load that's actually about to run counts.
+
+    def test_release_edge_does_not_update_last_prep_activity_time(self):
+        lane = _make_lane_ready_to_load()
+        lane.afc.last_prep_activity_time = -100.0
+        lane.prep_callback(10, False)
+        assert lane.afc.last_prep_activity_time == -100.0
+
+    def test_blocked_load_does_not_update_last_prep_activity_time(self):
+        lane = _make_lane_ready_to_load()
+        lane.afc.last_prep_activity_time = -100.0
+        lane.afc.function.is_printing.return_value = True
+        lane.prep_callback(10, True)
+        assert lane.afc.last_prep_activity_time == -100.0
+
+    def test_successful_load_updates_last_prep_activity_time(self):
+        lane = _make_lane_ready_to_load()
+        lane.afc.last_prep_activity_time = -100.0
+        lane.prep_callback(10, True)
+        assert lane.afc.last_prep_activity_time == 10
+
+    # ── successful prep_load call ─────────────────────────────────────────
+
+    def test_successful_load_calls_prep_load(self):
+        lane = _make_lane_ready_to_load()
+        lane.prep_callback(10, True)
+        lane.unit_obj.prep_load.assert_called_once_with(lane, gcmd="callback")
+
+    def test_successful_load_activates_loading_led_before_prep_load(self):
+        lane = _make_lane_ready_to_load()
+        order = []
+        lane.unit_obj.lane_loading.side_effect = lambda *a, **kw: order.append("lane_loading")
+        lane.unit_obj.prep_load.side_effect = lambda *a, **kw: order.append("prep_load")
+        lane.prep_callback(10, True)
+        lane.unit_obj.lane_loading.assert_called_once_with(lane, gcmd="callback")
+        assert order == ["lane_loading", "prep_load"]
+
+    def test_successful_load_resets_status_to_none(self):
+        lane = _make_lane_ready_to_load()
+        lane.status = AFCLaneState.LOADED
+        lane.prep_callback(10, True)
+        assert lane.status == AFCLaneState.NONE
+
+    def test_successful_load_logs_debug_messages(self):
+        lane = _make_lane_ready_to_load()
+        lane.prep_callback(10, True)
+        assert lane.logger.messages == [
+            ("debug", "Prep: callback triggered lane1"),
+            ("debug", "Prep: Load Done-lane1"),
+        ]
+
+    # ── direct_load hub vs normal hub (prep_state is guaranteed True here ─
+    # ── by the enclosing load-branch guard, so only hub is independently ──
+    # ── testable for this nested condition) ────────────────────────────
+
+    def test_direct_load_hub_calls_tool_load(self):
+        lane = _make_lane_ready_to_load()
+        lane.hub = "direct_load"
+        lane.afc.TOOL_LOAD.return_value = True
+        lane.prep_callback(10, True)
+        lane.afc.TOOL_LOAD.assert_called_once_with(lane, gcmd="callback")
+        assert lane.afc.spool._set_values.call_args.args == (lane,)
+        lane.afc.afc_stats.increase_load_error_count.assert_not_called()
+
+    def test_direct_load_hub_defers_active_spool_push_to_set_values_on_done(self):
+        """TOOL_LOAD may push the active spool to Spoolman using a stale
+        spool_id before _set_values resolves a pending next_spool_id (e.g.
+        from an NFC scan). The on_done callback passed to _set_values must
+        re-push using the settled spool_id, and must not fire eagerly."""
+        lane = _make_lane_ready_to_load()
+        lane.hub = "direct_load"
+        lane.afc.TOOL_LOAD.return_value = True
+        lane.prep_callback(10, True)
+
+        lane.afc.spool.set_active_spool.assert_not_called()
+
+        on_done = lane.afc.spool._set_values.call_args.kwargs["on_done"]
+        lane.spool_id = 99
+        on_done()
+        lane.afc.spool.set_active_spool.assert_called_once_with(99)
+
+    def test_direct_load_hub_tool_load_failure_increases_load_error_count(self):
+        """When TOOL_LOAD fails in the direct_load prep_callback branch, the
+        failure is recorded via increase_load_error_count(self.afc)."""
+        lane = _make_lane_ready_to_load()
+        lane.hub = "direct_load"
+        lane.afc.TOOL_LOAD.return_value = False
+        lane.prep_callback(10, True)
+        lane.afc.afc_stats.increase_load_error_count.assert_called_once_with(lane.afc)
+
+    def test_direct_load_hub_breaks_before_prep_post_load(self):
+        lane = _make_lane_ready_to_load()
+        lane.hub = "direct_load"
+        lane.prep_callback(10, True)
+        lane.unit_obj.prep_post_load.assert_not_called()
+        lane.do_enable.assert_not_called()
+
+    def test_direct_load_hub_logs_debug_messages(self):
+        lane = _make_lane_ready_to_load()
+        lane.hub = "direct_load"
+        lane.prep_callback(10, True)
+        assert lane.logger.messages == [
+            ("debug", "Prep: callback triggered lane1"),
+            ("debug", "Prep: Load Done-lane1"),
+            ("debug", "Prep: direct load logic-lane1-direct_load"),
+            ("debug", "Prep: direct load logic done-lane1-direct_load"),
+        ]
+
+    def test_non_direct_load_hub_calls_prep_post_load_and_do_enable(self):
+        lane = _make_lane_ready_to_load()
+        lane.hub = "PB1"
+        lane.prep_callback(10, True)
+        lane.unit_obj.prep_post_load.assert_called_once_with(lane, gcmd="callback")
+        lane.do_enable.assert_called_once_with(False)
+        lane.afc.TOOL_LOAD.assert_not_called()
+
+    def test_hub_is_none_does_not_crash_and_skips_tool_load(self):
+        """hub is None must not raise on self.hub == 'direct_load', and must
+        fall through to the normal prep_post_load path exactly like any
+        other non-direct_load hub value."""
+        lane = _make_lane_ready_to_load()
+        lane.hub = None
+        lane.prep_callback(10, True)
+        lane.afc.TOOL_LOAD.assert_not_called()
+        lane.unit_obj.prep_post_load.assert_called_once_with(lane, gcmd="callback")
+        lane.do_enable.assert_called_once_with(False)
+
+    # ── load_state and prep_state -> set_loaded (prep_state guaranteed ───
+    # ── True here too; only load_state is independently testable) ────────
+
+    def test_load_state_true_after_prep_load_calls_set_loaded(self):
+        """Simulates prep_load() physically loading filament and the load
+        sensor triggering as a result."""
+        lane = _make_lane_ready_to_load()
+        lane.hub = "PB1"
+        lane.unit_obj.prep_load.side_effect = (
+            lambda _lane, gcmd=None: setattr(_lane, "_load_state", True))
+        lane.prep_callback(10, True)
+        lane.set_loaded.assert_called_once()
+        lane._post_prep_user_macro.assert_called_once()
+
+    def test_load_state_false_after_prep_load_skips_set_loaded(self):
+        lane = _make_lane_ready_to_load()
+        lane.hub = "PB1"
+        lane.prep_callback(10, True)
+        lane.set_loaded.assert_not_called()
+        lane._post_prep_user_macro.assert_not_called()
+
+    # ── td1_device_id capture ─────────────────────────────────────────────
+
+    def test_td1_device_id_set_captures_td1_data(self):
+        lane = _make_lane_ready_to_load()
+        lane.hub = "PB1"
+        lane.td1_device_id = "td1-abc"
+        lane.unit_obj.prep_load.side_effect = (
+            lambda _lane, gcmd=None: setattr(_lane, "_load_state", True))
+        lane.prep_callback(10, True)
+        lane._prep_capture_td1.assert_called_once()
+
+    def test_td1_device_id_none_skips_td1_capture(self):
+        lane = _make_lane_ready_to_load()
+        lane.hub = "PB1"
+        lane.td1_device_id = None
+        lane.unit_obj.prep_load.side_effect = (
+            lambda _lane, gcmd=None: setattr(_lane, "_load_state", True))
+        lane.prep_callback(10, True)
+        lane._prep_capture_td1.assert_not_called()
+
+    # ── elif: sensor stuck triggered (3-way AND). Reaching this elif with ─
+    # ── any chance of firing structurally requires prep_state==True and ──
+    # ── raw_load_state==True together (otherwise the if branch above ─────
+    # ── fires instead, or prep_state==False short-circuits both) ─────────
+
+    def test_sensor_stuck_message_fires_when_all_conditions_met(self):
+        lane = _make_lane_ready_to_load()
+        lane._load_state = True
+        lane.afc.function.is_printing.return_value = False
+        lane.prep_callback(10, True)
+        lane.afc.error.AFC_error.assert_called_once_with(
+            "Cannot load lane1 load sensor is triggered."
+            "\n    Make sure filament is not stuck in load sensor or check to make sure "
+            "load sensor is not stuck triggered."
+            "\n    Once cleared try loading again",
+            pause=False, gcmd="callback",
+        )
+
+    def test_sensor_stuck_message_skipped_when_printing(self):
+        lane = _make_lane_ready_to_load()
+        lane._load_state = True
+        lane.afc.function.is_printing.return_value = True
+        lane.prep_callback(10, True)
+        lane.afc.error.AFC_error.assert_not_called()
+
+    def test_neither_branch_fires_when_prep_state_false(self):
+        lane = _make_lane_ready_to_load()
+        lane._load_state = True
+        lane.prep_callback(10, False)
+        lane.unit_obj.prep_load.assert_not_called()
+        lane.afc.error.AFC_error.assert_not_called()
+
+    def test_sensor_stuck_message_includes_vivid_recovery_hint(self):
+        lane = _make_lane_ready_to_load()
+        lane._load_state = True
+        lane.afc.function.is_printing.return_value = False
+        lane.unit_obj.type = "ViViD"
+        lane.prep_callback(10, True)
+        lane.afc.error.AFC_error.assert_called_once_with(
+            "Cannot load lane1 load sensor is triggered."
+            "\n    Make sure filament is not stuck in load sensor or check to make sure "
+            "load sensor is not stuck triggered."
+            "\n    If filament is not stuck in sensor run AFC_RECOVER_LANE LANE=lane1 "
+            "to reset internal AFC state."
+            "\n    Once cleared try loading again",
+            pause=False, gcmd="callback",
+        )
+
+    def test_sensor_stuck_message_excludes_vivid_hint_for_other_units(self):
+        lane = _make_lane_ready_to_load()
+        lane._load_state = True
+        lane.afc.function.is_printing.return_value = False
+        lane.unit_obj.type = "BoxTurtle"
+        lane.prep_callback(10, True)
+        called_msg = lane.afc.error.AFC_error.call_args[0][0]
+        assert "AFC_RECOVER_LANE" not in called_msg
+
+    # ── trailing prep_active reset / save_vars ────────────────────────────
+
+    def test_prep_active_is_true_during_processing_then_reset(self):
+        """prep_active must be True while the with-block is doing work
+        (observed via a side effect mid-call), then reset to False before
+        prep_callback returns."""
+        lane = _make_lane_ready_to_load()
+        observed = []
+        def _record(_lane, gcmd=None):
+            observed.append(lane.prep_active)
+        lane.unit_obj.prep_load.side_effect = _record
+        lane.prep_callback(10, True)
+        assert observed == [True]
+        assert lane.prep_active is False
+
+    def test_normal_completion_saves_vars(self):
+        lane = _make_lane_ready_to_load()
+        lane.prep_callback(10, True)
+        lane.afc.save_vars.assert_called_once()
+
+    def test_outer_guard_false_still_resets_prep_active_and_saves_vars(self):
+        """Even when the outer processing guard never enters the with-block,
+        the trailing reset/save still runs (it's outside the for/with)."""
+        lane = _make_lane_ready_to_load()
+        lane.printer.state_message = 'not ready'
+        lane.prep_callback(10, True)
+        assert lane.prep_active is False
+        lane.afc.save_vars.assert_called_once()
+
+    # ── TTC fix: cross-lane interaction via afc.lanes ──
+
+    def test_prep_callback_and_handle_prep_runout_real_interaction(self):
+        """End-to-end, no pre-set mock guard values: prove the two methods
+        actually cooperate through the shared afc.lanes dict, not just that
+        each behaves correctly in isolation against a hand-picked constant
+        (as the TestHandlePrepRunout tests above do).
+
+        Sequence: lane A's prep_callback is captured mid-cycle (via
+        prep_load's side effect) with a second lane (B) releasing PREP at
+        that exact moment — handle_prep_runout must be blocked. Once A's
+        prep_callback finishes and self.prep_active is back to False, the
+        same release event must now go through.
+        """
+        lane_a = _make_lane_ready_to_load(fullname="AFC_stepper lane1")
+
+        from tests.conftest import MockReactor
+        lane_b = _make_afc_lane("AFC_stepper lane2")
+        lane_b.afc = lane_a.afc  # same shared afc object, real cross-lane setup
+        lane_b.printer = lane_a.printer
+        lane_b._afc_prep_done = True
+        lane_b.status = "None"
+        lane_b.name = "lane2"
+        lane_b.prep_state = False
+        lane_b.prep_active = False
+        lane_b.prep_recheck_pending = False
+        lane_b.afc.current = "lane1"  # not lane2, so mid-print branch's name check fails
+        lane_b._load_state = False
+        lane_b.runout_lane = None
+        lane_b.set_unloaded = MagicMock()
+        lane_b.fila_prep = MagicMock()
+        lane_b.fila_prep.runout_helper.sensor_enabled = True
+        lane_b.prep_debounce_button = MagicMock()
+        lane_b.reactor = MockReactor()
+        lane_b.reactor.register_callback = MagicMock()
+        lane_a.afc.lanes = {lane_a.name: lane_a, lane_b.name: lane_b}
+
+        blocked_result = []
+        def _release_lane_b_mid_cycle(_lane, gcmd=None):
+            lane_b.handle_prep_runout(10.05, False)
+            blocked_result.append(lane_b.set_unloaded.called)
+        lane_a.unit_obj.prep_load.side_effect = _release_lane_b_mid_cycle
+
+        lane_a.prep_callback(10.0, True)
+
+        # While lane A's cycle was in flight, lane B's release was blocked.
+        assert blocked_result == [False]
+        # Lane A's cycle has since ended (prep_active back to False) and enough
+        # wall-clock time will have passed by a later, unrelated release.
+        lane_b.afc.last_prep_activity_time = -100.0
+        lane_b.handle_prep_runout(10.1, False)
+        lane_b.set_unloaded.assert_called_once()
+
+    # ── TTC fix follow-up (CodeRabbit review on PR #827): exception-safe cleanup ──
+    # prep_active is set True before prep_load() runs and was only reset in the
+    # normal/early-return exit paths. If prep_load() (or anything else in the
+    # active-cycle block) raised, it would stay stuck True permanently — meaning
+    # every lane's handle_prep_runout stays gated forever (since it's aggregated
+    # across lanes), not just this lane's own prep_callback re-entrancy guard.
+
+    def test_exception_in_prep_load_still_resets_prep_active(self):
+        lane = _make_lane_ready_to_load()
+        lane.unit_obj.prep_load.side_effect = RuntimeError("boom")
+        with pytest.raises(RuntimeError):
+            lane.prep_callback(10, True)
+        assert lane.prep_active is False
+
+    def test_exception_in_prep_load_still_propagates(self):
+        """The fix guarantees cleanup, not error suppression — the original
+        exception must still reach the caller unchanged."""
+        lane = _make_lane_ready_to_load()
+        lane.unit_obj.prep_load.side_effect = RuntimeError("boom")
+        with pytest.raises(RuntimeError, match="boom"):
+            lane.prep_callback(10, True)
+
+    def test_exception_in_prep_load_skips_save_vars(self):
+        """Matches the existing is_printing-abort behavior: a path that
+        never reaches normal completion must not call save_vars() either."""
+        lane = _make_lane_ready_to_load()
+        lane.unit_obj.prep_load.side_effect = RuntimeError("boom")
+        with pytest.raises(RuntimeError):
+            lane.prep_callback(10, True)
+        lane.afc.save_vars.assert_not_called()
+
+    def test_exception_in_prep_load_does_not_block_other_lanes_afterward(self):
+        """The concrete regression this whole fix is about: before it, a
+        raised exception left prep_active stuck True, so a completely
+        unrelated lane's genuine PREP release would stay gated forever.
+        This proves that no longer happens."""
+        lane_a = _make_lane_ready_to_load(fullname="AFC_stepper lane1")
+        lane_a.unit_obj.prep_load.side_effect = RuntimeError("boom")
+        with pytest.raises(RuntimeError):
+            lane_a.prep_callback(10, True)
+
+        from tests.conftest import MockReactor
+        lane_b = _make_afc_lane("AFC_stepper lane2")
+        lane_b.afc = lane_a.afc
+        lane_b.printer = lane_a.printer
+        lane_b._afc_prep_done = True
+        lane_b.status = "None"
+        lane_b.name = "lane2"
+        lane_b.prep_state = False
+        lane_b.prep_active = False
+        lane_b.prep_recheck_pending = False
+        lane_b.afc.current = "lane1"
+        lane_b._load_state = False
+        lane_b.runout_lane = None
+        lane_b.set_unloaded = MagicMock()
+        lane_b.fila_prep = MagicMock()
+        lane_b.fila_prep.runout_helper.sensor_enabled = True
+        lane_b.prep_debounce_button = MagicMock()
+        lane_b.reactor = MockReactor()
+        lane_b.reactor.register_callback = MagicMock()
+        lane_b.afc.last_prep_activity_time = -100.0
+        lane_a.afc.lanes = {lane_a.name: lane_a, lane_b.name: lane_b}
+
+        lane_b.handle_prep_runout(20.0, False)
+        lane_b.set_unloaded.assert_called_once()
+
+
+class TestAFCLaneLedColorValidation:
+    OPTIONS = {
+        "led_fault": "led_fault",
+        "led_ready": "led_ready",
+        "led_not_ready": "led_not_ready",
+        "led_loading": "led_loading",
+        "led_unloading": "led_unloading",
+        "led_tool_loaded": "led_tool_loaded",
+        "led_tool_loaded_idle": "led_tool_loaded_idle",
+        "led_tool_unloaded": "led_tool_unloaded",
+        "led_spool_illuminate": "led_spool_illum",
+    }
+
+    @pytest.mark.parametrize("option", list(OPTIONS))
+    def test_invalid_color_raises_at_init(self, option):
+        from configfile import error
+        with pytest.raises(error) as exc:
+            _make_real_afc_lane(values={option: "0.1.0,0,0"})
+        assert str(exc.value) == (
+            f"[AFC_stepper lane1] option '{option}' has invalid LED color '0.1.0,0,0', "
+            f"expected 3 or 4 comma separated numbers from 0 to 1 (R,G,B[,W])")
+
+    @pytest.mark.parametrize("option", list(OPTIONS))
+    def test_valid_color_stored_on_attribute(self, option):
+        lane = _make_real_afc_lane(values={option: "0.2,0.4,0.6,0.8"})
+        assert getattr(lane, self.OPTIONS[option]) == "0.2,0.4,0.6,0.8"

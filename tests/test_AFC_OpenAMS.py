@@ -18,7 +18,7 @@ Selectively covered (afcAMS unit driver -- built via its real constructor,
 same as everything else in this file; afcUnit.__init__ runs for real too):
   - __init__ config parsing
   - calibration_lane_message / calibrate_lane / calibrate_bowden
-  - _toolhead_sensor_triggered / get_engagement_params / _is_virtual_hub
+  - get_engagement_params / _is_virtual_hub
   - _get_oams_index / _get_openams_spool_index / _resolve_lane_reference
   - _should_block_sensor_for_runout / _is_same_extruder / _get_monitor_state
   - _calibrate_hub_hes_spool / _wait_for_idle / check_runout
@@ -42,7 +42,7 @@ import types
 import itertools
 import importlib.util
 import configparser
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 import pytest
 
 # AFC_OpenAMS.py -> AFC_unit.py chain does not import `mcu`, but AFC_OAMS.py
@@ -84,6 +84,7 @@ from extras.AFC_OpenAMS import (  # noqa: E402
     load_config_prefix,
 )
 from extras.AFC_lane import AFCLaneState  # noqa: E402
+from extras.AFC_OAMS import OAMSOpCode  # noqa: E402
 from extras.AFC_unit import afcUnit  # noqa: E402
 from tests.conftest import MockAFC, MockPrinter, MockReactor, MockLogger, MockConfig
 
@@ -467,16 +468,6 @@ class TestAMSHardwareService:
     def test_init_default_state(self):
         service, printer = self._service()
         assert service._status_callbacks == []
-        assert service._polling_timer is None
-        assert service._polling_interval == 2.0
-        assert service._polling_interval_idle == 4.0
-        assert service._consecutive_idle_polls == 0
-        assert service._idle_poll_threshold == 3
-        assert service._last_encoder_clicks is None
-        assert service._last_f1s_hes == [None, None, None, None]
-        assert service._last_hub_hes == [None, None, None, None]
-        assert service._last_fps_value is None
-        assert service._polling_enabled is False
         assert service._reactor is None
         assert service._controller is None
         assert service._status == {}
@@ -829,123 +820,6 @@ class TestAMSHardwareService:
         afc.units = {}
         printer._objects["AFC"] = afc
         assert service._resolve_lane_name_from_afc("ams1", 0) is None
-
-    def test_polling_callback_disabled_returns_never(self):
-        service, printer = self._service()
-        service._polling_enabled = False
-        service._reactor = MockReactor()
-        result = service._polling_callback(0.0)
-        assert result == MockReactor.NEVER
-
-    def test_polling_callback_disabled_lazily_caches_reactor(self):
-        service, printer = self._service()
-        service._polling_enabled = False
-        assert service._reactor is None  # not yet cached
-
-        result = service._polling_callback(0.0)
-
-        assert service._reactor is printer._reactor
-        assert result == MockReactor.NEVER
-
-    def test_polling_callback_publishes_f1s_and_hub_changes(self):
-        service, printer = self._service()
-        service._polling_enabled = True
-        service._reactor = MockReactor()
-        controller = MagicMock()
-        controller.get_status.return_value = {
-            "f1s_hes_value": [1, 0, 0, 0],
-            "hub_hes_value": [0, 1, 0, 0],
-            "encoder_clicks": 5,
-        }
-        service.attach_controller(controller)
-
-        f1s_events = []
-        hub_events = []
-        service.event_bus.subscribe(
-            "f1s_changed", lambda event_type, **kw: f1s_events.append(kw))
-        service.event_bus.subscribe(
-            "hub_changed", lambda event_type, **kw: hub_events.append(kw))
-
-        service._polling_callback(0.0)
-
-        assert len(f1s_events) == 4  # all 4 bays go from unseen(None) to a value
-        assert len(hub_events) == 4
-        bay0 = next(e for e in f1s_events if e["bay"] == 0)
-        assert bay0["value"] is True
-        assert service._last_f1s_hes == [True, False, False, False]
-        assert service._last_hub_hes == [False, True, False, False]
-
-    def test_polling_callback_no_status_backs_off(self):
-        service, printer = self._service()
-        service._polling_enabled = True
-        service._reactor = MockReactor()
-        result = service._polling_callback(100.0)
-        assert result == 100.0 + service._polling_interval_idle
-
-    def test_polling_callback_exception_backs_off(self):
-        service, printer = self._service()
-        service._polling_enabled = True
-        service._reactor = MockReactor()
-        service.poll_status = MagicMock(side_effect=Exception("boom"))
-        result = service._polling_callback(100.0)
-        assert result == 100.0 + service._polling_interval_idle
-
-    def test_polling_callback_idle_backoff_after_threshold(self):
-        service, printer = self._service()
-        service._polling_enabled = True
-        service._reactor = MockReactor()
-        service._idle_poll_threshold = 1
-        service._consecutive_idle_polls = 5
-        controller = MagicMock()
-        controller.get_status.return_value = {
-            "f1s_hes_value": [0, 0, 0, 0], "hub_hes_value": [0, 0, 0, 0],
-        }
-        service.attach_controller(controller)
-        result = service._polling_callback(100.0)
-        assert result == 100.0 + service._polling_interval_idle
-
-    def test_polling_callback_no_change_skips_publish(self):
-        service, printer = self._service()
-        service._polling_enabled = True
-        service._reactor = MockReactor()
-        # Pre-seed last-seen values identical to the upcoming poll so neither
-        # loop's "changed" branch is taken.
-        service._last_f1s_hes = [False, False, False, False]
-        service._last_hub_hes = [False, False, False, False]
-        controller = MagicMock()
-        controller.get_status.return_value = {
-            "f1s_hes_value": [0, 0, 0, 0], "hub_hes_value": [0, 0, 0, 0],
-        }
-        service.attach_controller(controller)
-        events = []
-        service.event_bus.subscribe(
-            "f1s_changed", lambda event_type, **kw: events.append(kw))
-        service.event_bus.subscribe(
-            "hub_changed", lambda event_type, **kw: events.append(kw))
-
-        service._polling_callback(0.0)
-
-        assert events == []
-
-    def test_polling_callback_encoder_progress_resets_idle_counter(self):
-        service, printer = self._service()
-        service._polling_enabled = True
-        service._reactor = MockReactor()
-        service._consecutive_idle_polls = 2
-        service._last_encoder_clicks = 10
-        controller = MagicMock()
-        controller.get_status.return_value = {
-            "f1s_hes_value": [0, 0, 0, 0], "hub_hes_value": [0, 0, 0, 0],
-            "encoder_clicks": 15,
-        }
-        service.attach_controller(controller)
-
-        service._polling_callback(0.0)
-
-        assert service._last_encoder_clicks == 15
-        # consecutive_idle_polls was reset to 0 then incremented once
-        assert service._consecutive_idle_polls == 1
-
 
 # ═════════════════════════════════════════════════════════════════════════
 # FollowerState / FollowerController
@@ -1657,6 +1531,30 @@ class TestOAMSMonitorTick:
         assert result == 100.0 + MONITOR_INTERVAL_IDLE
         assert monitor.state.clog_start_time is None
 
+    def test_a_pause_ends_the_clog_window(self):
+        """A paused print's ticks never count toward the clog window, so a
+        RESUME starts a new one instead of firing at once on the old one."""
+        printing = {"on": True}
+        monitor, reactor, fps = _make_monitor(is_printing_fn=lambda: printing["on"])
+        monitor._running = True
+        monitor._oams = MagicMock(encoder_clicks=2618)
+        monitor.state.state = FPSLoadState.LOADED
+        monitor.state.toolhead_confirmed = True
+        monitor.state.clog_start_time = 5.0
+        monitor.state.clog_start_extruder = 0.0
+        monitor.state.clog_start_encoder = 2618
+        monitor.state.clog_active = True
+        printing["on"] = False
+        monitor._monitor_tick(100.0)
+        assert monitor.state.clog_start_time is None
+        assert monitor.state.clog_start_encoder is None
+        assert monitor.state.clog_active is False
+        printing["on"] = True
+        fps.extruder = MagicMock(last_position=24.2)
+        monitor._monitor_tick(300.0)
+        assert monitor.state.clog_start_time == 300.0
+        monitor._on_clog.assert_not_called()
+
     def test_engagement_in_progress_skips_detection(self):
         monitor, reactor, fps = _make_monitor()
         monitor._running = True
@@ -2061,7 +1959,9 @@ def _make_lane(name, index=1, **overrides):
     lane.remember_spool = False
     lane.tool_loaded = False
     lane.load_state = False
-    lane.map = "T0"
+    lane.map = ["T0"]
+    lane.current_map = "T0"
+    lane.map_to_string = MagicMock(return_value="T0")
     lane._oams_runout_detected = False
     for k, v in overrides.items():
         setattr(lane, k, v)
@@ -2141,15 +2041,19 @@ class TestAfcAMSInit:
         assert ams._engagement_length == 20.0
         assert ams._engagement_speed == 300.0
         assert ams._defer_engagement is False
+        assert ams._engagement_min_clicks == 10
+        assert ams._engagement_min_fps_drop == 0.03
+        assert ams._load_failure == ""
 
     def test_custom_engagement_params(self):
         config, printer, afc = self._config(
             values={"engagement_length": 15.0, "engagement_speed": 200.0,
-                    "defer_engagement": True})
+                    "defer_engagement": True, "engagement_min_clicks": 4})
         ams = self._build(config)
         assert ams._engagement_length == 15.0
         assert ams._engagement_speed == 200.0
         assert ams._defer_engagement is True
+        assert ams._engagement_min_clicks == 4
 
     def test_clog_sensitivity_lowercased(self):
         config, printer, afc = self._config(values={"clog_sensitivity": "HIGH"})
@@ -2203,8 +2107,21 @@ class TestAfcAMSInit:
         heaters = MagicMock()
         printer._objects["heaters"] = heaters
         self._build(config)
-        heaters.add_sensor_factory.assert_called_once_with(
-            "temperature_oams", TemperatureOAMS)
+        heaters.add_sensor_factory.assert_any_call("temperature_oams", TemperatureOAMS)
+
+    def test_registers_shared_aht2x_alias(self):
+        """OpenAMS-only printers must still get the shared aht2x Fluidd/Mainsail
+        alias registered, since no AFC_ACE unit may ever load to do it."""
+        from extras.temperature_afc import TemperatureAFC
+        config, printer, afc = self._config()
+        heaters = MagicMock()
+        # A bare MagicMock auto-creates any attribute (truthy), which would make
+        # register_on_heaters' "already registered" check pass by accident.
+        heaters._temperature_afc_registered = False
+        printer._objects["heaters"] = heaters
+        self._build(config)
+        heaters.add_sensor_factory.assert_any_call("aht2x", TemperatureAFC)
+        assert heaters._temperature_afc_registered is True
 
     def test_registers_mux_commands(self):
         config, printer, afc = self._config()
@@ -2219,6 +2136,78 @@ class TestAfcAMSInit:
         gcode.register_command.assert_called_once_with(
             "_AFC_OAMS_STUCK_RECOVERY", ams._cmd_stuck_spool_recovery,
             desc="Internal: auto-recover from a stuck spool via unload+reload")
+
+
+# ── _current_oams_action / get_status ─────────────────────────────────────
+
+class TestCurrentOamsAction:
+    def test_no_oams_returns_empty(self):
+        ams, afc, printer, reactor = _make_ams(oams=None)
+        assert ams._current_oams_action() == ""
+
+    def test_oams_with_no_action_status_returns_empty(self):
+        oams = types.SimpleNamespace(action_status=None)
+        ams, afc, printer, reactor = _make_ams(oams=oams)
+        assert ams._current_oams_action() == ""
+
+    def test_known_action_maps_to_its_name(self):
+        oams = types.SimpleNamespace(action_status=OAMSStatus.LOADING)
+        ams, afc, printer, reactor = _make_ams(oams=oams)
+        assert ams._current_oams_action() == "loading"
+
+    def test_unknown_action_maps_to_busy(self):
+        oams = types.SimpleNamespace(action_status=12345)
+        ams, afc, printer, reactor = _make_ams(oams=oams)
+        assert ams._current_oams_action() == "busy"
+
+
+class TestGetStatus:
+    def test_no_oams_reports_disconnected_and_idle(self):
+        ams, afc, printer, reactor = _make_ams(oams=None)
+        response = ams.get_status()
+        assert response["oams_connected"] is False
+        assert "oams_current_spool" not in response
+        assert response["oams_action"] == "idle"
+        assert response["oams_busy"] is False
+
+    def test_oams_present_populates_sensor_and_failure_fields(self):
+        oams = types.SimpleNamespace(
+            current_spool=1, fps_value=0.5, f1s_hes_value=[1, 0, 0, 0],
+            hub_hes_value=[0, 1, 0, 0], _load_retry_failures=2,
+            _unload_retry_failures=3, action_status=OAMSStatus.UNLOADING)
+        ams, afc, printer, reactor = _make_ams(oams=oams)
+        response = ams.get_status()
+        assert response["oams_connected"] is True
+        assert response["oams_current_spool"] == 1
+        assert response["oams_fps_value"] == 0.5
+        assert response["oams_f1s_hes"] == [1, 0, 0, 0]
+        assert response["oams_hub_hes"] == [0, 1, 0, 0]
+        assert response["oams_load_failures"] == 2
+        assert response["oams_unload_failures"] == 3
+        assert response["oams_action"] == "unloading"
+
+    def test_busy_reflects_operation_active(self):
+        ams, afc, printer, reactor = _make_ams(oams=None)
+        ams._operation_active = True
+        assert ams.get_status()["oams_busy"] is True
+
+    def test_monitor_without_state_skips_load_state_fields(self):
+        ams, afc, printer, reactor = _make_ams(oams=None)
+        ams._monitor = types.SimpleNamespace(state=None)
+        response = ams.get_status()
+        assert "oams_load_state" not in response
+
+    def test_monitor_state_populates_load_state_fields(self):
+        ams, afc, printer, reactor = _make_ams(oams=None)
+        ams._monitor = types.SimpleNamespace(state=types.SimpleNamespace(
+            state=FPSLoadState.LOADED, current_lane="lane1",
+            current_spool_idx=2, clog_start_time=123.0, stuck_start_time=None))
+        response = ams.get_status()
+        assert response["oams_load_state"] == "loaded"
+        assert response["oams_current_lane"] == "lane1"
+        assert response["oams_current_spool_idx"] == 2
+        assert response["oams_clog_detecting"] is True
+        assert response["oams_stuck_detecting"] is False
 
 
 # ── Small pure-logic helpers ──────────────────────────────────────────────
@@ -2250,7 +2239,7 @@ class TestVerifyEngagement:
         lane = _make_lane("lane1")
         ams._oams_extrude = MagicMock()
 
-        ams._verify_engagement(lane)
+        ams._verify_engagement(lane, gcmd="callback")
 
         monitor.notify_engagement_start.assert_called_once()
         monitor.notify_engagement_end.assert_called_once()
@@ -2263,7 +2252,7 @@ class TestVerifyEngagement:
         ams._monitor = None
         lane = _make_lane("lane1")
         ams._oams_extrude = MagicMock()
-        ams._verify_engagement(lane)  # must not raise
+        ams._verify_engagement(lane, gcmd="callback")  # must not raise
 
     def test_enables_follower_forward_when_present(self):
         oams = MagicMock()
@@ -2274,7 +2263,7 @@ class TestVerifyEngagement:
         ams._oams_extrude = MagicMock()
         lane = _make_lane("lane1")
 
-        ams._verify_engagement(lane)
+        ams._verify_engagement(lane, gcmd="callback")
 
         follower.enable_follower.assert_called_once()
         args = follower.enable_follower.call_args[0]
@@ -2288,7 +2277,7 @@ class TestVerifyEngagement:
         ams._follower = None
         ams._oams_extrude = MagicMock()
         lane = _make_lane("lane1")
-        ams._verify_engagement(lane)  # must not raise
+        ams._verify_engagement(lane, gcmd="callback")  # must not raise
 
     def test_encoder_moved_enough_on_first_check_returns_true(self):
         class _FakeOams:
@@ -2302,15 +2291,94 @@ class TestVerifyEngagement:
         ams, afc, printer, reactor = _make_ams(oams=oams)
         # Simulate the encoder advancing once the extrude commands are sent.
         ams._oams_extrude = MagicMock(
-            side_effect=lambda *a, **k: setattr(oams, "encoder_clicks", 5))
+            side_effect=lambda *a, **k: setattr(oams, "encoder_clicks", 12))
         lane = _make_lane("lane1")
 
-        result = ams._verify_engagement(lane)
+        result = ams._verify_engagement(lane, gcmd="callback")
 
         assert result is True
         assert any(
-            lvl == "info" and "Engagement verified: encoder moved 5 clicks" in m
+            lvl == "info" and "Engagement verified: encoder moved 12 clicks" in m
             for lvl, m in ams.logger.messages)
+
+    def test_a_status_is_waited_for_before_the_encoder_is_read(self):
+        class _FakeOams:
+            def __init__(self):
+                self.encoder_clicks = 0
+
+        oams = _FakeOams()
+        ams, afc, printer, reactor = _make_ams(oams=oams)
+        ams._oams_extrude = MagicMock()
+        pauses = []
+
+        def pause(t):
+            pauses.append(t)
+            if t == 101.0:
+                # The status carrying the move's clicks lands during the wait.
+                oams.encoder_clicks = 30
+        reactor.pause = pause
+        lane = _make_lane("lane1")
+
+        result = ams._verify_engagement(lane, gcmd="callback")
+
+        assert result is True
+        assert pauses == [101.5, 101.0]
+        assert ("info", "Engagement verified: encoder moved 30 clicks") in ams.logger.messages
+
+    def test_clicks_from_the_load_itself_do_not_count(self):
+        class _FakeOams:
+            def __init__(self):
+                self.encoder_clicks = 2486
+
+        oams = _FakeOams()
+        ams, afc, printer, reactor = _make_ams(oams=oams)
+        ams._oams_extrude = MagicMock()
+        ams._engagement_min_clicks = 10
+
+        def pause(t):
+            if t == 101.5:
+                # The status with the load's last clicks lands during the first wait.
+                oams.encoder_clicks = 2519
+        reactor.pause = pause
+        lane = _make_lane("lane1")
+
+        assert ams._verify_engagement(lane, gcmd="callback") is False
+
+    def _fps_case(self, fps_before, fps_after, min_drop=0.03):
+        # A load ends with the buffer compressed: the gears pull the engagement move out
+        # of it and the encoder does not turn (printer 3, lane6, 2026-10-25)
+        class _FakeOams:
+            def __init__(self):
+                self.encoder_clicks = 2513
+                self.fps_value = fps_before
+
+        oams = _FakeOams()
+        ams, afc, printer, reactor = _make_ams(oams=oams)
+        ams._engagement_min_clicks = 10
+        ams._engagement_min_fps_drop = min_drop
+
+        def extrude(length, speed, label="", gcmd=None):
+            oams.fps_value = fps_after
+        ams._oams_extrude = extrude
+        return ams._verify_engagement(_make_lane("lane1"), gcmd="callback"), ams
+
+    def test_an_fps_drop_proves_engagement_without_encoder_clicks(self):
+        ok, ams = self._fps_case(0.996, 0.622)
+        assert ok is True
+
+    def test_the_small_drop_of_a_good_load_proves_engagement(self):
+        # A 20 mm pull takes only a little of the buffer's slack (printer 3, 2026-10-26)
+        ok, ams = self._fps_case(1.0, 0.91)
+        assert ok is True
+
+    def test_a_flat_fps_still_fails(self):
+        ok, ams = self._fps_case(0.99, 0.98)
+        assert ok is False
+        assert "FPS 0.99 -> 0.98" in ams._load_failure
+
+    def test_fps_drop_check_off_at_zero(self):
+        ok, ams = self._fps_case(0.996, 0.2, min_drop=0.0)
+        assert ok is False
 
     def test_encoder_moved_enough_on_retry_returns_true(self):
         class _FakeOams:
@@ -2324,18 +2392,18 @@ class TestVerifyEngagement:
 
         def pause(t):
             pause_calls["n"] += 1
-            if pause_calls["n"] == 2:
+            if pause_calls["n"] == 3:
                 # Simulate the encoder catching up during the brief retry pause.
-                oams.encoder_clicks = 3
+                oams.encoder_clicks = 11
         reactor.pause = pause
         lane = _make_lane("lane1")
 
-        result = ams._verify_engagement(lane)
+        result = ams._verify_engagement(lane, gcmd="callback")
 
         assert result is True
         assert any(
             lvl == "info"
-            and "Engagement verified on retry: encoder moved 3 clicks" in m
+            and "Engagement verified on retry: encoder moved 11 clicks" in m
             for lvl, m in ams.logger.messages)
 
     def test_no_encoder_movement_returns_false(self):
@@ -2345,19 +2413,54 @@ class TestVerifyEngagement:
         ams._oams_extrude = MagicMock()
         lane = _make_lane("lane1")
 
-        result = ams._verify_engagement(lane)
+        result = ams._verify_engagement(lane, gcmd="callback")
 
         assert result is False
         assert (
-            "error", "Engagement verification failed: encoder moved only 0 clicks"
+            "error",
+            "Engagement verification failed: encoder moved only 0 clicks of the 10 needed"
         ) in ams.logger.messages
+        assert ams._load_failure == "encoder moved only 0 clicks of the 10 needed"
+
+    def test_too_little_encoder_movement_returns_false(self):
+        class _FakeOams:
+            def __init__(self):
+                self.encoder_clicks = 0
+
+        oams = _FakeOams()
+        ams, afc, printer, reactor = _make_ams(oams=oams)
+        ams._oams_extrude = MagicMock(
+            side_effect=lambda *a, **k: setattr(oams, "encoder_clicks", 6))
+        lane = _make_lane("lane1")
+
+        result = ams._verify_engagement(lane, gcmd="callback")
+
+        assert result is False
+        assert (
+            "error",
+            "Engagement verification failed: encoder moved only 6 clicks of the 10 needed"
+        ) in ams.logger.messages
+
+    def test_the_configured_minimum_is_used(self):
+        class _FakeOams:
+            def __init__(self):
+                self.encoder_clicks = 0
+
+        oams = _FakeOams()
+        ams, afc, printer, reactor = _make_ams(
+            oams=oams, config_values={"engagement_min_clicks": 4})
+        ams._oams_extrude = MagicMock(
+            side_effect=lambda *a, **k: setattr(oams, "encoder_clicks", 4))
+        lane = _make_lane("lane1")
+
+        assert ams._verify_engagement(lane, gcmd="callback") is True
 
     def test_no_oams_returns_false_without_reading_encoder(self):
         ams, afc, printer, reactor = _make_ams(oams=None)
         ams._oams_extrude = MagicMock()
         lane = _make_lane("lane1")
 
-        result = ams._verify_engagement(lane)
+        result = ams._verify_engagement(lane, gcmd="callback")
 
         assert result is False
 
@@ -2366,7 +2469,7 @@ class TestVerifyEngagement:
         ams._oams_extrude = MagicMock()
         lane = _make_lane("lane1")
 
-        result = ams._verify_engagement(lane)
+        result = ams._verify_engagement(lane, gcmd="callback")
 
         assert result is False
 
@@ -2377,7 +2480,7 @@ class TestVerifyEngagement:
         ams._oams_extrude = MagicMock()
         lane = _make_lane("lane1")
 
-        ams._verify_engagement(lane)
+        ams._verify_engagement(lane, gcmd="callback")
 
         calls = ams._oams_extrude.call_args_list
         assert calls[0][0][0] == 5.0  # prime = min(5.0, 20.0)
@@ -2389,7 +2492,7 @@ class TestVerifyEngagement:
         ams._oams_extrude = MagicMock()
         lane = _make_lane("lane1")
 
-        ams._verify_engagement(lane)
+        ams._verify_engagement(lane, gcmd="callback")
 
         assert ams._oams_extrude.call_count == 1
         assert ams._oams_extrude.call_args_list[0][0][0] == 3.0
@@ -2398,7 +2501,7 @@ class TestVerifyEngagement:
 class TestOamsExtrude:
     def test_runs_extrude_gcode(self):
         ams, afc, printer, reactor = _make_ams()
-        ams._oams_extrude(12.5, 300.0, "test")
+        ams._oams_extrude(12.5, 300.0, "test", gcmd="callback")
         afc.gcode.run_script_from_command.assert_called_once_with(
             "G92 E0\nG1 E12.500 F300\nM400")
 
@@ -2411,7 +2514,7 @@ class TestAdvanceToolStnToNozzle:
         ext.tool_stn = 10.0
         lane = _make_lane("lane1", extruder_obj=ext)
 
-        ams._advance_tool_stn_to_nozzle(lane, already_advanced=10.0)
+        ams._advance_tool_stn_to_nozzle(lane, already_advanced=10.0, gcmd="callback")
 
         ams._oams_extrude.assert_not_called()
 
@@ -2422,7 +2525,7 @@ class TestAdvanceToolStnToNozzle:
         ext.tool_stn = 10.0
         lane = _make_lane("lane1", extruder_obj=ext)
 
-        ams._advance_tool_stn_to_nozzle(lane, already_advanced=20.0)
+        ams._advance_tool_stn_to_nozzle(lane, already_advanced=20.0, gcmd="callback")
 
         ams._oams_extrude.assert_not_called()
 
@@ -2435,9 +2538,9 @@ class TestAdvanceToolStnToNozzle:
         ext.tool_load_speed = 25.0
         lane = _make_lane("lane1", extruder_obj=ext)
 
-        ams._advance_tool_stn_to_nozzle(lane, already_advanced=10.0)
+        ams._advance_tool_stn_to_nozzle(lane, already_advanced=10.0, gcmd="callback")
 
-        ams._oams_extrude.assert_called_once_with(20.0, 25.0 * 60.0, "tool_stn_to_nozzle")
+        ams._oams_extrude.assert_called_once_with(20.0, 25.0 * 60.0, "tool_stn_to_nozzle", gcmd="callback")
         afc.afcDeltaTime.log_with_time.assert_called_once()
         assert any(
             lvl == "info" and "advancing 20.0mm to nozzle" in m and "lane1" in m
@@ -2452,9 +2555,9 @@ class TestAdvanceToolStnToNozzle:
         ext.tool_load_speed = 25.0
         lane = _make_lane("lane1", extruder_obj=ext)
 
-        ams._advance_tool_stn_to_nozzle(lane)
+        ams._advance_tool_stn_to_nozzle(lane, gcmd="callback")
 
-        ams._oams_extrude.assert_called_once_with(15.0, 25.0 * 60.0, "tool_stn_to_nozzle")
+        ams._oams_extrude.assert_called_once_with(15.0, 25.0 * 60.0, "tool_stn_to_nozzle", gcmd="callback")
 
     def test_missing_tool_stn_attribute_defaults_to_zero(self):
         ams, afc, printer, reactor = _make_ams()
@@ -2462,7 +2565,7 @@ class TestAdvanceToolStnToNozzle:
         ext = MagicMock(spec=[])  # no tool_stn attribute
         lane = _make_lane("lane1", extruder_obj=ext)
 
-        ams._advance_tool_stn_to_nozzle(lane)
+        ams._advance_tool_stn_to_nozzle(lane, gcmd="callback")
 
         ams._oams_extrude.assert_not_called()
 
@@ -2495,14 +2598,29 @@ class TestIsVirtualHub:
 
 
 class TestGetOamsIndex:
-    def test_parses_numeric_suffix(self):
+    def test_returns_resolved_controllers_oams_idx(self):
+        """Regression test for issue #790: must use the resolved controller's
+        configured oams_idx, not a digit parsed from oams_name -- the two can
+        mismatch (e.g. section [AFC_OAMS oams_a] with oams_idx: 2)."""
         ams, afc, printer, reactor = _make_ams()
         ams.oams_name = "oams3"
-        assert ams._get_oams_index() == 3
+        ams.oams = MagicMock()
+        ams.oams.oams_idx = 2
+        assert ams._get_oams_index() == 2
 
-    def test_unparseable_name_defaults_to_1(self):
+    def test_ignores_oams_name_even_when_it_would_parse(self):
+        """Covers the case where oams_name happens to contain a digit that
+        differs from the real oams_idx -- the name must never be consulted."""
         ams, afc, printer, reactor = _make_ams()
-        ams.oams_name = "not-numeric-suffix-xyz"
+        ams.oams_name = "oams3"
+        ams.oams = MagicMock()
+        ams.oams.oams_idx = 7
+        assert ams._get_oams_index() == 7
+
+    def test_unresolved_controller_defaults_to_1(self):
+        """Covers the `self.oams is not None` guard's False branch."""
+        ams, afc, printer, reactor = _make_ams()
+        ams.oams = None
         assert ams._get_oams_index() == 1
 
 
@@ -2613,7 +2731,7 @@ class TestCalibrateHubHesSpool:
     def test_success_returns_true(self):
         ams, afc, printer, reactor = _make_ams()
         ams._get_oams_index = MagicMock(return_value=1)
-        assert ams._calibrate_hub_hes_spool(2) is True
+        assert ams._calibrate_hub_hes_spool(2, _make_gcmd()) is True
         afc.gcode.run_script_from_command.assert_called_once_with(
             "OAMS_CALIBRATE_HUB_HES OAMS=1 SPOOL=2")
 
@@ -2621,37 +2739,10 @@ class TestCalibrateHubHesSpool:
         ams, afc, printer, reactor = _make_ams()
         ams._get_oams_index = MagicMock(return_value=1)
         afc.gcode.run_script_from_command.side_effect = Exception("boom")
-        assert ams._calibrate_hub_hes_spool(0) is False
+        assert ams._calibrate_hub_hes_spool(0, _make_gcmd()) is False
         assert (
             "error", "Hub HES calibration failed for spool 0: boom"
         ) in ams.logger.messages
-
-
-class TestToolheadSensorTriggered:
-    def test_uses_filament_sensor_obj_button_state(self):
-        ams, afc, printer, reactor = _make_ams()
-        sensor = MagicMock()
-        sensor.runout_buttun_state = True
-        ext = MagicMock()
-        ext.filament_sensor_obj = sensor
-        lane = _make_lane("lane1", extruder_obj=ext)
-        assert ams._toolhead_sensor_triggered(lane) is True
-
-    def test_falls_back_to_fila_tool_start(self):
-        ams, afc, printer, reactor = _make_ams()
-        sensor = MagicMock()
-        sensor.runout_buttun_state = False
-        ext = MagicMock(spec=["fila_tool_start"])
-        ext.fila_tool_start = sensor
-        lane = _make_lane("lane1", extruder_obj=ext)
-        assert ams._toolhead_sensor_triggered(lane) is False
-
-    def test_no_sensor_falls_back_to_lane_pre_sensor_state(self):
-        ams, afc, printer, reactor = _make_ams()
-        ext = MagicMock(spec=[])
-        lane = _make_lane("lane1", extruder_obj=ext)
-        lane.get_toolhead_pre_sensor_state.return_value = True
-        assert ams._toolhead_sensor_triggered(lane) is True
 
 
 class TestShouldBlockSensorForRunout:
@@ -2737,13 +2828,13 @@ class TestPrepCaptureTd1:
     def test_not_configured_for_td1_returns_none(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1", td1_when_loaded=False)
-        assert ams.prep_capture_td1(lane) is None
+        assert ams.prep_capture_td1(lane, gcmd="callback") is None
 
     def test_lane_already_active_returns_none(self):
         ams, afc, printer, reactor = _make_ams()
         afc.function.get_current_lane_obj.return_value = MagicMock()
         lane = _make_lane("lane1", td1_when_loaded=True)
-        assert ams.prep_capture_td1(lane) is None
+        assert ams.prep_capture_td1(lane, gcmd="callback") is None
 
     def test_delegates_to_capture_helper(self):
         ams, afc, printer, reactor = _make_ams()
@@ -2751,11 +2842,11 @@ class TestPrepCaptureTd1:
         ams._capture_td1_with_oams = MagicMock(return_value=(True, "ok"))
         lane = _make_lane("lane1", td1_when_loaded=True)
 
-        result = ams.prep_capture_td1(lane)
+        result = ams.prep_capture_td1(lane, gcmd="callback")
 
         assert result == (True, "ok")
         ams._capture_td1_with_oams.assert_called_once_with(
-            lane, require_loaded=True, require_enabled=False)
+            lane, require_loaded=True, require_enabled=False, gcmd="callback")
 
 
 class TestCaptureTd1Data:
@@ -2764,11 +2855,11 @@ class TestCaptureTd1Data:
         ams._capture_td1_with_oams = MagicMock(return_value=(False, "no data"))
         lane = _make_lane("lane1")
 
-        result = ams.capture_td1_data(lane)
+        result = ams.capture_td1_data(lane, gcmd="callback")
 
         assert result == (False, "no data")
         ams._capture_td1_with_oams.assert_called_once_with(
-            lane, require_loaded=True, require_enabled=False)
+            lane, require_loaded=True, require_enabled=False, gcmd="callback")
 
 
 class TestWaitForHubSettle:
@@ -2891,19 +2982,20 @@ class TestHandleSameFpsReload:
     def test_success_switches_active_lane(self):
         ams, afc, printer, reactor = _make_ams()
         ams._oams_load = MagicMock(return_value=True)
-        ams.lane_not_ready = MagicMock()
+        ams.lane_unloaded = MagicMock()
         ams.lane_tool_loaded = MagicMock()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
         source = _make_lane("lane1", map=None)
         target = _make_lane("lane2")
 
-        result = ams.handle_same_fps_reload(source, target)
+        result = ams.handle_same_fps_reload(source, target, gcmd="callback")
 
         assert result is True
         assert source.status == AFCLaneState.NONE
-        ams.lane_not_ready.assert_called_once_with(source)
+        ams.lane_unloaded.assert_called_once_with(source, gcmd="callback")
         target.set_tool_loaded.assert_called_once()
-        ams.lane_tool_loaded.assert_called_once_with(target)
+        ams.lane_tool_loaded.assert_called_once_with(target, gcmd="callback")
         afc.save_vars.assert_called_once()
         assert (
             "info", "Same-FPS infinite runout: lane1 -> lane2"
@@ -2912,44 +3004,48 @@ class TestHandleSameFpsReload:
             "info", "Same-FPS reload complete: lane2 now active"
         ) in ams.logger.messages
 
-    def test_remaps_source_map_when_present(self):
+    def test_swaps_mapping_via_afc_swap_mapping_when_source_map_present(self):
         ams, afc, printer, reactor = _make_ams()
         ams._oams_load = MagicMock(return_value=True)
-        ams.lane_not_ready = MagicMock()
+        ams.lane_unloaded = MagicMock()
         ams.lane_tool_loaded = MagicMock()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
         source = _make_lane("lane1", map="T0")
         target = _make_lane("lane2")
 
-        ams.handle_same_fps_reload(source, target)
+        ams.handle_same_fps_reload(source, target, gcmd="callback")
 
         ams.gcode.run_script_from_command.assert_called_once_with(
-            "SET_MAP LANE=lane2 MAP=T0")
-        assert (
-            "info", "Remapped T0 from lane1 to lane2"
-        ) in ams.logger.messages
+            "AFC_SWAP_MAPPING FROM=lane1 TO=lane2")
+        ams.gcode.run_script.assert_not_called()
 
-    def test_no_source_map_skips_remap(self):
+    def test_swaps_mapping_via_afc_swap_mapping_when_no_source_map(self):
+        """AFC_SWAP_MAPPING is called unconditionally, regardless of whether
+        the source lane currently has a map assigned."""
         ams, afc, printer, reactor = _make_ams()
         ams._oams_load = MagicMock(return_value=True)
-        ams.lane_not_ready = MagicMock()
+        ams.lane_unloaded = MagicMock()
         ams.lane_tool_loaded = MagicMock()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
         source = _make_lane("lane1", map=None)
         target = _make_lane("lane2")
 
-        ams.handle_same_fps_reload(source, target)
+        ams.handle_same_fps_reload(source, target, gcmd="callback")
 
-        ams.gcode.run_script_from_command.assert_not_called()
+        ams.gcode.run_script_from_command.assert_called_once_with(
+            "AFC_SWAP_MAPPING FROM=lane1 TO=lane2")
+        ams.gcode.run_script.assert_not_called()
 
     def test_hardware_load_failure_pauses_and_returns_false(self):
         ams, afc, printer, reactor = _make_ams()
         ams._oams_load = MagicMock(return_value=False)
-        ams.lane_not_ready = MagicMock()
+        ams.lane_unloaded = MagicMock()
         source = _make_lane("lane1")
         target = _make_lane("lane2")
 
-        result = ams.handle_same_fps_reload(source, target)
+        result = ams.handle_same_fps_reload(source, target, gcmd="callback")
 
         assert result is False
         afc.error.AFC_error.assert_called_once()
@@ -2962,11 +3058,11 @@ class TestHandleSameFpsReload:
     def test_hardware_load_exception_pauses_and_returns_false(self):
         ams, afc, printer, reactor = _make_ams()
         ams._oams_load = MagicMock(side_effect=Exception("mcu fault"))
-        ams.lane_not_ready = MagicMock()
+        ams.lane_unloaded = MagicMock()
         source = _make_lane("lane1")
         target = _make_lane("lane2")
 
-        result = ams.handle_same_fps_reload(source, target)
+        result = ams.handle_same_fps_reload(source, target, gcmd="callback")
 
         assert result is False
         msg = afc.error.AFC_error.call_args[0][0]
@@ -2979,27 +3075,27 @@ class TestHandleSameFpsReload:
 class TestHandleRunout:
     def test_no_runout_lane_configured_pauses(self):
         ams, afc, printer, reactor = _make_ams()
-        ams.lane_not_ready = MagicMock()
+        ams.lane_unloaded = MagicMock()
         lane = _make_lane("lane1", runout_lane=None)
 
-        result = ams.handle_runout(lane)
+        result = ams.handle_runout(lane, gcmd="callback")
 
         assert result is True
         assert lane.status == AFCLaneState.NONE
-        ams.lane_not_ready.assert_called_once_with(lane)
+        ams.lane_unloaded.assert_called_once_with(lane, gcmd="callback")
         afc.error.AFC_error.assert_called_once()
         assert afc.error.AFC_error.call_args[1]["pause"] is True
 
     def test_runout_lane_not_found_pauses(self):
         ams, afc, printer, reactor = _make_ams()
-        ams.lane_not_ready = MagicMock()
+        ams.lane_unloaded = MagicMock()
         ams._resolve_lane_reference = MagicMock(return_value=None)
         lane = _make_lane("lane1", runout_lane="missing_lane")
 
-        result = ams.handle_runout(lane)
+        result = ams.handle_runout(lane, gcmd="callback")
 
         assert result is True
-        ams.lane_not_ready.assert_called_once_with(lane)
+        ams.lane_unloaded.assert_called_once_with(lane, gcmd="callback")
         afc.error.AFC_error.assert_called_once()
 
     def test_same_extruder_triggers_seamless_reload(self):
@@ -3010,11 +3106,11 @@ class TestHandleRunout:
         ams.handle_same_fps_reload = MagicMock()
         lane = _make_lane("lane1", runout_lane="lane2")
 
-        result = ams.handle_runout(lane)
+        result = ams.handle_runout(lane, gcmd="callback")
 
         assert result is True
         assert lane._oams_runout_detected is True
-        ams.handle_same_fps_reload.assert_called_once_with(lane, target)
+        ams.handle_same_fps_reload.assert_called_once_with(lane, target, gcmd="callback")
         assert (
             "info", "OAMS same-FPS runout: lane1 -> lane2, seamless reload"
         ) in ams.logger.messages
@@ -3026,7 +3122,7 @@ class TestHandleRunout:
         ams._is_same_extruder = MagicMock(return_value=False)
         lane = _make_lane("lane1", runout_lane="lane2")
 
-        result = ams.handle_runout(lane)
+        result = ams.handle_runout(lane, gcmd="callback")
 
         assert result is False
         assert lane._oams_runout_empty is True
@@ -3041,17 +3137,17 @@ class TestSimpleOverrides:
     def test_prep_load_is_noop(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1")
-        assert ams.prep_load(lane) is None
+        assert ams.prep_load(lane, gcmd="callback") is None
 
     def test_prep_post_load_is_noop(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1")
-        assert ams.prep_post_load(lane) is None
+        assert ams.prep_post_load(lane, gcmd="callback") is None
 
     def test_eject_lane_logs_info(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1")
-        ams.eject_lane(lane)
+        ams.eject_lane(lane, gcmd="callback")
         assert (
             "info",
             "Eject not supported for OpenAMS lane lane1. "
@@ -3103,7 +3199,7 @@ class TestCalibrateLane:
     def test_no_oams_returns_false(self):
         ams, afc, printer, reactor = _make_ams(oams=None)
         lane = _make_lane("lane1", load_state=True)
-        success, msg, dist = ams.calibrate_lane(lane, 0.1)
+        success, msg, dist = ams.calibrate_lane(lane, 0.1, _make_gcmd())
         assert success is False
         assert "not available" in msg
 
@@ -3111,7 +3207,7 @@ class TestCalibrateLane:
         oams = MagicMock()
         ams, afc, printer, reactor = _make_ams(oams=oams)
         lane = _make_lane("lane1", load_state=False)
-        success, msg, dist = ams.calibrate_lane(lane, 0.1)
+        success, msg, dist = ams.calibrate_lane(lane, 0.1, _make_gcmd())
         assert success is False
         assert "not loaded" in msg
 
@@ -3120,7 +3216,7 @@ class TestCalibrateLane:
         ams, afc, printer, reactor = _make_ams(oams=oams)
         ams._calibrate_hub_hes_spool = MagicMock(return_value=True)
         lane = _make_lane("lane1", load_state=True)
-        success, msg, dist = ams.calibrate_lane(lane, 0.1)
+        success, msg, dist = ams.calibrate_lane(lane, 0.1, _make_gcmd())
         assert success is True
         assert msg == "calibration_lane"
         assert (
@@ -3132,7 +3228,7 @@ class TestCalibrateLane:
         ams, afc, printer, reactor = _make_ams(oams=oams)
         ams._calibrate_hub_hes_spool = MagicMock(return_value=False)
         lane = _make_lane("lane1", load_state=True)
-        success, msg, dist = ams.calibrate_lane(lane, 0.1)
+        success, msg, dist = ams.calibrate_lane(lane, 0.1, _make_gcmd())
         assert success is False
         assert "failed" in msg
 
@@ -3141,14 +3237,14 @@ class TestCalibrateBowden:
     def test_no_oams_returns_false(self):
         ams, afc, printer, reactor = _make_ams(oams=None)
         lane = _make_lane("lane1", load_state=True)
-        success, msg, dist = ams.calibrate_bowden(lane, 100, 0.1)
+        success, msg, dist = ams.calibrate_bowden(lane, 100, 0.1, _make_gcmd())
         assert success is False
 
     def test_not_loaded_returns_false(self):
         oams = MagicMock()
         ams, afc, printer, reactor = _make_ams(oams=oams)
         lane = _make_lane("lane1", load_state=False)
-        success, msg, dist = ams.calibrate_bowden(lane, 100, 0.1)
+        success, msg, dist = ams.calibrate_bowden(lane, 100, 0.1, _make_gcmd())
         assert success is False
         assert "not loaded" in msg
 
@@ -3158,7 +3254,7 @@ class TestCalibrateBowden:
         ams._get_oams_index = MagicMock(return_value=1)
         ams._get_openams_spool_index = MagicMock(return_value=2)
         lane = _make_lane("lane1", load_state=True)
-        success, msg, dist = ams.calibrate_bowden(lane, 100, 0.1)
+        success, msg, dist = ams.calibrate_bowden(lane, 100, 0.1, _make_gcmd())
         assert success is True
         afc.gcode.run_script_from_command.assert_called_once_with(
             "OAMS_CALIBRATE_PTFE_LENGTH OAMS=1 SPOOL=2")
@@ -3171,7 +3267,7 @@ class TestCalibrateBowden:
         ams, afc, printer, reactor = _make_ams(oams=oams)
         afc.gcode.run_script_from_command.side_effect = Exception("boom")
         lane = _make_lane("lane1", load_state=True)
-        success, msg, dist = ams.calibrate_bowden(lane, 100, 0.1)
+        success, msg, dist = ams.calibrate_bowden(lane, 100, 0.1, _make_gcmd())
         assert success is False
         assert "failed" in msg
 
@@ -3183,7 +3279,7 @@ class TestUnitLoadLane:
         ams, afc, printer, reactor = _make_ams()
         ams._oams_load_sequence = MagicMock(return_value=True)
         lane = _make_lane("lane1")
-        assert ams.unit_load_lane(lane, MagicMock()) is True
+        assert ams.unit_load_lane(lane, MagicMock(), gcmd="callback") is True
         afc.error.handle_lane_failure.assert_not_called()
 
     def test_failure_calls_handle_lane_failure_and_returns_false(self):
@@ -3191,11 +3287,41 @@ class TestUnitLoadLane:
         ams._oams_load_sequence = MagicMock(return_value=False)
         afc.function.in_print.return_value = True
         lane = _make_lane("lane1")
-        result = ams.unit_load_lane(lane, MagicMock())
+        result = ams.unit_load_lane(lane, MagicMock(), gcmd="callback")
         assert result is False
-        afc.error.handle_lane_failure.assert_called_once()
-        _, kwargs = afc.error.handle_lane_failure.call_args
-        assert kwargs["pause"] is True
+        afc.error.handle_lane_failure.assert_called_once_with(
+            lane, "OpenAMS load failed for lane1", pause=True, gcmd="callback")
+
+    def test_the_failure_reason_is_in_the_pause_message(self):
+        ams, afc, printer, reactor = _make_ams()
+        ams._oams_load_sequence = MagicMock(return_value=False)
+        ams._load_failure = "encoder moved only 2 clicks of the 10 needed"
+        afc.function.in_print.return_value = False
+        lane = _make_lane("lane1")
+        assert ams.unit_load_lane(lane, MagicMock(), gcmd="callback") is False
+        afc.error.handle_lane_failure.assert_called_once_with(
+            lane, "OpenAMS load failed for lane1: encoder moved only 2 clicks of the 10 needed",
+            pause=False, gcmd="callback")
+
+    def test_load_to_gears_is_passed_through_to_load_sequence(self):
+        ams, afc, printer, reactor = _make_ams()
+        ams._oams_load_sequence = MagicMock(return_value=True)
+        extruder = MagicMock()
+        lane = _make_lane("lane1")
+
+        assert ams.unit_load_lane(lane, extruder, load_to_gears=True, gcmd="callback") is True
+
+        ams._oams_load_sequence.assert_called_once_with(lane, extruder, True, gcmd="callback")
+
+    def test_load_to_gears_false_is_passed_through_to_load_sequence(self):
+        ams, afc, printer, reactor = _make_ams()
+        ams._oams_load_sequence = MagicMock(return_value=True)
+        extruder = MagicMock()
+        lane = _make_lane("lane1")
+
+        assert ams.unit_load_lane(lane, extruder, load_to_gears=False, gcmd="callback") is True
+
+        ams._oams_load_sequence.assert_called_once_with(lane, extruder, False, gcmd="callback")
 
 
 class TestUnitUnloadLane:
@@ -3208,16 +3334,16 @@ class TestUnitUnloadLane:
         extruder = MagicMock()
         extruder.tool_unload_speed = 25.0
         lane = _make_lane("lane1")
-        result = ams.unit_unload_lane(lane, extruder)
+        result = ams.unit_unload_lane(lane, extruder, gcmd="callback")
         assert result is True
         afc.save_vars.assert_called_once()
         assert lane.status == AFCLaneState.NONE
         afc.move_e_pos.assert_called_once_with(-2, 25.0, "Quick Pull", wait_tool=False)
         lane.disable_buffer.assert_called_once()
-        lane.sync_to_extruder.assert_called_once()
+        lane.sync_to_extruder.assert_called_once_with(gcmd="callback")
         lane.select_lane.assert_called_once()
-        afc.do_tool_cut_tip_form.assert_called_once_with(lane, extruder)
-        lane.set_tool_unloaded.assert_called_once_with(normal_toolchange=True)
+        afc.do_tool_cut_tip_form.assert_called_once_with(lane, extruder, gcmd="callback")
+        lane.set_tool_unloaded.assert_called_once_with(normal_toolchange=True, gcmd="callback")
 
     def test_failure_returns_false_without_saving(self):
         ams, afc, printer, reactor = _make_ams()
@@ -3225,9 +3351,21 @@ class TestUnitUnloadLane:
         afc.move_e_pos = MagicMock()
         afc.do_tool_cut_tip_form = MagicMock()
         lane = _make_lane("lane1")
-        result = ams.unit_unload_lane(lane, MagicMock())
+        result = ams.unit_unload_lane(lane, MagicMock(), gcmd="callback")
         assert result is False
         afc.save_vars.assert_not_called()
+
+    def test_monitor_stops_before_the_tip_is_formed(self):
+        ams, afc, printer, reactor = _make_ams()
+        ams._oams_unload_sequence = MagicMock(return_value=True)
+        afc.post_unload_macro = None
+        afc.move_e_pos = MagicMock()
+        calls = []
+        ams._monitor = MagicMock()
+        ams._monitor.stop.side_effect = lambda: calls.append("stop")
+        afc.do_tool_cut_tip_form = MagicMock(side_effect=lambda *a, **k: calls.append("tip"))
+        ams.unit_unload_lane(_make_lane("lane1"), MagicMock(), gcmd="callback")
+        assert calls == ["stop", "tip"]
 
     def test_runs_post_unload_macro_when_configured(self):
         ams, afc, printer, reactor = _make_ams()
@@ -3236,21 +3374,23 @@ class TestUnitUnloadLane:
         afc.move_e_pos = MagicMock()
         afc.do_tool_cut_tip_form = MagicMock()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
         lane = _make_lane("lane1")
-        ams.unit_unload_lane(lane, MagicMock())
+        ams.unit_unload_lane(lane, MagicMock(), gcmd="callback")
         ams.gcode.run_script_from_command.assert_called_once_with("MY_MACRO")
 
 
 class TestLaneUnloadingAndPrepareUnload:
-    def test_prepare_unload_stops_follower(self):
+    def test_prepare_unload_reverses_follower(self):
+        # A stopped follower holds the AMS motor locked during tip forming
         ams, afc, printer, reactor = _make_ams()
         follower = MagicMock()
         ams._follower = follower
         lane = _make_lane("lane1")
         ams.prepare_unload(lane, None, None)
-        follower.set_follower_state.assert_called_once()
-        args = follower.set_follower_state.call_args[0]
-        assert args[2] == 0 and args[3] == 0  # enable=0, direction=0
+        follower.set_follower_state.assert_not_called()
+        follower.enable_follower.assert_called_once()
+        assert follower.enable_follower.call_args[0][2] == 0  # direction=0, reverse
 
     def test_prepare_unload_no_follower_is_noop(self):
         ams, afc, printer, reactor = _make_ams()
@@ -3264,16 +3404,16 @@ class TestLaneUnloadingAndPrepareUnload:
         lane = _make_lane("lane1")
         super_mock = MagicMock()
         with patch.object(afcUnit, "lane_unloading", super_mock):
-            ams.lane_unloading(lane)
+            ams.lane_unloading(lane, gcmd="callback")
         ams.prepare_unload.assert_called_once()
-        super_mock.assert_called_once_with(lane)
+        super_mock.assert_called_once_with(lane, gcmd="callback")
 
     def test_lane_unloading_prepare_unload_exception_logged(self):
         ams, afc, printer, reactor = _make_ams()
         ams.prepare_unload = MagicMock(side_effect=Exception("boom"))
         lane = _make_lane("lane1")
         with patch.object(afcUnit, "lane_unloading", MagicMock()):
-            ams.lane_unloading(lane)  # must not raise
+            ams.lane_unloading(lane, gcmd="callback")  # must not raise
         assert (
             "warning", "OAMS: lane_unloading follower-stop error for lane1: boom"
         ) in ams.logger.messages
@@ -3284,13 +3424,13 @@ class TestOamsLoadSequence:
         ams, afc, printer, reactor = _make_ams()
         seen_active = {}
 
-        def fake_inner(lane, ext):
+        def fake_inner(lane, ext, load_to_gears=False, gcmd=None):
             seen_active["during"] = ams._operation_active
             return True
         ams._oams_load_inner = fake_inner
         lane = _make_lane("lane1")
 
-        result = ams._oams_load_sequence(lane, MagicMock())
+        result = ams._oams_load_sequence(lane, MagicMock(), gcmd="callback")
 
         assert result is True
         assert seen_active["during"] is True
@@ -3303,7 +3443,7 @@ class TestOamsLoadSequence:
         lane = _make_lane("lane1")
 
         with pytest.raises(Exception):
-            ams._oams_load_sequence(lane, MagicMock())
+            ams._oams_load_sequence(lane, MagicMock(), gcmd="callback")
 
         assert ams._operation_active is False
         assert ams._prev_states_stale is True
@@ -3312,7 +3452,27 @@ class TestOamsLoadSequence:
         ams, afc, printer, reactor = _make_ams()
         ams._oams_load_inner = MagicMock(return_value=False)
         lane = _make_lane("lane1")
-        assert ams._oams_load_sequence(lane, MagicMock()) is False
+        assert ams._oams_load_sequence(lane, MagicMock(), gcmd="callback") is False
+
+    def test_load_to_gears_is_passed_through_to_inner(self):
+        ams, afc, printer, reactor = _make_ams()
+        ams._oams_load_inner = MagicMock(return_value=True)
+        extruder = MagicMock()
+        lane = _make_lane("lane1")
+
+        assert ams._oams_load_sequence(lane, extruder, load_to_gears=True, gcmd="callback") is True
+
+        ams._oams_load_inner.assert_called_once_with(lane, extruder, True, gcmd="callback")
+
+    def test_load_to_gears_false_is_passed_through_to_inner(self):
+        ams, afc, printer, reactor = _make_ams()
+        ams._oams_load_inner = MagicMock(return_value=True)
+        extruder = MagicMock()
+        lane = _make_lane("lane1")
+
+        assert ams._oams_load_sequence(lane, extruder, load_to_gears=False, gcmd="callback") is True
+
+        ams._oams_load_inner.assert_called_once_with(lane, extruder, False, gcmd="callback")
 
 
 class TestOamsLoadInner:
@@ -3322,7 +3482,7 @@ class TestOamsLoadInner:
         ams._hub_load_suppressed.add("lane1")
         lane = _make_lane("lane1")
 
-        ams._oams_load_inner(lane, MagicMock())
+        ams._oams_load_inner(lane, MagicMock(), gcmd="callback")
 
         assert "lane1" not in ams._hub_load_suppressed
 
@@ -3331,17 +3491,37 @@ class TestOamsLoadInner:
         ams._oams_load = MagicMock(return_value=False)
         lane = _make_lane("lane1")
 
-        result = ams._oams_load_inner(lane, MagicMock())
+        result = ams._oams_load_inner(lane, MagicMock(), gcmd="callback")
 
         assert result is False
         afc.save_vars.assert_not_called()
+
+    def test_load_to_gears_is_passed_through_to_oams_load(self):
+        ams, afc, printer, reactor = _make_ams()
+        ams._oams_load = MagicMock(return_value=True)
+        lane = _make_lane("lane1")
+
+        result = ams._oams_load_inner(lane, MagicMock(), load_to_gears=True, gcmd="callback")
+
+        assert result is True
+        ams._oams_load.assert_called_once_with(lane, load_to_gears=True, gcmd="callback")
+
+    def test_load_to_gears_false_is_passed_through_to_oams_load(self):
+        ams, afc, printer, reactor = _make_ams()
+        ams._oams_load = MagicMock(return_value=True)
+        lane = _make_lane("lane1")
+
+        result = ams._oams_load_inner(lane, MagicMock(), load_to_gears=False, gcmd="callback")
+
+        assert result is True
+        ams._oams_load.assert_called_once_with(lane, load_to_gears=False, gcmd="callback")
 
     def test_hardware_load_success_finalizes_lane_state(self):
         ams, afc, printer, reactor = _make_ams()
         ams._oams_load = MagicMock(return_value=True)
         lane = _make_lane("lane1")
 
-        result = ams._oams_load_inner(lane, MagicMock())
+        result = ams._oams_load_inner(lane, MagicMock(), gcmd="callback")
 
         assert result is True
         assert lane.loaded_to_hub is True
@@ -3354,13 +3534,13 @@ class TestOamsUnloadSequence:
         ams, afc, printer, reactor = _make_ams()
         seen_active = {}
 
-        def fake_inner(lane, ext):
+        def fake_inner(lane, ext, gcmd=None):
             seen_active["during"] = ams._operation_active
             return True
         ams._oams_unload_inner = fake_inner
         lane = _make_lane("lane1")
 
-        result = ams._oams_unload_sequence(lane, MagicMock())
+        result = ams._oams_unload_sequence(lane, MagicMock(), gcmd="callback")
 
         assert result is True
         assert seen_active["during"] is True
@@ -3373,7 +3553,7 @@ class TestOamsUnloadSequence:
         lane = _make_lane("lane1")
 
         with pytest.raises(Exception):
-            ams._oams_unload_sequence(lane, MagicMock())
+            ams._oams_unload_sequence(lane, MagicMock(), gcmd="callback")
 
         assert ams._operation_active is False
         assert ams._prev_states_stale is True
@@ -3386,7 +3566,7 @@ class TestOamsUnloadInner:
         afc.function.in_print.return_value = True
         lane = _make_lane("lane1")
 
-        result = ams._oams_unload_inner(lane, MagicMock())
+        result = ams._oams_unload_inner(lane, MagicMock(), gcmd="callback")
 
         assert result is False
         afc.error.handle_lane_failure.assert_called_once()
@@ -3398,7 +3578,7 @@ class TestOamsUnloadInner:
         afc.function.in_print.return_value = False
         lane = _make_lane("lane1")
 
-        ams._oams_unload_inner(lane, MagicMock())
+        ams._oams_unload_inner(lane, MagicMock(), gcmd="callback")
 
         assert afc.error.handle_lane_failure.call_args[1]["pause"] is False
 
@@ -3409,10 +3589,10 @@ class TestOamsUnloadInner:
         ams.lane_tool_unloaded = MagicMock()
         lane = _make_lane("lane1")
 
-        result = ams._oams_unload_inner(lane, MagicMock())
+        result = ams._oams_unload_inner(lane, MagicMock(), gcmd="callback")
 
         assert result is True
-        ams.lane_tool_unloaded.assert_called_once_with(lane)
+        ams.lane_tool_unloaded.assert_called_once_with(lane, gcmd="callback")
         assert "lane1" in ams._hub_load_suppressed
         afc.afcDeltaTime.log_with_time.assert_called_once()
 
@@ -3626,6 +3806,77 @@ class TestSyncLanesFromHardware:
         assert ams._last_hub[2] is None
 
 
+class TestUpdateF1sDebounced:
+    def test_lazy_inits_pending_state_when_missing(self):
+        # Shim-built test units bypass __init__, so this must self-heal
+        # rather than crash with "_f1s_pending_since not found".
+        ams, afc, printer, reactor = _make_ams(oams=None)
+        lane = _make_lane("lane1")
+        del ams._f1s_pending_since
+        ams._update_f1s_debounced(lane, "lane1", 0, True, 100.0, resync_prev=True)
+        assert ams._f1s_pending_since == [None, None, None, None]
+
+    def test_an_edge_still_pending_keeps_reporting_the_committed_value(self):
+        ams, afc, printer, reactor = _make_ams(oams=None)
+        lane = _make_lane("lane1")
+        ams._last_f1s[0] = False
+        ams._update_f1s_debounced(lane, "lane1", 0, True, 100.0, resync_prev=False)
+
+        ams._update_f1s_debounced(lane, "lane1", 0, True, 100.3, resync_prev=False)
+
+        # f1s_debounce defaults to 0.75s; only 0.3s has elapsed.
+        assert lane.prep_state is False
+        assert lane.loaded_to_hub is False
+        assert ams._f1s_pending_since[0] == 100.0
+        assert ams._last_f1s[0] is False
+        lane.handle_load_runout.assert_not_called()
+
+
+class TestUpdateHubDebounced:
+    def test_lazy_inits_pending_state_when_missing(self):
+        ams, afc, printer, reactor = _make_ams(oams=None)
+        lane = _make_lane("lane1")
+        del ams._hub_pending_since
+        ams._update_hub_debounced(lane, 0, True, 100.0, resync_prev=True)
+        assert ams._hub_pending_since == [None, None, None, None]
+
+    def test_an_edge_starts_the_pending_window(self):
+        ams, afc, printer, reactor = _make_ams(oams=None)
+        lane = _make_lane("lane1")
+        ams._last_hub[0] = False
+
+        ams._update_hub_debounced(lane, 0, True, 100.0, resync_prev=False)
+
+        assert ams._hub_pending_since[0] == 100.0
+        assert lane._load_state is False
+        assert ams._last_hub[0] is False
+
+    def test_an_edge_still_pending_keeps_reporting_the_committed_value(self):
+        ams, afc, printer, reactor = _make_ams(oams=None)
+        lane = _make_lane("lane1")
+        ams._last_hub[0] = False
+        ams._update_hub_debounced(lane, 0, True, 100.0, resync_prev=False)
+
+        ams._update_hub_debounced(lane, 0, True, 100.2, resync_prev=False)
+
+        # hub_debounce defaults to 0.5s; only 0.2s has elapsed.
+        assert lane._load_state is False
+        assert ams._hub_pending_since[0] == 100.0
+        assert ams._last_hub[0] is False
+
+    def test_an_edge_held_long_enough_commits(self):
+        ams, afc, printer, reactor = _make_ams(oams=None)
+        lane = _make_lane("lane1")
+        ams._last_hub[0] = False
+        ams._update_hub_debounced(lane, 0, True, 100.0, resync_prev=False)
+
+        ams._update_hub_debounced(lane, 0, True, 100.6, resync_prev=False)
+
+        assert lane._load_state is True
+        assert ams._hub_pending_since[0] is None
+        assert ams._last_hub[0] is True
+
+
 class TestPollOamsSensors:
     def test_no_oams_returns_never(self):
         ams, afc, printer, reactor = _make_ams(oams=None)
@@ -3635,7 +3886,7 @@ class TestPollOamsSensors:
         oams = MagicMock()
         ams, afc, printer, reactor = _make_ams(oams=oams)
         ams._operation_active = True
-        assert ams._poll_oams_sensors(100.0) == 102.0
+        assert ams._poll_oams_sensors(100.0) == 100.25
 
     def test_f1s_change_triggers_handle_load_runout(self):
         oams = MagicMock()
@@ -3647,9 +3898,11 @@ class TestPollOamsSensors:
         ams._last_f1s[0] = True  # was present, now gone
         ams._should_block_sensor_for_runout = MagicMock(return_value=False)
 
-        ams._poll_oams_sensors(100.0)
+        ams._poll_oams_sensors(100.0)      # starts the debounce window
+        lane.handle_load_runout.assert_not_called()
+        ams._poll_oams_sensors(101.0)      # held past f1s_debounce -> commits
 
-        lane.handle_load_runout.assert_called_once_with(100.0, False)
+        lane.handle_load_runout.assert_called_once_with(101.0, False)
         assert ams._last_f1s[0] is False
 
     def test_f1s_change_blocked_by_runout_guard_skips_handle(self):
@@ -3662,7 +3915,8 @@ class TestPollOamsSensors:
         ams._last_f1s[0] = True
         ams._should_block_sensor_for_runout = MagicMock(return_value=True)
 
-        ams._poll_oams_sensors(100.0)
+        ams._poll_oams_sensors(100.0)      # starts the debounce window
+        ams._poll_oams_sensors(101.0)      # held past f1s_debounce -> commits
 
         lane.handle_load_runout.assert_not_called()
         assert ams._last_f1s[0] is False
@@ -3678,6 +3932,26 @@ class TestPollOamsSensors:
         ams._poll_oams_sensors(100.0)
 
         assert lane.loaded_to_hub is False
+
+    def test_seated_spool_reasserts_loaded_to_hub(self):
+        # AFC.LANE_UNLOAD clears loaded_to_hub after eject_lane, and OpenAMS
+        # cannot eject -- the spool stays seated and staged. One switch feeds
+        # prep and load, so a present f1s must put the pair back in step
+        # rather than leaving prep=True/load=False, which the hardware cannot
+        # be in and which the UI reports as "filament detected but not
+        # loaded".
+        oams = MagicMock()
+        oams.f1s_hes_value = [1, 0, 0, 0]
+        oams.hub_hes_value = [0, 0, 0, 0]
+        lane = _make_lane("lane1", loaded_to_hub=False)
+        ams, afc, printer, reactor = _make_ams(oams=oams, lanes={"lane1": lane})
+        ams._spool_map["lane1"] = 0
+        ams._last_f1s[0] = True          # no edge: f1s never left
+
+        ams._poll_oams_sensors(100.0)
+
+        assert lane.prep_state is True
+        assert lane.loaded_to_hub is True
 
     def test_resync_prev_skips_runout_handling_but_updates_cache(self):
         oams = MagicMock()
@@ -3706,7 +3980,8 @@ class TestPollOamsSensors:
         ams._hub_load_suppressed.add("lane1")
         ams._should_block_sensor_for_runout = MagicMock(return_value=False)
 
-        ams._poll_oams_sensors(100.0)
+        ams._poll_oams_sensors(100.0)      # starts the debounce window
+        ams._poll_oams_sensors(101.0)      # held past f1s_debounce -> commits
 
         assert lane._load_suppressed is True
         assert "lane1" not in ams._hub_load_suppressed
@@ -3724,13 +3999,16 @@ class TestPollOamsSensors:
         assert lane._load_state is True
         assert ams._last_hub[0] is True
 
-    def test_reschedules_two_seconds_later(self):
+    def test_reschedules_at_poll_interval(self):
+        # 0.25s default: the poll reads host-cached values only (no bus
+        # traffic), so the fast cadence is free and makes insert edges,
+        # runout edges, and post-op resyncs land near-instantly.
         oams = MagicMock()
         oams.f1s_hes_value = []
         oams.hub_hes_value = []
         ams, afc, printer, reactor = _make_ams(oams=oams)
         result = ams._poll_oams_sensors(50.0)
-        assert result == 52.0
+        assert result == 50.25
 
     def test_unmapped_lane_is_skipped(self):
         oams = MagicMock()
@@ -3772,20 +4050,8 @@ class TestPollOamsSensors:
 
 def _make_gcmd(values=None):
     """Minimal gcmd stand-in matching AFC's GCodeCommand-ish interface."""
-    values = values or {}
-    gcmd = MagicMock()
-
-    def get_float(name, default=None, **kwargs):
-        return values.get(name, default)
-
-    def get_int(name, default=None, **kwargs):
-        return values.get(name, default)
-
-    gcmd.get_float = MagicMock(side_effect=get_float)
-    gcmd.get_int = MagicMock(side_effect=get_int)
-    gcmd.error = MagicMock(side_effect=lambda msg: Exception(msg))
-    gcmd.respond_info = MagicMock()
-    return gcmd
+    from tests.conftest import MockGCodeCommand
+    return MockGCodeCommand(params=values or {})
 
 
 # ── Stuck spool / clog callbacks ───────────────────────────────────────────
@@ -3825,7 +4091,7 @@ class TestOnStuckSpoolDetected:
 
         ams._on_stuck_spool_detected(fps_name="fps1")
 
-        ams._on_stuck_spool_recovery_needed.assert_called_once_with("fps1", "lane1")
+        ams._on_stuck_spool_recovery_needed.assert_called_once_with("fps1", "lane1", gcmd="callback")
         afc.error.AFC_error.assert_not_called()
 
     def test_auto_recovery_enabled_but_no_lane_falls_back_to_pause(self):
@@ -3913,7 +4179,8 @@ class TestOnStuckSpoolRecoveryNeeded:
     def test_schedules_recovery_gcode(self):
         ams, afc, printer, reactor = _make_ams()
         ams.gcode = MagicMock()
-        ams._on_stuck_spool_recovery_needed("fps1", "lane1")
+        ams.afc.gcode = ams.gcode
+        ams._on_stuck_spool_recovery_needed("fps1", "lane1", gcmd="callback")
         ams.gcode.run_script_from_command.assert_called_once_with(
             "_AFC_OAMS_STUCK_RECOVERY LANE=lane1 FPS=fps1")
         assert (
@@ -3923,15 +4190,17 @@ class TestOnStuckSpoolRecoveryNeeded:
     def test_none_fps_name_uses_empty_string(self):
         ams, afc, printer, reactor = _make_ams()
         ams.gcode = MagicMock()
-        ams._on_stuck_spool_recovery_needed(None, "lane1")
+        ams.afc.gcode = ams.gcode
+        ams._on_stuck_spool_recovery_needed(None, "lane1", gcmd="callback")
         ams.gcode.run_script_from_command.assert_called_once_with(
             "_AFC_OAMS_STUCK_RECOVERY LANE=lane1 FPS=")
 
     def test_schedule_failure_falls_back_to_pause(self):
         ams, afc, printer, reactor = _make_ams()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
         ams.gcode.run_script_from_command.side_effect = [Exception("boom"), None]
-        ams._on_stuck_spool_recovery_needed("fps1", "lane1")
+        ams._on_stuck_spool_recovery_needed("fps1", "lane1", gcmd="callback")
         assert ams.gcode.run_script_from_command.call_args_list[1][0][0] == "PAUSE"
         assert (
             "error", "Failed to schedule stuck spool recovery for lane1: boom"
@@ -3940,8 +4209,9 @@ class TestOnStuckSpoolRecoveryNeeded:
     def test_pause_fallback_also_failing_is_logged(self):
         ams, afc, printer, reactor = _make_ams()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
         ams.gcode.run_script_from_command.side_effect = Exception("boom")
-        ams._on_stuck_spool_recovery_needed("fps1", "lane1")  # must not raise
+        ams._on_stuck_spool_recovery_needed("fps1", "lane1", gcmd="callback")  # must not raise
         error_msgs = [m for lvl, m in ams.logger.messages if lvl == "error"]
         assert len(error_msgs) == 2
 
@@ -3949,7 +4219,7 @@ class TestOnStuckSpoolRecoveryNeeded:
 class TestStuckSpoolRecoveryFallback:
     def test_raises_afc_error_with_pause(self):
         ams, afc, printer, reactor = _make_ams()
-        ams._stuck_spool_recovery_fallback("fps1", "lane1", "some reason")
+        ams._stuck_spool_recovery_fallback("fps1", "lane1", "some reason", gcmd="callback")
         afc.error.AFC_error.assert_called_once()
         args, kwargs = afc.error.AFC_error.call_args
         assert "some reason" in args[0]
@@ -3962,7 +4232,8 @@ class TestStuckSpoolRecoveryFallback:
         ams, afc, printer, reactor = _make_ams()
         afc.error.AFC_error.side_effect = Exception("no error handler")
         ams.gcode = MagicMock()
-        ams._stuck_spool_recovery_fallback("fps1", "lane1", "reason")
+        ams.afc.gcode = ams.gcode
+        ams._stuck_spool_recovery_fallback("fps1", "lane1", "reason", gcmd="callback")
         ams.gcode.run_script_from_command.assert_called_once_with("PAUSE")
         assert (
             "error",
@@ -3973,12 +4244,13 @@ class TestStuckSpoolRecoveryFallback:
         ams, afc, printer, reactor = _make_ams()
         afc.error.AFC_error.side_effect = Exception("no error handler")
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
         ams.gcode.run_script_from_command.side_effect = Exception("gcode dead")
-        ams._stuck_spool_recovery_fallback("fps1", "lane1", "reason")  # must not raise
+        ams._stuck_spool_recovery_fallback("fps1", "lane1", "reason", gcmd="callback")  # must not raise
 
     def test_uses_fps_name_when_lane_name_missing(self):
         ams, afc, printer, reactor = _make_ams()
-        ams._stuck_spool_recovery_fallback("fps1", None, "reason")
+        ams._stuck_spool_recovery_fallback("fps1", None, "reason", gcmd="callback")
         msg = afc.error.AFC_error.call_args[0][0]
         assert "fps1" in msg
 
@@ -4050,17 +4322,16 @@ class TestStuckSpoolRecoveryClearOamsState:
 
 class TestCmdStuckSpoolRecovery:
     def _gcmd(self, lane="lane1", fps="fps1"):
-        gcmd = MagicMock()
-        gcmd.get = MagicMock(side_effect=lambda k, default=None: {"LANE": lane, "FPS": fps}.get(k, default))
-        return gcmd
+        return _make_gcmd({"LANE": lane, "FPS": fps})
 
     def test_lane_not_found_falls_back(self):
         ams, afc, printer, reactor = _make_ams()
         afc.lanes = {}
         ams._stuck_spool_recovery_fallback = MagicMock()
-        ams._cmd_stuck_spool_recovery(self._gcmd())
+        gcmd = self._gcmd()
+        ams._cmd_stuck_spool_recovery(gcmd)
         ams._stuck_spool_recovery_fallback.assert_called_once_with(
-            "fps1", "lane1", "lane not found")
+            "fps1", "lane1", "lane not found", gcmd=gcmd)
         assert (
             "error", "Stuck spool recovery: lane 'lane1' not found, pausing"
         ) in ams.logger.messages
@@ -4074,6 +4345,7 @@ class TestCmdStuckSpoolRecovery:
     def test_success_path_resumes_print(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1")
+        lane.unit_obj = ams
         afc.lanes = {"lane1": lane}
         afc.gcode_move.last_position = [0.0, 0.0, 5.0, 0.0]
         afc.function.is_paused.return_value = False
@@ -4081,11 +4353,13 @@ class TestCmdStuckSpoolRecovery:
         afc.TOOL_LOAD = MagicMock(return_value=True)
         ams._stuck_spool_recovery_clear_oams_state = MagicMock()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
 
-        ams._cmd_stuck_spool_recovery(self._gcmd())
+        gcmd = self._gcmd()
+        ams._cmd_stuck_spool_recovery(gcmd)
 
-        afc.TOOL_UNLOAD.assert_called_once_with(lane, set_start_time=True)
-        afc.TOOL_LOAD.assert_called_once_with(lane, set_start_time=True)
+        afc.TOOL_UNLOAD.assert_called_once_with(lane, set_start_time=True, gcmd=gcmd)
+        afc.TOOL_LOAD.assert_called_once_with(lane, set_start_time=True, gcmd=gcmd)
         ams._stuck_spool_recovery_clear_oams_state.assert_called_once()
         ams.gcode.run_script_from_command.assert_any_call("AFC_RESUME")
         afc.save_pos.assert_called_once()
@@ -4106,9 +4380,67 @@ class TestCmdStuckSpoolRecovery:
             "Stuck spool auto-recovery SUCCEEDED for lane1, resuming print",
         ) in ams.logger.messages
 
+    def test_delegates_to_lane_owner_when_not_the_owning_instance(self):
+        """Regression test: a non-owning afcAMS instance must hand off the
+        whole recovery (and cleanup) to the lane's real owner rather than
+        running TOOL_UNLOAD/TOOL_LOAD against the wrong unit's state."""
+        ams, afc, printer, reactor = _make_ams()
+        owner = MagicMock()
+        lane = _make_lane("lane1")
+        lane.unit_obj = owner
+        afc.lanes = {"lane1": lane}
+        afc.TOOL_UNLOAD = MagicMock()
+        afc.TOOL_LOAD = MagicMock()
+        ams._stuck_spool_recovery_clear_oams_state = MagicMock()
+
+        gcmd = self._gcmd()
+        ams._cmd_stuck_spool_recovery(gcmd)
+
+        owner._cmd_stuck_spool_recovery.assert_called_once_with(gcmd)
+        afc.TOOL_UNLOAD.assert_not_called()
+        afc.TOOL_LOAD.assert_not_called()
+        ams._stuck_spool_recovery_clear_oams_state.assert_not_called()
+
+    def test_proceeds_normally_when_lane_has_no_unit_obj(self):
+        """Covers the `owner is not None` guard's False branch: a lane with
+        no unit_obj (e.g. a bare test double) must not be treated as owned
+        by another instance, and recovery must run to completion rather
+        than stopping early or taking some other branch."""
+        ams, afc, printer, reactor = _make_ams()
+        lane = _make_lane("lane1", unit_obj=None, hub_obj=None)
+        afc.lanes = {"lane1": lane}
+        afc.gcode_move.last_position = [0.0, 0.0, 5.0, 0.0]
+        afc.function.is_paused.return_value = False
+        afc.TOOL_UNLOAD = MagicMock(return_value=True)
+        afc.TOOL_LOAD = MagicMock(return_value=True)
+        ams._stuck_spool_recovery_clear_oams_state = MagicMock()
+        ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
+
+        gcmd = self._gcmd()
+        ams._cmd_stuck_spool_recovery(gcmd)
+
+        afc.TOOL_UNLOAD.assert_called_once_with(lane, set_start_time=True, gcmd=gcmd)
+        afc.TOOL_LOAD.assert_called_once_with(lane, set_start_time=True, gcmd=gcmd)
+        ams._stuck_spool_recovery_clear_oams_state.assert_called_once()
+        ams.gcode.run_script_from_command.assert_any_call("AFC_RESUME")
+        assert ams.logger.messages == [
+            (
+                "info",
+                "Stuck spool auto-recovery starting: unload then reload for lane1",
+            ),
+            ("info", "Stuck spool recovery: unloading lane1"),
+            ("info", "Stuck spool recovery: reloading lane1"),
+            (
+                "info",
+                "Stuck spool auto-recovery SUCCEEDED for lane1, resuming print",
+            ),
+        ]
+
     def test_already_paused_skips_pause_resume_send(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1")
+        lane.unit_obj = ams
         afc.lanes = {"lane1": lane}
         afc.gcode_move.last_position = [0.0, 0.0, 5.0, 0.0]
         afc.function.is_paused.return_value = True
@@ -4118,6 +4450,7 @@ class TestCmdStuckSpoolRecovery:
         printer._objects["pause_resume"] = pause_resume
         ams._stuck_spool_recovery_clear_oams_state = MagicMock()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
 
         ams._cmd_stuck_spool_recovery(self._gcmd())
 
@@ -4126,6 +4459,7 @@ class TestCmdStuckSpoolRecovery:
     def test_not_paused_sends_pause_command(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1")
+        lane.unit_obj = ams
         afc.lanes = {"lane1": lane}
         afc.gcode_move.last_position = [0.0, 0.0, 5.0, 0.0]
         afc.function.is_paused.return_value = False
@@ -4135,6 +4469,7 @@ class TestCmdStuckSpoolRecovery:
         printer._objects["pause_resume"] = pause_resume
         ams._stuck_spool_recovery_clear_oams_state = MagicMock()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
 
         ams._cmd_stuck_spool_recovery(self._gcmd())
 
@@ -4143,6 +4478,7 @@ class TestCmdStuckSpoolRecovery:
     def test_zhop_failure_is_logged_as_warning_and_continues(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1")
+        lane.unit_obj = ams
         afc.lanes = {"lane1": lane}
         afc.function.is_paused.return_value = True
         type(afc.gcode_move).last_position = property(
@@ -4151,6 +4487,7 @@ class TestCmdStuckSpoolRecovery:
         afc.TOOL_LOAD = MagicMock(return_value=True)
         ams._stuck_spool_recovery_clear_oams_state = MagicMock()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
 
         ams._cmd_stuck_spool_recovery(self._gcmd())
 
@@ -4162,6 +4499,7 @@ class TestCmdStuckSpoolRecovery:
     def test_tool_unload_returns_false_triggers_fallback(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1")
+        lane.unit_obj = ams
         afc.lanes = {"lane1": lane}
         afc.gcode_move.last_position = [0.0, 0.0, 5.0, 0.0]
         afc.function.is_paused.return_value = True
@@ -4176,6 +4514,7 @@ class TestCmdStuckSpoolRecovery:
     def test_tool_load_returns_false_triggers_fallback(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1")
+        lane.unit_obj = ams
         afc.lanes = {"lane1": lane}
         afc.gcode_move.last_position = [0.0, 0.0, 5.0, 0.0]
         afc.function.is_paused.return_value = True
@@ -4192,6 +4531,7 @@ class TestCmdStuckSpoolRecovery:
         hub = MagicMock()
         hub.state = True
         lane = _make_lane("lane1", hub_obj=hub)
+        lane.unit_obj = ams
         afc.lanes = {"lane1": lane}
         afc.gcode_move.last_position = [0.0, 0.0, 5.0, 0.0]
         afc.function.is_paused.return_value = True
@@ -4199,6 +4539,7 @@ class TestCmdStuckSpoolRecovery:
         afc.TOOL_LOAD = MagicMock(return_value=True)
         ams._stuck_spool_recovery_clear_oams_state = MagicMock()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
 
         pause_calls = {"n": 0}
 
@@ -4217,6 +4558,7 @@ class TestCmdStuckSpoolRecovery:
         hub = MagicMock()
         hub.state = True  # never clears
         lane = _make_lane("lane1", hub_obj=hub)
+        lane.unit_obj = ams
         afc.lanes = {"lane1": lane}
         afc.gcode_move.last_position = [0.0, 0.0, 5.0, 0.0]
         afc.function.is_paused.return_value = True
@@ -4224,6 +4566,7 @@ class TestCmdStuckSpoolRecovery:
         afc.TOOL_LOAD = MagicMock(return_value=True)
         ams._stuck_spool_recovery_clear_oams_state = MagicMock()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
         reactor.pause = MagicMock()  # no-op, hub.state never changes
 
         ams._cmd_stuck_spool_recovery(self._gcmd())
@@ -4236,6 +4579,7 @@ class TestCmdStuckSpoolRecovery:
     def test_no_hub_obj_skips_polling(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1", hub_obj=None)
+        lane.unit_obj = ams
         afc.lanes = {"lane1": lane}
         afc.gcode_move.last_position = [0.0, 0.0, 5.0, 0.0]
         afc.function.is_paused.return_value = True
@@ -4243,6 +4587,7 @@ class TestCmdStuckSpoolRecovery:
         afc.TOOL_LOAD = MagicMock(return_value=True)
         ams._stuck_spool_recovery_clear_oams_state = MagicMock()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
         reactor.pause = MagicMock()
 
         ams._cmd_stuck_spool_recovery(self._gcmd())
@@ -4253,6 +4598,7 @@ class TestCmdStuckSpoolRecovery:
     def test_unexpected_exception_during_unload_triggers_fallback(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1")
+        lane.unit_obj = ams
         afc.lanes = {"lane1": lane}
         afc.gcode_move.last_position = [0.0, 0.0, 5.0, 0.0]
         afc.function.is_paused.return_value = True
@@ -4270,6 +4616,7 @@ class TestCmdStuckSpoolRecovery:
     def test_afc_resume_failure_is_logged(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1")
+        lane.unit_obj = ams
         afc.lanes = {"lane1": lane}
         afc.gcode_move.last_position = [0.0, 0.0, 5.0, 0.0]
         afc.function.is_paused.return_value = True
@@ -4277,6 +4624,7 @@ class TestCmdStuckSpoolRecovery:
         afc.TOOL_LOAD = MagicMock(return_value=True)
         ams._stuck_spool_recovery_clear_oams_state = MagicMock()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
         ams.gcode.run_script_from_command.side_effect = Exception("resume failed")
 
         ams._cmd_stuck_spool_recovery(self._gcmd())  # must not raise
@@ -4288,6 +4636,7 @@ class TestCmdStuckSpoolRecovery:
     def test_forces_is_paused_true_before_resume_when_not_paused(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1")
+        lane.unit_obj = ams
         afc.lanes = {"lane1": lane}
         afc.gcode_move.last_position = [0.0, 0.0, 5.0, 0.0]
         afc.function.is_paused.return_value = False
@@ -4295,6 +4644,7 @@ class TestCmdStuckSpoolRecovery:
         afc.TOOL_LOAD = MagicMock(return_value=True)
         ams._stuck_spool_recovery_clear_oams_state = MagicMock()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
         pause_resume = MagicMock()
         printer._objects["pause_resume"] = pause_resume
 
@@ -4308,6 +4658,7 @@ class TestCmdStuckSpoolRecovery:
         real-world case where the pause_resume module isn't loaded."""
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1")
+        lane.unit_obj = ams
         afc.lanes = {"lane1": lane}
         afc.gcode_move.last_position = [0.0, 0.0, 5.0, 0.0]
         afc.function.is_paused.return_value = False
@@ -4315,6 +4666,7 @@ class TestCmdStuckSpoolRecovery:
         afc.TOOL_LOAD = MagicMock(return_value=True)
         ams._stuck_spool_recovery_clear_oams_state = MagicMock()
         ams.gcode = MagicMock()
+        ams.afc.gcode = ams.gcode
 
         real_lookup = printer.lookup_object
 
@@ -4485,7 +4837,7 @@ class TestCmdClearErrors:
         ams.lane_tool_loaded = MagicMock()
         gcmd = _make_gcmd()
         ams.cmd_AFC_OAMS_CLEAR_ERRORS(gcmd)
-        ams.lane_tool_loaded.assert_called_once_with(lane)
+        ams.lane_tool_loaded.assert_called_once_with(lane, gcmd=gcmd)
 
     def test_restores_leds_loaded_branch(self):
         oams = MagicMock()
@@ -4494,7 +4846,7 @@ class TestCmdClearErrors:
         ams.lane_loaded = MagicMock()
         gcmd = _make_gcmd()
         ams.cmd_AFC_OAMS_CLEAR_ERRORS(gcmd)
-        ams.lane_loaded.assert_called_once_with(lane)
+        ams.lane_loaded.assert_called_once_with(lane, gcmd=gcmd)
 
     def test_restores_leds_unloaded_branch(self):
         oams = MagicMock()
@@ -4503,7 +4855,7 @@ class TestCmdClearErrors:
         ams.lane_unloaded = MagicMock()
         gcmd = _make_gcmd()
         ams.cmd_AFC_OAMS_CLEAR_ERRORS(gcmd)
-        ams.lane_unloaded.assert_called_once_with(lane)
+        ams.lane_unloaded.assert_called_once_with(lane, gcmd=gcmd)
 
     def test_led_restore_failure_for_one_lane_does_not_stop_others(self):
         oams = MagicMock()
@@ -4544,9 +4896,9 @@ class TestOnFilamentInsert:
         ams.lane_illuminate_spool = MagicMock()
         lane = _make_lane("lane1")
         with patch.object(afcUnit, "on_filament_insert", MagicMock()):
-            ams.on_filament_insert(lane)
+            ams.on_filament_insert(lane, gcmd="callback")
         assert lane.loaded_to_hub is True
-        ams.lane_loaded.assert_called_once_with(lane)
+        ams.lane_loaded.assert_called_once_with(lane, gcmd="callback")
         ams.lane_illuminate_spool.assert_called_once_with(lane)
 
     def test_updates_hardware_service_snapshot_when_mapped(self):
@@ -4559,7 +4911,7 @@ class TestOnFilamentInsert:
              patch("extras.AFC_OpenAMS.AMSHardwareService.for_printer") as mock_for_printer:
             hw = MagicMock()
             mock_for_printer.return_value = hw
-            ams.on_filament_insert(lane)
+            ams.on_filament_insert(lane, gcmd="callback")
         hw.update_lane_snapshot.assert_called_once()
 
     def test_no_snapshot_update_when_unmapped(self):
@@ -4569,7 +4921,7 @@ class TestOnFilamentInsert:
         lane = _make_lane("unmapped")
         with patch.object(afcUnit, "on_filament_insert", MagicMock()), \
              patch("extras.AFC_OpenAMS.AMSHardwareService.for_printer") as mock_for_printer:
-            ams.on_filament_insert(lane)
+            ams.on_filament_insert(lane, gcmd="callback")
         mock_for_printer.assert_not_called()
 
     def test_calls_super(self):
@@ -4579,68 +4931,68 @@ class TestOnFilamentInsert:
         lane = _make_lane("lane1")
         super_call = MagicMock()
         with patch.object(afcUnit, "on_filament_insert", super_call):
-            ams.on_filament_insert(lane)
-        super_call.assert_called_once_with(lane)
+            ams.on_filament_insert(lane, gcmd="callback")
+        super_call.assert_called_once_with(lane, gcmd="callback")
 
 
 class TestOnFilamentRemove:
     def test_clears_loaded_to_hub_and_unloads(self):
         ams, afc, printer, reactor = _make_ams()
-        ams.lane_unloaded = MagicMock()
+        ams.lane_not_ready = MagicMock()
         ams._clear_lane_info = MagicMock()
         ams._clear_oams_state_for_bay = MagicMock()
         lane = _make_lane("lane1", loaded_to_hub=True, tool_loaded=False)
-        ams.on_filament_remove(lane)
+        ams.on_filament_remove(lane, gcmd="callback")
         assert lane.loaded_to_hub is False
-        ams.lane_unloaded.assert_called_once_with(lane)
+        ams.lane_not_ready.assert_called_once_with(lane, gcmd="callback")
 
     def test_cancels_pending_spool_loaded_timer(self):
         ams, afc, printer, reactor = _make_ams()
-        ams.lane_unloaded = MagicMock()
+        ams.lane_not_ready = MagicMock()
         ams._clear_lane_info = MagicMock()
         ams._clear_oams_state_for_bay = MagicMock()
         timer = MagicMock()
         reactor.unregister_timer = MagicMock()
         ams._pending_spool_loaded_timers["lane1"] = timer
         lane = _make_lane("lane1", tool_loaded=False)
-        ams.on_filament_remove(lane)
+        ams.on_filament_remove(lane, gcmd="callback")
         reactor.unregister_timer.assert_called_once_with(timer)
         assert "lane1" not in ams._pending_spool_loaded_timers
 
     def test_timer_unregister_failure_is_swallowed(self):
         ams, afc, printer, reactor = _make_ams()
-        ams.lane_unloaded = MagicMock()
+        ams.lane_not_ready = MagicMock()
         ams._clear_lane_info = MagicMock()
         ams._clear_oams_state_for_bay = MagicMock()
         reactor.unregister_timer = MagicMock(side_effect=Exception("boom"))
         ams._pending_spool_loaded_timers["lane1"] = MagicMock()
         lane = _make_lane("lane1", tool_loaded=False)
-        ams.on_filament_remove(lane)  # must not raise
+        ams.on_filament_remove(lane, gcmd="callback")  # must not raise
         assert "lane1" not in ams._pending_spool_loaded_timers
 
     def test_clears_lane_info_when_not_tool_loaded(self):
         ams, afc, printer, reactor = _make_ams()
-        ams.lane_unloaded = MagicMock()
+        ams.lane_not_ready = MagicMock()
         ams._clear_lane_info = MagicMock()
         ams._clear_oams_state_for_bay = MagicMock()
         lane = _make_lane("lane1", tool_loaded=False)
-        ams.on_filament_remove(lane)
-        ams._clear_lane_info.assert_called_once_with(lane)
+        ams.on_filament_remove(lane, gcmd="callback")
+        ams._clear_lane_info.assert_called_once_with(lane, gcmd="callback")
         ams._clear_oams_state_for_bay.assert_called_once()
 
     def test_skips_clear_lane_info_when_tool_loaded_runout(self):
         ams, afc, printer, reactor = _make_ams()
-        ams.lane_unloaded = MagicMock()
+        ams.lane_not_ready = MagicMock()
         ams._clear_lane_info = MagicMock()
         ams._clear_oams_state_for_bay = MagicMock()
         lane = _make_lane("lane1", tool_loaded=True)
-        ams.on_filament_remove(lane)
+        ams.on_filament_remove(lane, gcmd="callback")
         ams._clear_lane_info.assert_not_called()
         ams._clear_oams_state_for_bay.assert_not_called()
 
     def test_updates_hardware_snapshot_when_mapped(self):
         ams, afc, printer, reactor = _make_ams()
-        ams.lane_unloaded = MagicMock()
+        ams.lane_not_ready = MagicMock()
         ams._clear_lane_info = MagicMock()
         ams._clear_oams_state_for_bay = MagicMock()
         ams._spool_map["lane1"] = 0
@@ -4648,7 +5000,7 @@ class TestOnFilamentRemove:
         with patch("extras.AFC_OpenAMS.AMSHardwareService.for_printer") as mock_for_printer:
             hw = MagicMock()
             mock_for_printer.return_value = hw
-            ams.on_filament_remove(lane)
+            ams.on_filament_remove(lane, gcmd="callback")
         hw.update_lane_snapshot.assert_called_once()
 
 
@@ -4737,33 +5089,71 @@ class TestClearLaneInfo:
     def test_clears_material_and_color(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1", material="PLA", color="#FF0000", spool_id=None)
-        ams._clear_lane_info(lane)
+        ams._clear_lane_info(lane, gcmd="callback")
         assert lane.material == ""
         assert lane.color == ""
+
+    def test_clears_spool_vendor_and_filament_name(self):
+        ams, afc, printer, reactor = _make_ams()
+        lane = _make_lane("lane1", spool_vendor="Prusament", filament_name="PLA Galaxy",
+                          spool_id=None)
+        ams._clear_lane_info(lane, gcmd="callback")
+        assert lane.spool_vendor == ""
+        assert lane.filament_name == ""
+
+    def test_clears_filament_id(self):
+        ams, afc, printer, reactor = _make_ams()
+        lane = _make_lane("lane1", filament_id="OFDSrzZ8", spool_id=None)
+        ams._clear_lane_info(lane, gcmd="callback")
+        assert lane.filament_id == ""
+
+    def test_removal_without_spool_id_still_clears_and_persists_filament_metadata(self):
+        # Follow-up from #893: a lane can carry stale spool_vendor/filament_name
+        # from a prior insert even once spool_id has already been cleared (e.g.
+        # not using Spoolman), so clearing must not be gated on spool_id being
+        # set, and the clear must be persisted so it doesn't return after a
+        # restart (verified here via save_vars being called, the persistence
+        # hook this test harness can observe).
+        ams, afc, printer, reactor = _make_ams()
+        lane = _make_lane("lane1", spool_vendor="Prusament", filament_name="PLA Galaxy",
+                          material="PLA", color="#FF0000", spool_id=None)
+        ams._clear_lane_info(lane, gcmd="callback")
+        assert lane.spool_vendor == ""
+        assert lane.filament_name == ""
+        assert lane.material == ""
+        assert lane.color == ""
+        afc.spool.set_spoolID.assert_not_called()
+        afc.save_vars.assert_called_once()
 
     def test_no_spool_id_skips_spoolman_clear(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1", spool_id=None)
-        ams._clear_lane_info(lane)
+        ams._clear_lane_info(lane, gcmd="callback")
         afc.spool.set_spoolID.assert_not_called()
 
     def test_zero_spool_id_skips_spoolman_clear(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1", spool_id=0)
-        ams._clear_lane_info(lane)
+        ams._clear_lane_info(lane, gcmd="callback")
         afc.spool.set_spoolID.assert_not_called()
 
     def test_real_spool_id_clears_spoolman_record(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1", spool_id=42)
-        ams._clear_lane_info(lane)
-        afc.spool.set_spoolID.assert_called_once_with(lane, "")
+        ams._clear_lane_info(lane, gcmd="callback")
+        afc.spool.set_spoolID.assert_called_once_with(lane, "", save_vars=False, gcmd="callback")
+
+    def test_calls_save_vars(self):
+        ams, afc, printer, reactor = _make_ams()
+        lane = _make_lane("lane1", spool_id=42)
+        ams._clear_lane_info(lane, gcmd="callback")
+        afc.save_vars.assert_called_once()
 
     def test_spoolman_clear_failure_logged_as_warning(self):
         ams, afc, printer, reactor = _make_ams()
         afc.spool.set_spoolID.side_effect = Exception("moonraker offline")
         lane = _make_lane("lane1", spool_id=42)
-        ams._clear_lane_info(lane)  # must not raise
+        ams._clear_lane_info(lane, gcmd="callback")  # must not raise
         assert (
             "warning", "OAMS: failed to clear spool_id on lane1: moonraker offline"
         ) in ams.logger.messages
@@ -4771,14 +5161,20 @@ class TestClearLaneInfo:
     def test_calls_send_lane_data(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1", spool_id=None)
-        ams._clear_lane_info(lane)
+        ams._clear_lane_info(lane, gcmd="callback")
         lane.send_lane_data.assert_called_once()
 
     def test_send_lane_data_failure_is_swallowed(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1", spool_id=None)
         lane.send_lane_data.side_effect = Exception("boom")
-        ams._clear_lane_info(lane)  # must not raise
+        ams._clear_lane_info(lane, gcmd="callback")  # must not raise
+
+    def test_cancels_pending_spool_lookups(self):
+        ams, afc, printer, reactor = _make_ams()
+        lane = _make_lane("lane1", spool_id=None)
+        ams._clear_lane_info(lane, gcmd="callback")
+        afc.spool.cancel_spool_lookups.assert_called_once_with(lane)
 
 
 class TestCancelAndMarkLoaded:
@@ -4855,7 +5251,7 @@ class TestClearLaneStateAfterTd1:
     def test_tool_loaded_unloads_tool(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1", tool_loaded=True)
-        ams._clear_lane_state_after_td1(lane)
+        ams._clear_lane_state_after_td1(lane, gcmd="callback")
         lane.set_tool_unloaded.assert_called_once()
         afc.save_vars.assert_called_once()
 
@@ -4864,7 +5260,7 @@ class TestClearLaneStateAfterTd1:
         ext = MagicMock()
         ext.lane_loaded = "lane1"
         lane = _make_lane("lane1", tool_loaded=False, extruder_obj=ext)
-        ams._clear_lane_state_after_td1(lane)
+        ams._clear_lane_state_after_td1(lane, gcmd="callback")
         assert ext.lane_loaded is None
 
     def test_non_matching_extruder_lane_loaded_untouched(self):
@@ -4872,20 +5268,20 @@ class TestClearLaneStateAfterTd1:
         ext = MagicMock()
         ext.lane_loaded = "other_lane"
         lane = _make_lane("lane1", tool_loaded=False, extruder_obj=ext)
-        ams._clear_lane_state_after_td1(lane)
+        ams._clear_lane_state_after_td1(lane, gcmd="callback")
         assert ext.lane_loaded == "other_lane"
 
     def test_no_extruder_obj_is_safe(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1", tool_loaded=False, extruder_obj=None)
-        ams._clear_lane_state_after_td1(lane)  # must not raise
+        ams._clear_lane_state_after_td1(lane, gcmd="callback")  # must not raise
         afc.save_vars.assert_called_once()
 
     def test_exception_during_state_clear_is_swallowed(self):
         ams, afc, printer, reactor = _make_ams()
         lane = _make_lane("lane1", tool_loaded=True)
         lane.set_tool_unloaded.side_effect = Exception("boom")
-        ams._clear_lane_state_after_td1(lane)  # must not raise
+        ams._clear_lane_state_after_td1(lane, gcmd="callback")  # must not raise
         afc.save_vars.assert_called_once()
 
 
@@ -4898,7 +5294,7 @@ class TestUnloadAfterTd1:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = _make_lane("lane1")
 
-        ams._unload_after_td1(lane, 0)
+        ams._unload_after_td1(lane, 0, gcmd="callback")
 
         assert oams.unload_spool.call_count == 1
         oams.clear_errors.assert_called_once()
@@ -4915,7 +5311,7 @@ class TestUnloadAfterTd1:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = _make_lane("lane1")
 
-        ams._unload_after_td1(lane, 0)
+        ams._unload_after_td1(lane, 0, gcmd="callback")
 
         assert oams.unload_spool.call_count == 3
 
@@ -4928,7 +5324,7 @@ class TestUnloadAfterTd1:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = _make_lane("lane1")
 
-        ams._unload_after_td1(lane, 0)
+        ams._unload_after_td1(lane, 0, gcmd="callback")
 
         assert oams.unload_spool.call_count == 2
         assert (
@@ -4944,7 +5340,7 @@ class TestUnloadAfterTd1:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = _make_lane("lane1")
 
-        ams._unload_after_td1(lane, 0)  # must not raise
+        ams._unload_after_td1(lane, 0, gcmd="callback")  # must not raise
 
     def test_always_clears_lane_state_after_td1(self):
         ams, afc, printer, reactor = _make_ams()
@@ -4955,9 +5351,9 @@ class TestUnloadAfterTd1:
         ams._clear_lane_state_after_td1 = MagicMock()
         lane = _make_lane("lane1")
 
-        ams._unload_after_td1(lane, 0)
+        ams._unload_after_td1(lane, 0, gcmd="callback")
 
-        ams._clear_lane_state_after_td1.assert_called_once_with(lane)
+        ams._clear_lane_state_after_td1.assert_called_once_with(lane, gcmd="callback")
 
 
 class TestCancelAndCleanupTd1:
@@ -4970,13 +5366,13 @@ class TestCancelAndCleanupTd1:
         ams._clear_lane_state_after_td1 = MagicMock()
         lane = _make_lane("lane1")
 
-        ams._cancel_and_cleanup_td1(lane, 1)
+        ams._cancel_and_cleanup_td1(lane, 1, gcmd="callback")
 
         ams._cancel_and_mark_loaded.assert_called_once_with(1, "lane1")
         oams.set_oams_follower.assert_called_once_with(0, 0)
         oams.unload_spool.assert_called_once()
         oams.clear_errors.assert_called_once()
-        ams._clear_lane_state_after_td1.assert_called_once_with(lane)
+        ams._clear_lane_state_after_td1.assert_called_once_with(lane, gcmd="callback")
         ams._wait_for_idle.assert_called_once()
 
     def test_each_step_failure_is_independently_swallowed(self):
@@ -4991,9 +5387,9 @@ class TestCancelAndCleanupTd1:
         ams._clear_lane_state_after_td1 = MagicMock()
         lane = _make_lane("lane1")
 
-        ams._cancel_and_cleanup_td1(lane, 1)  # must not raise
+        ams._cancel_and_cleanup_td1(lane, 1, gcmd="callback")  # must not raise
 
-        ams._clear_lane_state_after_td1.assert_called_once_with(lane)
+        ams._clear_lane_state_after_td1.assert_called_once_with(lane, gcmd="callback")
 
 
 class TestGetTd1Snapshot:
@@ -5113,10 +5509,26 @@ class TestOamsLoad:
         lane = _make_lane("lane1", extruder_obj=ext, **overrides)
         return lane
 
+    def test_a_load_starts_with_no_failure_reason(self):
+        oams = MagicMock()
+        oams.determine_current_spool.return_value = None
+        oams.load_spool_with_retry.return_value = (True, "ok")
+        ams, afc, printer, reactor = _make_ams(oams=oams)
+        ams._load_failure = "an earlier load's reason"
+        ams._verify_engagement = MagicMock(return_value=True)
+        ams._advance_tool_stn_to_nozzle = MagicMock()
+        ams._wait_for_idle = MagicMock(return_value=True)
+        lane = self._lane()
+
+        result = ams._oams_load(lane, gcmd="callback")
+
+        assert result is True
+        assert ams._load_failure == ""
+
     def test_no_oams_returns_false(self):
         ams, afc, printer, reactor = _make_ams(oams=None)
         lane = self._lane()
-        assert ams._oams_load(lane) is False
+        assert ams._oams_load(lane, gcmd="callback") is False
         assert ("error", "OAMS hardware not available") in ams.logger.messages
 
     def test_determine_current_spool_exception_falls_through_to_real_load(self):
@@ -5129,7 +5541,7 @@ class TestOamsLoad:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = self._lane()
 
-        result = ams._oams_load(lane)
+        result = ams._oams_load(lane, gcmd="callback")
 
         assert result is True
         oams.load_spool_with_retry.assert_called_once()
@@ -5144,14 +5556,13 @@ class TestOamsLoad:
         oams.determine_current_spool.return_value = 0
         ams, afc, printer, reactor = _make_ams(oams=oams)
         ams._wait_for_idle = MagicMock(return_value=True)
-        ams._toolhead_sensor_triggered = MagicMock(return_value=True)
         follower = MagicMock()
         monitor = MagicMock()
         ams._follower = follower
         ams._monitor = monitor
         lane = self._lane()
 
-        result = ams._oams_load(lane)
+        result = ams._oams_load(lane, gcmd="callback")
 
         assert result is True
         assert oams.current_spool == 0
@@ -5170,12 +5581,11 @@ class TestOamsLoad:
         oams.determine_current_spool.return_value = 0
         ams, afc, printer, reactor = _make_ams(oams=oams)
         ams._wait_for_idle = MagicMock(return_value=True)
-        ams._toolhead_sensor_triggered = MagicMock(return_value=True)
         ams._follower = None
         ams._monitor = None
         lane = self._lane()
 
-        result = ams._oams_load(lane)  # must not raise
+        result = ams._oams_load(lane, gcmd="callback")  # must not raise
 
         assert result is True
         assert lane.loaded_to_hub is True
@@ -5185,13 +5595,13 @@ class TestOamsLoad:
         oams.determine_current_spool.return_value = 0
         oams.load_spool_with_retry.return_value = (True, "ok")
         ams, afc, printer, reactor = _make_ams(oams=oams)
-        ams._toolhead_sensor_triggered = MagicMock(return_value=False)
         ams._verify_engagement = MagicMock(return_value=True)
         ams._advance_tool_stn_to_nozzle = MagicMock()
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = self._lane()
+        lane.get_toolhead_pre_sensor_state = MagicMock(return_value=False)
 
-        result = ams._oams_load(lane)
+        result = ams._oams_load(lane, gcmd="callback")
 
         assert result is True
         oams.load_spool_with_retry.assert_called_once()
@@ -5205,13 +5615,13 @@ class TestOamsLoad:
         oams.determine_current_spool.return_value = 0
         oams.load_spool_with_retry.return_value = (True, "ok")
         ams, afc, printer, reactor = _make_ams(oams=oams)
-        ams._toolhead_sensor_triggered = MagicMock(side_effect=Exception("boom"))
         ams._verify_engagement = MagicMock(return_value=True)
         ams._advance_tool_stn_to_nozzle = MagicMock()
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = self._lane()
+        lane.get_toolhead_pre_sensor_state = MagicMock(side_effect=Exception("boom"))
 
-        result = ams._oams_load(lane)
+        result = ams._oams_load(lane, gcmd="callback")
 
         assert result is True
 
@@ -5225,7 +5635,7 @@ class TestOamsLoad:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = self._lane()
 
-        result = ams._oams_load(lane)
+        result = ams._oams_load(lane, gcmd="callback")
 
         assert result is True
 
@@ -5242,7 +5652,7 @@ class TestOamsLoad:
         buf = MagicMock()
         lane = self._lane(buffer_obj=buf)
 
-        ams._oams_load(lane)
+        ams._oams_load(lane, gcmd="callback")
 
         monitor.stop.assert_called_once()
         buf.enable_advance_latch.assert_called_once()
@@ -5258,7 +5668,7 @@ class TestOamsLoad:
         buf = MagicMock(spec=[])  # no enable_advance_latch
         lane = self._lane(buffer_obj=buf)
 
-        ams._oams_load(lane)  # must not raise
+        ams._oams_load(lane, gcmd="callback")  # must not raise
 
     def test_follower_stopped_then_enabled_before_load(self):
         oams = MagicMock()
@@ -5273,7 +5683,7 @@ class TestOamsLoad:
         afc.reactor.pause = MagicMock()
         lane = self._lane()
 
-        ams._oams_load(lane)
+        ams._oams_load(lane, gcmd="callback")
 
         # First call stops (enable=0), second enables forward (enable=1)
         calls = follower.set_follower_state.call_args_list
@@ -5294,7 +5704,7 @@ class TestOamsLoad:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = self._lane()
 
-        result = ams._oams_load(lane, max_retries=3)
+        result = ams._oams_load(lane, max_retries=3, gcmd="callback")
 
         assert result is True
         assert oams.load_spool_with_retry.call_count == 2
@@ -5313,12 +5723,12 @@ class TestOamsLoad:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = self._lane()
 
-        result = ams._oams_load(lane)
+        result = ams._oams_load(lane, gcmd="callback")
 
         assert result is True
         ams._verify_engagement.assert_not_called()
         ams._advance_tool_stn_to_nozzle.assert_called_once_with(
-            lane, already_advanced=0.0)
+            lane, already_advanced=0.0, gcmd="callback")
 
     def test_non_deferred_engagement_advances_remaining_distance(self):
         oams = MagicMock()
@@ -5331,10 +5741,108 @@ class TestOamsLoad:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = self._lane()
 
-        ams._oams_load(lane)
+        ams._oams_load(lane, gcmd="callback")
 
         ams._advance_tool_stn_to_nozzle.assert_called_once_with(
-            lane, already_advanced=ams._engagement_length)
+            lane, already_advanced=ams._engagement_length, gcmd="callback")
+
+    def test_load_to_gears_skips_advance_to_nozzle(self):
+        oams = MagicMock()
+        oams.determine_current_spool.return_value = None
+        oams.load_spool_with_retry.return_value = (True, "ok")
+        ams, afc, printer, reactor = _make_ams(oams=oams)
+        ams._defer_engagement = False
+        ams._verify_engagement = MagicMock(return_value=True)
+        ams._advance_tool_stn_to_nozzle = MagicMock()
+        ams._wait_for_idle = MagicMock(return_value=True)
+        follower = MagicMock()
+        monitor = MagicMock()
+        ams._follower = follower
+        ams._monitor = monitor
+        lane = self._lane()
+
+        result = ams._oams_load(lane, load_to_gears=True, gcmd="callback")
+
+        assert result is True
+        # Nothing in the successful gear-only path logs anything.
+        assert ams.logger.messages == []
+        oams.load_spool_with_retry.assert_called_once_with(0, gcmd="callback")
+        ams._advance_tool_stn_to_nozzle.assert_not_called()
+        # load_to_gears must also skip engagement verification itself: it
+        # extrudes engagement_length, which would move filament past the
+        # gear-only stopping point even though the nozzle advance is skipped.
+        ams._verify_engagement.assert_not_called()
+        # The rest of a successful engaged load still runs.
+        follower.enable_follower.assert_any_call(
+            ams._get_monitor_state(), oams, 1, "load complete", force=True)
+        monitor.notify_load_complete.assert_called_once_with("lane1", "oams1", 0)
+
+    def test_load_to_gears_false_does_not_skip_engagement_verification(self):
+        """The counterpart of the test above: with load_to_gears=False and
+        defer_engagement=False, verification must still run."""
+        oams = MagicMock()
+        oams.determine_current_spool.return_value = None
+        oams.load_spool_with_retry.return_value = (True, "ok")
+        oams.action_status_code = OAMSOpCode.SUCCESS
+        ams, afc, printer, reactor = _make_ams(oams=oams)
+        ams._defer_engagement = False
+        ams._verify_engagement = MagicMock(return_value=True)
+        ams._advance_tool_stn_to_nozzle = MagicMock()
+        ams._wait_for_idle = MagicMock(return_value=True)
+        lane = self._lane()
+
+        result = ams._oams_load(lane, load_to_gears=False, gcmd="callback")
+
+        assert result is True
+        ams._verify_engagement.assert_called_once_with(lane, gcmd="callback")
+        assert ams.logger.messages == []
+
+    def test_load_to_gears_true_rejects_a_cancelled_load(self):
+        """CANCEL and SUCCESS both make load_spool_with_retry return success,
+        but a gear-only load skips _verify_engagement, so a cancelled attempt
+        must not be treated as filament having reached the gears. Uses the
+        default max_retries so a later successful attempt can't paper over
+        the cancellation: the cancelled attempt must fail outright rather
+        than retry."""
+        oams = MagicMock()
+        oams.determine_current_spool.return_value = None
+        oams.load_spool_with_retry.return_value = (True, "cancelled")
+        oams.action_status_code = OAMSOpCode.CANCEL
+        ams, afc, printer, reactor = _make_ams(oams=oams)
+        ams._verify_engagement = MagicMock(return_value=True)
+        ams._advance_tool_stn_to_nozzle = MagicMock()
+        ams._wait_for_idle = MagicMock(return_value=True)
+        lane = self._lane()
+
+        result = ams._oams_load(lane, load_to_gears=True, gcmd="callback")
+
+        assert result is False
+        assert ams.logger.messages == [
+            ("error",
+             "OAMS load attempt 1 cancelled before reaching the gears: cancelled")]
+        ams._verify_engagement.assert_not_called()
+        oams.load_spool_with_retry.assert_called_once_with(0, gcmd="callback")
+
+    def test_load_to_gears_false_accepts_a_cancelled_load(self):
+        """Independent coverage of the `load_to_gears` operand: the same
+        CANCEL result must still be accepted as success when load_to_gears is
+        False, since _verify_engagement runs and independently confirms (or
+        refutes) real engagement there."""
+        oams = MagicMock()
+        oams.determine_current_spool.return_value = None
+        oams.load_spool_with_retry.return_value = (True, "cancelled")
+        oams.action_status_code = OAMSOpCode.CANCEL
+        ams, afc, printer, reactor = _make_ams(oams=oams)
+        ams._defer_engagement = False
+        ams._verify_engagement = MagicMock(return_value=True)
+        ams._advance_tool_stn_to_nozzle = MagicMock()
+        ams._wait_for_idle = MagicMock(return_value=True)
+        lane = self._lane()
+
+        result = ams._oams_load(lane, load_to_gears=False, gcmd="callback")
+
+        assert result is True
+        ams._verify_engagement.assert_called_once_with(lane, gcmd="callback")
 
     def test_success_enables_follower_and_starts_monitor(self):
         oams = MagicMock()
@@ -5350,7 +5858,7 @@ class TestOamsLoad:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = self._lane()
 
-        result = ams._oams_load(lane)
+        result = ams._oams_load(lane, gcmd="callback")
 
         assert result is True
         follower.enable_follower.assert_any_call(
@@ -5374,28 +5882,33 @@ class TestOamsLoad:
         lane = self._lane()
         lane.extruder_obj.tool_stn_unload = 15.0
 
-        result = ams._oams_load(lane, max_retries=1)
+        result = ams._oams_load(lane, max_retries=1, gcmd="callback")
 
         assert result is False
         ams._oams_extrude.assert_called_once()
         args = ams._oams_extrude.call_args[0]
         assert args[0] == -25.0  # -(15.0 + 10.0)
-        oams.abort_current_action.assert_called_once_with(wait=True)
+        # Forced: the unit has just answered, which cleared action_status.
+        oams.abort_current_action.assert_called_once_with(wait=True, force=True)
         oams.unload_spool_with_retry.assert_called_once()
         oams.clear_errors.assert_called_once()
         assert any(
             lvl == "info" and "Engagement failed attempt 1, cleaning up" in m
             for lvl, m in ams.logger.messages)
-        # Follower is stopped 3x: before the load attempt starts, during
-        # engagement cleanup, and again before hardware cleanup.
+        # Follower is stopped before the load attempt and before hardware
+        # cleanup; during the cleanup retract it runs in reverse, since a stopped
+        # follower holds the AMS motor locked against the retract.
         cleanup_calls = follower.set_follower_state.call_args_list
-        assert len(cleanup_calls) == 3
+        assert len(cleanup_calls) == 2
         assert all(c[0][2] == 0 for c in cleanup_calls)
+        reverse = [c for c in follower.enable_follower.call_args_list
+                   if "engagement cleanup" in c[0][3]]
+        assert len(reverse) == 1 and reverse[0][0][2] == 0
         # wait_for_idle: start, before-attempt, then 4x during cleanup.
         assert ams._wait_for_idle.call_count == 6
-        # "stop before load" + "before load" enable + "stop before cleanup"
-        # (no retry-reenable pause since max_retries=1 means no next attempt).
-        assert afc.reactor.pause.call_count == 3
+        # "stop before load" + "before load" enable + reverse spin-up +
+        # "stop before cleanup" (no retry-reenable pause since max_retries=1).
+        assert afc.reactor.pause.call_count == 4
 
     def test_engagement_failure_no_retract_when_tool_stn_unload_zero(self):
         oams = MagicMock()
@@ -5407,7 +5920,7 @@ class TestOamsLoad:
         ams._oams_extrude = MagicMock()
         lane = self._lane()  # tool_stn_unload=0 by default
 
-        ams._oams_load(lane, max_retries=1)
+        ams._oams_load(lane, max_retries=1, gcmd="callback")
 
         ams._oams_extrude.assert_not_called()
 
@@ -5421,7 +5934,7 @@ class TestOamsLoad:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = self._lane()
 
-        ams._oams_load(lane, max_retries=1)  # must not raise
+        ams._oams_load(lane, max_retries=1, gcmd="callback")  # must not raise
 
         assert (
             "debug", "clear_errors after failed load: boom"
@@ -5441,7 +5954,7 @@ class TestOamsLoad:
         afc.reactor.pause = MagicMock()
         lane = self._lane()
 
-        result = ams._oams_load(lane, max_retries=2)
+        result = ams._oams_load(lane, max_retries=2, gcmd="callback")
 
         assert result is True
         follower.enable_follower.assert_any_call(
@@ -5461,7 +5974,7 @@ class TestOamsLoad:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = self._lane()
 
-        result = ams._oams_load(lane, max_retries=2)  # must not raise
+        result = ams._oams_load(lane, max_retries=2, gcmd="callback")  # must not raise
 
         assert result is True
 
@@ -5476,7 +5989,7 @@ class TestOamsLoad:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = self._lane()
 
-        result = ams._oams_load(lane, max_retries=1)
+        result = ams._oams_load(lane, max_retries=1, gcmd="callback")
 
         assert result is False
         reenable_calls = [
@@ -5496,7 +6009,7 @@ class TestOamsLoad:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = self._lane()
 
-        result = ams._oams_load(lane, max_retries=2)
+        result = ams._oams_load(lane, max_retries=2, gcmd="callback")
 
         assert result is True
         assert any(
@@ -5510,7 +6023,7 @@ class TestOamsLoad:
         ams._wait_for_idle = MagicMock(return_value=True)
         lane = self._lane()
 
-        result = ams._oams_load(lane, max_retries=2)
+        result = ams._oams_load(lane, max_retries=2, gcmd="callback")
 
         assert result is False
         assert any("failed after 2 attempts" in m for _, m in ams.logger.messages)
@@ -5535,7 +6048,7 @@ class TestOamsUnload:
 
     def test_no_oams_returns_false(self):
         ams, afc, printer, reactor = _make_ams(oams=None)
-        assert ams._oams_unload(self._lane()) is False
+        assert ams._oams_unload(self._lane(), gcmd="callback") is False
         assert ("error", "OAMS hardware not available") in ams.logger.messages
 
     def test_stops_monitor(self):
@@ -5546,7 +6059,7 @@ class TestOamsUnload:
         monitor = MagicMock()
         ams._monitor = monitor
 
-        ams._oams_unload(self._lane())
+        ams._oams_unload(self._lane(), gcmd="callback")
 
         monitor.stop.assert_called_once()
         monitor.notify_unload_complete.assert_called_once()
@@ -5559,7 +6072,7 @@ class TestOamsUnload:
         ams._wait_for_hub_settle = MagicMock(return_value=True)
         ams._monitor = None
 
-        assert ams._oams_unload(self._lane()) is True
+        assert ams._oams_unload(self._lane(), gcmd="callback") is True
 
     def test_follower_reversed_before_retract(self):
         oams = self._ready_oams()
@@ -5570,7 +6083,7 @@ class TestOamsUnload:
         ams._follower = follower
         afc.reactor.pause = MagicMock()
 
-        ams._oams_unload(self._lane())
+        ams._oams_unload(self._lane(), gcmd="callback")
 
         follower.enable_follower.assert_any_call(
             ams._get_monitor_state(), oams, 0,
@@ -5590,7 +6103,7 @@ class TestOamsUnload:
         follower.enable_follower.side_effect = Exception("mcu offline")
         ams._follower = follower
 
-        ams._oams_unload(self._lane())  # must not raise
+        ams._oams_unload(self._lane(), gcmd="callback")  # must not raise
 
         assert (
             "warning",
@@ -5604,7 +6117,7 @@ class TestOamsUnload:
         ams._wait_for_hub_settle = MagicMock(return_value=True)
         ams._follower = None
 
-        assert ams._oams_unload(self._lane()) is True
+        assert ams._oams_unload(self._lane(), gcmd="callback") is True
 
     def test_pre_retract_runs_when_tool_stn_unload_set(self):
         oams = self._ready_oams()
@@ -5615,7 +6128,7 @@ class TestOamsUnload:
         lane = self._lane()
         lane.extruder_obj.tool_stn_unload = 15.0
 
-        ams._oams_unload(lane)
+        ams._oams_unload(lane, gcmd="callback")
 
         ams._oams_extrude.assert_called_once()
         assert ams._oams_extrude.call_args[0][0] == -25.0  # -(15+10)
@@ -5630,7 +6143,7 @@ class TestOamsUnload:
         ams._wait_for_hub_settle = MagicMock(return_value=True)
         ams._oams_extrude = MagicMock()
 
-        ams._oams_unload(self._lane())  # tool_stn_unload=0 by default
+        ams._oams_unload(self._lane(), gcmd="callback")  # tool_stn_unload=0 by default
 
         ams._oams_extrude.assert_not_called()
 
@@ -5643,7 +6156,7 @@ class TestOamsUnload:
         lane = self._lane()
         lane.extruder_obj.tool_stn_unload = 15.0
 
-        ams._oams_unload(lane)  # must not raise
+        ams._oams_unload(lane, gcmd="callback")  # must not raise
 
         assert (
             "warning", "Extruder retract before OAMS unload failed: boom"
@@ -5656,7 +6169,7 @@ class TestOamsUnload:
         ams._wait_for_hub_settle = MagicMock(return_value=True)
         lane = self._lane(_oams_runout_empty=True)
 
-        result = ams._oams_unload(lane)
+        result = ams._oams_unload(lane, gcmd="callback")
 
         assert result is True
         assert lane._oams_runout_empty is False
@@ -5673,7 +6186,7 @@ class TestOamsUnload:
         ams._wait_for_idle = MagicMock(return_value=True)
         ams._wait_for_hub_settle = MagicMock(return_value=True)
 
-        result = ams._oams_unload(self._lane())
+        result = ams._oams_unload(self._lane(), gcmd="callback")
 
         assert result is True
         assert oams.current_spool is None
@@ -5689,7 +6202,7 @@ class TestOamsUnload:
         ams._wait_for_idle = MagicMock(return_value=True)
         ams._wait_for_hub_settle = MagicMock(return_value=True)
 
-        result = ams._oams_unload(self._lane())
+        result = ams._oams_unload(self._lane(), gcmd="callback")
 
         assert result is True
         oams.unload_spool_with_retry.assert_called_once()
@@ -5701,7 +6214,7 @@ class TestOamsUnload:
         ams._wait_for_idle = MagicMock(return_value=True)
         ams._wait_for_hub_settle = MagicMock(return_value=True)
 
-        result = ams._oams_unload(self._lane())
+        result = ams._oams_unload(self._lane(), gcmd="callback")
 
         assert result is False
 
@@ -5712,7 +6225,7 @@ class TestOamsUnload:
         ams._wait_for_idle = MagicMock(return_value=True)
         ams._wait_for_hub_settle = MagicMock(return_value=True)
 
-        result = ams._oams_unload(self._lane())
+        result = ams._oams_unload(self._lane(), gcmd="callback")
 
         assert result is True
         assert oams.current_spool is None
@@ -5727,7 +6240,7 @@ class TestOamsUnload:
         ams._wait_for_hub_settle = MagicMock(return_value=True)
         afc.gcode = MagicMock()
 
-        ams._oams_unload(self._lane())
+        ams._oams_unload(self._lane(), gcmd="callback")
 
         afc.gcode.run_script_from_command.assert_any_call("M83")
         afc.gcode.run_script_from_command.assert_any_call("G1 E-20.00 F1500")
@@ -5744,7 +6257,7 @@ class TestOamsUnload:
         lane = self._lane()
         lane.extruder_obj.tool_stn_unload = 15.0
 
-        ams._oams_unload(lane)
+        ams._oams_unload(lane, gcmd="callback")
 
         afc.gcode.run_script_from_command.assert_any_call("G1 E-15.00 F1500")
 
@@ -5756,7 +6269,7 @@ class TestOamsUnload:
         afc.gcode = MagicMock()
         afc.gcode.run_script_from_command.side_effect = Exception("gcode busy")
 
-        ams._oams_unload(self._lane())  # must not raise
+        ams._oams_unload(self._lane(), gcmd="callback")  # must not raise
 
         assert (
             "warning", "Concurrent retract failed: gcode busy"
@@ -5770,7 +6283,7 @@ class TestOamsUnload:
         ams._wait_for_hub_settle = MagicMock(return_value=True)
         lane = self._lane()
 
-        ams._oams_unload(lane)
+        ams._oams_unload(lane, gcmd="callback")
 
         assert lane.prep_state is True
         assert lane.loaded_to_hub is True
@@ -5784,7 +6297,7 @@ class TestOamsUnload:
         ams._wait_for_hub_settle = MagicMock(return_value=True)
         lane = self._lane(prep_state="untouched")
 
-        ams._oams_unload(lane)
+        ams._oams_unload(lane, gcmd="callback")
 
         assert lane.prep_state == "untouched"
 
@@ -5796,7 +6309,7 @@ class TestOamsUnload:
         ams._wait_for_hub_settle = MagicMock(return_value=True)
         lane = self._lane(prep_state="untouched")
 
-        ams._oams_unload(lane)
+        ams._oams_unload(lane, gcmd="callback")
 
         assert lane.prep_state == "untouched"
 
@@ -5809,7 +6322,7 @@ class TestOamsUnload:
         ams._wait_for_hub_settle = MagicMock(return_value=True)
         lane = self._lane(prep_state="untouched")
 
-        ams._oams_unload(lane)
+        ams._oams_unload(lane, gcmd="callback")
 
         assert lane.prep_state == "untouched"
 
@@ -5820,7 +6333,7 @@ class TestOamsUnload:
         ams._wait_for_hub_settle = MagicMock(return_value=True)
         lane = self._lane()
 
-        ams._oams_unload(lane)
+        ams._oams_unload(lane, gcmd="callback")
 
         assert lane._load_state is False
         assert ams._last_hub[0] is False
@@ -5832,7 +6345,7 @@ class TestOamsUnload:
         ams._wait_for_hub_settle = MagicMock(return_value=False)
         lane = self._lane(_load_state="untouched")
 
-        ams._oams_unload(lane)
+        ams._oams_unload(lane, gcmd="callback")
 
         assert lane._load_state == "untouched"
 
@@ -5844,7 +6357,7 @@ class TestOamsUnload:
         ams._wait_for_hub_settle = MagicMock(return_value=True)
         lane = self._lane()
 
-        ams._oams_unload(lane)  # must not raise
+        ams._oams_unload(lane, gcmd="callback")  # must not raise
 
         assert lane._load_state is False
 
@@ -5854,7 +6367,7 @@ class TestOamsUnload:
         ams, afc, printer, reactor = _make_ams(oams=oams)
         ams._wait_for_idle = MagicMock(return_value=True)
 
-        result = ams._oams_unload(self._lane())
+        result = ams._oams_unload(self._lane(), gcmd="callback")
 
         assert result is False
         assert any(
@@ -5877,14 +6390,14 @@ class TestCalibrateTd1:
     def test_no_td1_device_id_returns_false(self):
         ams, afc, printer, reactor = _make_ams(oams=MagicMock())
         lane = self._lane(td1_device_id=None)
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")
         assert success is False
         assert "td1_device_id" in msg
 
     def test_no_oams_returns_false(self):
         ams, afc, printer, reactor = _make_ams(oams=None)
         lane = self._lane()
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")
         assert success is False
         assert "not available" in msg
 
@@ -5893,7 +6406,7 @@ class TestCalibrateTd1:
         ams, afc, printer, reactor = _make_ams(oams=oams)
         afc.function.check_for_td1_id.return_value = (False, "bad id")
         lane = self._lane()
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")
         assert success is False
         assert msg == "bad id"
 
@@ -5904,7 +6417,7 @@ class TestCalibrateTd1:
         afc.function.check_for_td1_id.return_value = (True, "")
         lane = self._lane()
 
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")
 
         assert success is False
         assert "Failed to start load" in msg
@@ -5919,7 +6432,7 @@ class TestCalibrateTd1:
         ams._cancel_and_cleanup_td1 = MagicMock()
         lane = self._lane()
 
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")
 
         assert success is False
         assert "did not trigger" in msg
@@ -5935,7 +6448,7 @@ class TestCalibrateTd1:
         ams._cancel_and_cleanup_td1 = MagicMock()
         lane = self._lane()
 
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)  # must not raise
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")  # must not raise
 
         assert success is False
         assert "did not trigger" in msg
@@ -5962,7 +6475,7 @@ class TestCalibrateTd1:
         ams._unload_after_td1 = MagicMock()
         lane = self._lane()
 
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")
 
         assert success is False  # FPS stop before TD-1, but hub did trigger
         assert "did not detect filament" in msg
@@ -5981,11 +6494,11 @@ class TestCalibrateTd1:
         ams._unload_after_td1 = MagicMock()
         lane = self._lane()
 
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")
 
         assert success is False
         assert "did not detect filament" in msg
-        ams._unload_after_td1.assert_called_once_with(lane, ams._get_openams_spool_index(lane))
+        ams._unload_after_td1.assert_called_once_with(lane, ams._get_openams_spool_index(lane), gcmd="callback")
         assert any(
             lvl == "info" and m.startswith("TD-1 cal: FPS pressure 0.90")
             for lvl, m in ams.logger.messages)
@@ -6011,7 +6524,7 @@ class TestCalibrateTd1:
         ams._unload_after_td1 = MagicMock()
         lane = self._lane()
 
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")
 
         assert success is False
         assert "did not detect filament" in msg
@@ -6035,7 +6548,7 @@ class TestCalibrateTd1:
         reactor.pause = MagicMock()
         lane = self._lane()
 
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")
 
         assert success is True
         assert delta == 100  # |encoder_at_td1(250) - encoder_at_hub(150)|
@@ -6082,7 +6595,7 @@ class TestCalibrateTd1:
         ams._unload_after_td1 = MagicMock()
         lane = self._lane()
 
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")
 
         assert success is True
 
@@ -6097,7 +6610,7 @@ class TestCalibrateTd1:
         ams._cancel_and_cleanup_td1 = MagicMock()
         lane = self._lane()
 
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)  # must not raise
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")  # must not raise
 
         assert success is False
         assert "did not trigger" in msg
@@ -6141,7 +6654,7 @@ class TestCalibrateTd1:
                 oams._in_td1_phase = True  # flip once we're past the hub-wait loop
         reactor.pause = pause
 
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)  # must not raise
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")  # must not raise
 
         assert success is False
         assert "did not detect filament" in msg
@@ -6174,7 +6687,7 @@ class TestCalibrateTd1:
         ams._unload_after_td1 = MagicMock()
         lane = self._lane()
 
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")
 
         assert success is False
         assert "did not detect filament" in msg
@@ -6193,7 +6706,7 @@ class TestCalibrateTd1:
         ams._unload_after_td1 = MagicMock()
         lane = self._lane()
 
-        success, msg, delta = ams.calibrate_td1(lane, 0, 0)  # must not raise
+        success, msg, delta = ams.calibrate_td1(lane, 0, 0, gcmd="callback")  # must not raise
 
         assert success is False
 
@@ -6214,6 +6727,7 @@ class TestCaptureTd1WithOams:
     def _capture(self, ams, lane, **kwargs):
         kwargs.setdefault("require_loaded", True)
         kwargs.setdefault("require_enabled", False)
+        kwargs.setdefault("gcmd", "callback")
         return ams._capture_td1_with_oams(lane, **kwargs)
 
     def test_settle_delay_pauses_when_within_window(self):
@@ -6387,7 +6901,7 @@ class TestCaptureTd1WithOams:
         assert "Hub sensor did not trigger" in msg
         oams.unload_spool.assert_called_once()
         oams.clear_errors.assert_called_once()
-        ams._clear_lane_state_after_td1.assert_called_once_with(lane)
+        ams._clear_lane_state_after_td1.assert_called_once_with(lane, gcmd="callback")
         ams._cancel_and_mark_loaded.assert_called_once_with(0, "lane1")
         oams.set_oams_follower.assert_called_once_with(0, 0)
         assert reactor.pause.call_count >= 1
@@ -6439,7 +6953,7 @@ class TestCaptureTd1WithOams:
         success, msg = self._capture(ams, lane)  # must not raise
 
         assert success is False
-        ams._clear_lane_state_after_td1.assert_called_once_with(lane)
+        ams._clear_lane_state_after_td1.assert_called_once_with(lane, gcmd="callback")
 
     def test_encoder_before_read_failure_runs_cleanup(self):
         oams = MagicMock()
@@ -6459,7 +6973,7 @@ class TestCaptureTd1WithOams:
         ams._cancel_and_mark_loaded.assert_called_once_with(0, "lane1")
         oams.unload_spool.assert_called_once()
         oams.clear_errors.assert_called_once()
-        ams._clear_lane_state_after_td1.assert_called_once_with(lane)
+        ams._clear_lane_state_after_td1.assert_called_once_with(lane, gcmd="callback")
 
     def test_encoder_before_failure_cleanup_step_failures_are_all_swallowed(self):
         oams = MagicMock()
@@ -6477,7 +6991,7 @@ class TestCaptureTd1WithOams:
         success, msg = self._capture(ams, lane)  # must not raise
 
         assert success is False
-        ams._clear_lane_state_after_td1.assert_called_once_with(lane)
+        ams._clear_lane_state_after_td1.assert_called_once_with(lane, gcmd="callback")
 
     def test_td1_never_detected_after_target_clicks_reached(self):
         oams = MagicMock()
@@ -6653,7 +7167,7 @@ class TestSystemTest:
     def test_no_oams_reports_not_connected(self):
         ams, afc, printer, reactor = _make_ams(oams=None)
         lane = _make_lane("lane1")
-        result = ams.system_Test(lane, 0, False, True)
+        result = ams.system_Test(lane, 0, False, True, gcmd="callback")
         assert result is False
 
     def test_empty_bay_reports_ready_for_spool(self):
@@ -6665,12 +7179,12 @@ class TestSystemTest:
         lane = _make_lane("lane1", remember_spool=False)
         ams._spool_map["lane1"] = 0
 
-        result = ams.system_Test(lane, 0, False, True)
+        result = ams.system_Test(lane, 0, False, True, gcmd="callback")
 
         assert result is True
         afc.spool.clear_values.assert_called_once_with(lane)
         ams.lane_loaded.assert_not_called()
-        afc.function.afc_led.assert_called_once_with(lane.led_not_ready, lane.led_index)
+        lane.unit_obj.lane_not_ready.assert_called_once_with(lane, gcmd="callback")
         assert any(
             lvl == "info" and m.startswith("lane1 tool cmd: T0 ")
             for lvl, m in ams.logger.messages)
@@ -6688,7 +7202,7 @@ class TestSystemTest:
         lane = _make_lane("lane1", remember_spool=False)
         # No ams._spool_map["lane1"] entry -> slot defaults to -1.
 
-        result = ams.system_Test(lane, 0, False, True)
+        result = ams.system_Test(lane, 0, False, True, gcmd="callback")
 
         assert result is True
         assert lane.prep_state is False
@@ -6704,7 +7218,7 @@ class TestSystemTest:
         lane = _make_lane("lane1", remember_spool=True)
         ams._spool_map["lane1"] = 0
 
-        ams.system_Test(lane, 0, False, True)
+        ams.system_Test(lane, 0, False, True, gcmd="callback")
 
         afc.spool.clear_values.assert_not_called()
 
@@ -6718,13 +7232,13 @@ class TestSystemTest:
         lane = _make_lane("lane1", tool_loaded=False)
         ams._spool_map["lane1"] = 0
 
-        result = ams.system_Test(lane, 0, False, True)
+        result = ams.system_Test(lane, 0, False, True, gcmd="callback")
 
         assert result is True
         assert lane.prep_state is True
         assert lane.loaded_to_hub is True
         assert lane.status == AFCLaneState.LOADED
-        ams.lane_loaded.assert_called_once_with(lane)
+        ams.lane_loaded.assert_called_once_with(lane, gcmd="callback")
         ams.lane_illuminate_spool.assert_called_once_with(lane)
 
     def test_tool_loaded_active_lane_sets_tooled_state(self):
@@ -6742,12 +7256,12 @@ class TestSystemTest:
         ams._spool_map["lane1"] = 0
         afc.current = "lane1"
 
-        result = ams.system_Test(lane, 0, False, True)
+        result = ams.system_Test(lane, 0, False, True, gcmd="callback")
 
         assert result is True
         assert lane.status == AFCLaneState.TOOLED
         afc.spool.set_active_spool.assert_called_once_with(lane.spool_id)
-        ams.lane_tool_loaded.assert_called_once_with(lane)
+        ams.lane_tool_loaded.assert_called_once_with(lane, gcmd="callback")
         lane.enable_buffer.assert_called_once()
         lane.sync_to_extruder.assert_called_once()
 
@@ -6767,7 +7281,7 @@ class TestSystemTest:
         ams._spool_map["lane1"] = 0
         afc.current = "lane1"
 
-        ams.system_Test(lane, 0, False, True)
+        ams.system_Test(lane, 0, False, True, gcmd="callback")
 
         printer.send_event.assert_called_once_with("afc:tool_loaded", lane)
 
@@ -6786,9 +7300,9 @@ class TestSystemTest:
         ams._spool_map["lane1"] = 0
         afc.current = "some_other_lane"
 
-        ams.system_Test(lane, 0, False, True)
+        ams.system_Test(lane, 0, False, True, gcmd="callback")
 
-        ams.lane_tool_loaded_idle.assert_called_once_with(lane)
+        ams.lane_tool_loaded_idle.assert_called_once_with(lane, gcmd="callback")
 
     def test_tool_loaded_enables_follower_and_monitor(self):
         oams = MagicMock()
@@ -6809,7 +7323,7 @@ class TestSystemTest:
         ams._spool_map["lane1"] = 0
         afc.current = "some_other_lane"
 
-        ams.system_Test(lane, 0, False, True)
+        ams.system_Test(lane, 0, False, True, gcmd="callback")
 
         follower.enable_follower.assert_called_once()
         monitor.notify_load_complete.assert_called_once()
@@ -6828,7 +7342,7 @@ class TestSystemTest:
         lane = _make_lane("lane1", tool_loaded=True, extruder_obj=ext)
         ams._spool_map["lane1"] = 0
 
-        ams.system_Test(lane, 0, False, True)
+        ams.system_Test(lane, 0, False, True, gcmd="callback")
 
         ams.lane_tool_loaded.assert_not_called()
 
@@ -6840,7 +7354,7 @@ class TestSystemTest:
         lane = _make_lane("lane1")
         ams._spool_map["lane1"] = 0
 
-        ams.system_Test(lane, 0, True, True)
+        ams.system_Test(lane, 0, True, True, gcmd="callback")
 
         afc.function.TcmdAssign.assert_called_once_with(lane)
 
@@ -6852,7 +7366,7 @@ class TestSystemTest:
         lane = _make_lane("lane1")
         ams._spool_map["lane1"] = 0
 
-        ams.system_Test(lane, 0, False, True)
+        ams.system_Test(lane, 0, False, True, gcmd="callback")
 
         afc.function.TcmdAssign.assert_not_called()
 
@@ -6864,7 +7378,7 @@ class TestSystemTest:
         lane = _make_lane("lane1")
         ams._spool_map["lane1"] = 0
 
-        ams.system_Test(lane, 0, False, True)
+        ams.system_Test(lane, 0, False, True, gcmd="callback")
 
         lane.do_enable.assert_called_once_with(False)
         lane.set_afc_prep_done.assert_called_once()

@@ -23,8 +23,12 @@ except:
 try: from extras.AFC_lane import AFCLane, AFCHomingPoints, VALID_DIRECT_HUB
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
 
+try: from extras.AFC_buffer import FPS_PSF_TYPES
+except: raise error(ERROR_STR.format(import_lib="AFC_buffer", trace=traceback.format_exc()))
+
 if TYPE_CHECKING:
-    from toolhead import Toolhead
+    from extras.AFC_utils import AFCGcmd
+    from toolhead import ToolHead
     from stepper import PrinterStepper
     from mcu import MCU_endstop
 
@@ -97,7 +101,7 @@ class AFCExtruderStepper(AFCLane):
 
         self.extruder_stepper   = extruder.ExtruderStepper(config)
         self.stepper_enable     = self.printer.lookup_object('stepper_enable')
-        self._synced_to_extruder= False
+        self._synced_to_extruder: Optional[str] = None
         self._print_current_set = False
 
         # Homing-related configuration
@@ -156,13 +160,15 @@ class AFCExtruderStepper(AFCLane):
         """
         Handles klippy:ready callback, check to see if buffer_obj is a FPS_PSF buffer. If buffer is
         a FPS_PSF buffer then endstops are registered for tool_start, buffer_adv, and buffer_trailing
+        The FPS_PSF buffer is only registered as a tool_start endstop if tool_start is set as buffer.
         """
         super()._handle_ready()
 
         if (self.buffer_obj
-            and self.buffer_obj.type == "FPS_PSF"):
-            self._add_endstop('tool_start', None, f'{self.name}_tool_start',
-                              mcu_endstop=self.buffer_obj.fps_endstop)
+            and self.buffer_obj.type in FPS_PSF_TYPES):
+            if self.extruder_obj.tool_start == "buffer":
+                self._add_endstop('tool_start', None, f'{self.name}_tool_start',
+                                  mcu_endstop=self.buffer_obj.fps_endstop)
             self._add_endstop('buffer_advance', None, f'{self.name}_buffer_adv',
                               mcu_endstop=self.buffer_obj.fps_endstop)
             self._add_endstop('buffer_trailing', None, f'{self.name}_buffer_trailing',
@@ -241,7 +247,8 @@ class AFCExtruderStepper(AFCLane):
                 self.motion_queuing.wipe_trapq(self.trapq)
             if sync: toolhead.wait_moves()
 
-    def move(self, distance: float, speed: float, accel: float, assist_active=False):
+    def move(self, distance: float, speed: float, accel: float, assist_active=False, *,
+             gcmd: AFCGcmd):
         """
         Move the specified lane a given distance with specified speed and acceleration.
         This function calculates the movement parameters and commands the stepper motor
@@ -250,6 +257,8 @@ class AFCExtruderStepper(AFCLane):
         distance (float): The distance to move.
         speed (float): The speed of the movement.
         accel (float): The acceleration of the movement.
+
+        :param gcmd: command context, unused here but accepted for interface parity
         """
         direction = 1 if distance > 0 else -1
         move_total = abs(distance)
@@ -299,57 +308,67 @@ class AFCExtruderStepper(AFCLane):
         else:
             self.next_cmd_time = print_time
 
-    def sync_to_extruder(self, update_current=True, th_extruder_name=None):
+    def sync_to_extruder(self, update_current: bool=True, *, th_extruder_name: Optional[str]=None,
+                         gcmd: AFCGcmd) -> None:
         """
         Helper function to sync lane to extruder and set print current if specified.
 
         :param update_current: Sets current to specified print current when True
+        :param th_extruder_name: Toolhead extruder to sync to, defaults to this
+                                 lane's configured extruder when `None`
+        :param gcmd: command context to run the current-change macro through, if any
         """
         if th_extruder_name is None:
             th_extruder_name = self.extruder_obj.th_extruder_name
 
-        if not self._synced_to_extruder:
+        if self._synced_to_extruder != th_extruder_name:
             self.extruder_stepper.sync_to_extruder(th_extruder_name)
-            self._synced_to_extruder = True
+            self._synced_to_extruder = th_extruder_name
 
-        if update_current: self.set_print_current()
+        if update_current: self.set_print_current(gcmd=gcmd)
 
-    def unsync_to_extruder(self, update_current=True):
+    def unsync_to_extruder(self, update_current: bool=True, *, gcmd: AFCGcmd) -> None:
         """
         Helper function to un-sync lane to extruder and set load current if specified.
 
         :param update_current: Sets current to specified load current when True
+        :param gcmd: command context to run the current-change macro through, if any
         """
-        if self._synced_to_extruder:
+        if self._synced_to_extruder is not None:
             self.extruder_stepper.sync_to_extruder(None)
-            self._synced_to_extruder = False
-        if update_current: self.set_load_current()
+            self._synced_to_extruder = None
+        if update_current: self.set_load_current(gcmd=gcmd)
 
-    def _set_current(self, current):
+    def _set_current(self, current, gcmd: AFCGcmd):
         """
         Helper function to update TMC current.
 
         :param current: Sets TMC current to specified value
+        :param gcmd: command context to run the macro through, if any
         """
         if self.tmc_print_current is not None and current is not None:
             command = "SET_TMC_CURRENT STEPPER='{}' CURRENT={}".format(self.name, current)
             self.logger.debug(f"Running macro: {command}")
-            self.gcode.run_script_from_command(command)
+            self.afc.run_script(command, gcmd=gcmd)
 
-    def set_load_current(self):
+    def set_load_current(self, gcmd: AFCGcmd):
         """
         Helper function to update TMC current to use run current value
+
+        :param gcmd: command context to run the macro through, if any
         """
         if self._print_current_set:
-            self._set_current( self.tmc_load_current )
+            self._set_current( self.tmc_load_current, gcmd=gcmd )
             self._print_current_set = False
 
-    def set_print_current(self):
+    def set_print_current(self, gcmd: AFCGcmd):
         """
         Helper function to update TMC current to use print current value
+
+        :param gcmd: command context to run the macro through, if any
         """
         if not self._print_current_set:
-            self._set_current( self.tmc_print_current )
+            self._set_current( self.tmc_print_current, gcmd=gcmd )
             self._print_current_set = True
 
     def update_rotation_distance(self, multiplier):
@@ -360,6 +379,24 @@ class AFCExtruderStepper(AFCLane):
                           base rotation distance and dividing by multiplier.
         """
         self.extruder_stepper.stepper.set_rotation_distance( self.base_rotation_dist / multiplier )
+
+    def get_current_rotation_distance(self) -> float:
+        """
+        Returns whatever rotation distance is currently set on the stepper, which may
+        differ from base_rotation_dist if a buffer correction multiplier is applied.
+
+        :return type: Stepper's currently configured rotation distance
+        """
+        return self.extruder_stepper.stepper.get_rotation_distance()[0]
+
+    def set_current_rotation_distance(self, rotation_distance: float) -> None:
+        """
+        Directly sets the stepper's rotation distance, bypassing the base/multiplier math
+        in `update_rotation_distance`. Used to restore a previously saved value.
+
+        :param rotation_distance: Rotation distance value to set
+        """
+        self.extruder_stepper.stepper.set_rotation_distance(rotation_distance)
 
     # ------------------ ManualStepper compatibility shims ------------------
     # These wrappers allow using Klipper's homing flow with our existing stepper
@@ -404,7 +441,7 @@ class AFCExtruderStepper(AFCLane):
         # Advance internal time to satisfy homing scheduler
         self.next_cmd_time += max(0., delay)
 
-    def _drip_update_time(self, toolhead: Toolhead, max_time: float, drip_completion) -> None:
+    def _drip_update_time(self, toolhead: ToolHead, max_time: float, drip_completion) -> None:
         """
         Helper function for mimicking how klipper toolhead does drip moves
 
@@ -460,7 +497,7 @@ class AFCExtruderStepper(AFCLane):
         dwell_time = self._submit_move( start_time, delta, speed, self._homing_accel)
         max_time = start_time + dwell_time
 
-        toolhead: Toolhead = self.printer.lookup_object('toolhead')
+        toolhead: ToolHead = self.printer.lookup_object('toolhead')
 
         # TODO: add a check for toolhead.drip_update_time and test with https://github.com/KalicoCrew/kalico/pull/825 PR
         if self.motion_queuing is None:
@@ -564,13 +601,27 @@ class AFCExtruderStepper(AFCLane):
         buffer_adv_pin   = self._get_section_value('AFC_buffer', buffer_name, 'advance_pin')
         buffer_trail_pin = self._get_section_value('AFC_buffer', buffer_name, 'trailing_pin')
         fps_psf_buffer   = self._get_section_value('AFC_buffer', buffer_name, 'type')
-        is_fps_psf_buffer = fps_psf_buffer is not None and fps_psf_buffer == "FPS_PSF"
+        is_fps_psf_buffer = fps_psf_buffer is not None and fps_psf_buffer in FPS_PSF_TYPES
 
         # Check to verify that hub is not a virtual sensor
         if (hub_pin
             and hub_pin.lower() != "virtual"):
             self._add_endstop('hub', hub_pin, 'hub')
-        if tool_start_pin != 'buffer':
+        if (tool_start_pin is not None
+            and tool_start_pin.lower() == "virtual"):
+            # Virtual toolhead sensor: no hardware pin to register an endstop for
+            pass
+        elif (tool_start_pin is None
+              and getattr(getattr(self, "extruder_obj", None),
+                         "tool_start_endstop", None) is not None):
+            # A U1 motion sensor has no MCU pin to resolve; home against a
+            # per-lane clone of the extruder's software endstop instead, so
+            # other lanes sharing this extruder don't end up in this lane's
+            # homing move (see AFCExtruder.get_tool_start_endstop_for_lane).
+            self._add_endstop('tool_start', None, 'tool_start',
+                              mcu_endstop=self.extruder_obj.get_tool_start_endstop_for_lane(
+                                  self.name))
+        elif tool_start_pin != 'buffer':
             self._add_endstop('tool_start', tool_start_pin, 'tool_start')
         else:
             if buffer_adv_pin is not None:
@@ -663,7 +714,7 @@ class AFCExtruderStepper(AFCLane):
                 return
             # Normalize and create endstop
             try:
-                self._ppins.allow_multi_use_pin(pin.strip("!^"))
+                self._ppins.allow_multi_use_pin(pin.strip("!^~"))
                 self._ppins.parse_pin(pin, True, True)
                 mcu_endstop = self._ppins.setup_pin('endstop', pin)
             except Exception as e:
@@ -692,7 +743,7 @@ class AFCExtruderStepper(AFCLane):
         self.logger.debug(f"{self.name} adding endstop {key}:{name}:{pin}") # TODO:remove once fully tested on toolchanger
         self._endstops[key] = (mcu_endstop, name)
 
-    def do_homing_move(self, movepos: int, speed: int, accel: int, endstop_spec:str,
+    def do_homing_move(self, movepos: float, speed: float, accel: float, endstop_spec:str,
                        triggered=True, check_trigger=True, assist_active=True) -> tuple[bool, float]:
         """
         Perform's a homing move using the specified endstop, speed/accel and distance.
@@ -739,18 +790,22 @@ class AFCExtruderStepper(AFCLane):
         try:
             start_mcu_pos = self.extruder_stepper.stepper.get_mcu_position()
             with self.assist_move(speed, rewind, assist_active=assist_active):
+                manual_home_kwargs = dict(toolhead=self, endstops=[endstop], pos=pos, speed=speed,
+                                          triggered=triggered, check_triggered=check_trigger)
                 if self.afc.manual_home_has_probe_pos_param:
                     # Explicitly set probe_pos=False to use normal homing coordinates even when
                     # homing is initiated from a "probing" context. AFC lanes are not bed/Z
                     # probes, and we do not want Klipper's probe-position bookkeeping here.
                     # This argument is passed explicitly to remain compatible with newer
                     # Klipper versions that added the probe_pos parameter.
-                    phoming.manual_home(toolhead=self, endstops=[endstop], pos=pos, speed=speed,
-                                        probe_pos=False, triggered=triggered,
-                                        check_triggered=check_trigger)
-                else:
-                    phoming.manual_home(toolhead=self, endstops=[endstop], pos=pos, speed=speed,
-                                        triggered=triggered, check_triggered=check_trigger)
+                    manual_home_kwargs["probe_pos"] = False
+                if self.afc.manual_home_requires_gcmd:
+                    # Kalico PR #1052 made gcmd a required parameter on manual_home so nested
+                    # gcode contexts can be tracked. manual_home only stores/forwards it and
+                    # never reads it back, so an empty placeholder is enough for AFC's
+                    # internal homing moves, which aren't driven by a live gcmd.
+                    manual_home_kwargs["gcmd"] = self.gcode.create_gcode_command("", "", {})
+                phoming.manual_home(**manual_home_kwargs)
             end_ts = reactor.monotonic()
             try:
                 # Log distance at trigger using homing trigger positions
@@ -794,8 +849,9 @@ class AFCExtruderStepper(AFCLane):
             raise self.gcode.error(str(e))
 
     # ------------------ Convenience homing helpers ------------------
-    def home_to(self, endstop_spec:AFCHomingPoints, distance:Optional[float], speed: float, accel: float,
-                triggered=True, check_trigger=True, assist_active=True) -> tuple[bool, float, bool]:
+    def home_to(self, endstop_spec:AFCHomingPoints, distance:Optional[float], speed: float,
+                accel: float, triggered=True, check_trigger=True, assist_active=True, *,
+                gcmd: AFCGcmd) -> tuple[bool, float, bool]:
         """
         Home towards an endstop relative to current position by distance (mm).
         If 'distance' is None, callers should prefer the typed helpers which pick a
@@ -812,6 +868,7 @@ class AFCExtruderStepper(AFCLane):
         :param triggered: If True, movement stops when the endstop triggers. Defaults to True.
         :param check_trigger: If True, verify that the endstop is actually triggered at the
                               end of the move. Defaults to True.
+        :param gcmd: command context the pause is run through, if any
         :return :return tuple: 3-tuple consisting of:
                         bool: indicated if homing was successful or not.
                         float: indicated movement wheather homing was successful or not. When not
@@ -835,7 +892,7 @@ class AFCExtruderStepper(AFCLane):
         except Exception:
             error = True
             msg = f"Error occurred when trying to home to {endstop_spec}, PAUSING!"
-            self.afc.error.AFC_error(msg, self.afc.function.in_print())
+            self.afc.error.AFC_error(msg, self.afc.function.in_print(), gcmd=gcmd)
             self.logger.debug(f"{traceback.format_exc()}")
         self.sync_print_time()
         return homed, move_distance, error

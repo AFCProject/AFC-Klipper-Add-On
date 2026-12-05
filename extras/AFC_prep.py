@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from extras.AFC import afc
-    from extras.AFC_lane import AFCLane
+    from extras.AFC_utils import AFCGcmd
 
 if TYPE_CHECKING:
     from extras.AFC import afc
@@ -58,12 +58,13 @@ class afcPrep:
             if not self.dis_unload_macro:
                 self.afc.function._rename(self.afc.BASE_UNLOAD_FILAMENT, self.afc.RENAMED_UNLOAD_FILAMENT, self.afc.cmd_TOOL_UNLOAD, self.afc.cmd_TOOL_UNLOAD_help)
 
-    def _td1_prep(self, overrall_status):
+    def _td1_prep(self, overrall_status, gcmd: AFCGcmd):
         '''
         Helper function to perform TD-1 data capture during PREP
 
         :prep overrall_status: Status of all the lanes, if error occurred during lane prep TD-1 data
                                will not be captured
+        :param gcmd: command context the capture is run through, if any
         '''
         capture_td1_data = self.get_td1_data and self.afc.td1_present
         any_td1_error = False
@@ -75,7 +76,7 @@ class afcPrep:
         # have selectors to make sure the selector is on the correct lane
         current_lane = self.afc.function.get_current_lane_obj()
         if current_lane is not None:
-            current_lane.unit_obj.select_lane(current_lane)
+            current_lane.unit_obj.select_lane(current_lane, gcmd=gcmd)
             if capture_td1_data:
                 self.logger.info("Cannot capture TD-1 data during PREP since toolhead is loaded")
         elif capture_td1_data:
@@ -89,7 +90,7 @@ class afcPrep:
                     for lane in self.afc.lanes.values():
                         if (lane.td1_device_id
                             and lane.load_state and lane.prep_state):
-                            return_status, msg = lane.get_td1_data()
+                            return_status, msg = lane.get_td1_data(gcmd=gcmd)
                             if not return_status:
                                 break
                     self.logger.info("Done capturing TD-1 data")
@@ -114,14 +115,15 @@ class afcPrep:
                 # there is actual data in this file as we do not want to overwrite and put
                 # users boxturtles into a weird state if prep continues.
                 self.afc.error.AFC_error(f"Error when trying to open and decode {self.afc.VarFile}.unit file.\n" + \
-                                          "Please fix file or delete if file is empty, then restart klipper.", False)
+                                          "Please fix file or delete if file is empty, then restart klipper.",
+                                          False, gcmd=gcmd)
                 self.logger.error("", traceback=f"{e}")
                 return
 
         else:
             error_string = 'Error: {}.unit file not found. Please check the path in the '.format(self.afc.VarFile)
             error_string += 'AFC.cfg file and make sure the file and path exists.'
-            self.afc.error.AFC_error(error_string, False)
+            self.afc.error.AFC_error(error_string, False, gcmd=gcmd)
 
         # check if Lane is supposed to be loaded in tool head from saved file
         for extruder in self.afc.tools.keys():
@@ -130,8 +132,8 @@ class afcPrep:
             if extruder_obj.on_shuttle():
                 # Calls ACTIVATE_EXTRUDER if current toolhead on shuttle is not the active extruder
                 if self.afc.function.get_current_extruder() != extruder_obj.th_extruder_name:
-                    self.afc.gcode.run_script_from_command(
-                        f"ACTIVATE_EXTRUDER EXTRUDER={extruder_obj.th_extruder_name}"
+                    self.afc.run_script(
+                        f"ACTIVATE_EXTRUDER EXTRUDER={extruder_obj.th_extruder_name}", gcmd=gcmd
                     )
             if 'system' in units and "extruders" in units["system"]:
                 # Check to see if lane_loaded is in dictionary and its not an empty string
@@ -139,6 +141,16 @@ class afcPrep:
                   'lane_loaded' in units["system"]["extruders"][extruder_obj.name] and \
                   units["system"]["extruders"][extruder_obj.name]['lane_loaded']:
                     extruder_obj.lane_loaded = units["system"]["extruders"][extruder_obj.name]['lane_loaded']
+
+            # Restore previous virtual tool_start sensor states (toolheads without a physical
+            # toolhead sensor), same vars-file pattern as the virtual bypass above
+            if getattr(extruder_obj, "tool_start", None) == "virtual":
+                virt_state = False
+                if "system" in units and "extruders" in units["system"]:
+                    virt_state = bool(units["system"]["extruders"]
+                                      .get(extruder_obj.name, {})
+                                      .get("virtual_tool_start", False))
+                extruder_obj.restore_virtual_tool_start(virt_state, gcmd=gcmd)
 
         self.afc.print_version(console_only=True)
         if self.afc.snapmaker_printer:
@@ -155,12 +167,21 @@ class afcPrep:
                 if cur_lane.name in units[cur_lane.unit]:
                     if 'spool_id' in units[cur_lane.unit][cur_lane.name]: cur_lane.spool_id = units[cur_lane.unit][cur_lane.name]['spool_id']
                     if self.afc.spoolman is not None and cur_lane.spool_id:
-                        self.afc.spool.set_spoolID(cur_lane, cur_lane.spool_id, save_vars=False)
+                        self.afc.spool.set_spoolID(cur_lane, cur_lane.spool_id, save_vars=False,
+                                                   gcmd=gcmd)
                     else:
                         if 'material' in units[cur_lane.unit][cur_lane.name]:
                             cur_lane.material = units[cur_lane.unit][cur_lane.name]['material']
                         if 'color' in units[cur_lane.unit][cur_lane.name]:
                             cur_lane.color = units[cur_lane.unit][cur_lane.name]['color']
+                        if 'multi_color_hexes' in units[cur_lane.unit][cur_lane.name]:
+                            cur_lane.multi_color = units[cur_lane.unit][cur_lane.name]['multi_color_hexes'] or []
+                        if 'color_mode' in units[cur_lane.unit][cur_lane.name]:
+                            cur_lane.color_mode = units[cur_lane.unit][cur_lane.name]['color_mode'] or ""
+                        if 'filament_name' in units[cur_lane.unit][cur_lane.name]:
+                            cur_lane.filament_name = units[cur_lane.unit][cur_lane.name]['filament_name']
+                        if 'spool_vendor' in units[cur_lane.unit][cur_lane.name]:
+                            cur_lane.spool_vendor = units[cur_lane.unit][cur_lane.name]['spool_vendor']
                         if 'weight' in units[cur_lane.unit][cur_lane.name]:
                             cur_lane.weight = units[cur_lane.unit][cur_lane.name]['weight']
                         if 'density' in units[cur_lane.unit][cur_lane.name]:
@@ -189,15 +210,30 @@ class afcPrep:
 
                     if 'runout_lane' in units[cur_lane.unit][cur_lane.name]: cur_lane.runout_lane = units[cur_lane.unit][cur_lane.name]['runout_lane']
                     if cur_lane.runout_lane == '' or cur_lane.runout_lane == 'NONE': cur_lane.runout_lane = None
-                    if 'map' in units[cur_lane.unit][cur_lane.name]: cur_lane.map = units[cur_lane.unit][cur_lane.name]['map']
+                    temp_map = units[cur_lane.unit][cur_lane.name].get('map', None)
+                    if temp_map:
+                        if isinstance(temp_map, str):
+                            cur_lane.map = temp_map.replace(" ", "").split(",")
+                        else:
+                            cur_lane.map = list(temp_map)
+                    cur_lane.current_map = units[cur_lane.unit][cur_lane.name].get("current_map", "")
+
                     if cur_lane.map != None:
-                        self.afc.tool_cmds[cur_lane.map] = cur_lane.name
+                        for map_str in cur_lane.map:
+                            # NONE is a special placeholder so that when assigning T(n) commands
+                            # lanes with NONE will not get one assigned to keep the T(n) macros from
+                            # growing over time with the new multi mapping update
+                            if map_str != "NONE":
+                                self.afc.tool_cmds[map_str] = cur_lane.name
                     # Check first for hub_loaded as this was the old name in software with version <= 1030
                     if 'hub_loaded' in units[cur_lane.unit][cur_lane.name]: lane.loaded_to_hub = units[cur_lane.unit][cur_lane.name]['hub_loaded']
                     # Check for loaded_to_hub as this is how its being saved version > 1030
                     if 'loaded_to_hub' in units[cur_lane.unit][cur_lane.name]: cur_lane.loaded_to_hub = units[cur_lane.unit][cur_lane.name]['loaded_to_hub']
                     if 'tool_loaded' in units[cur_lane.unit][cur_lane.name]: cur_lane.tool_loaded = units[cur_lane.unit][cur_lane.name]['tool_loaded']
                     if 'td1_data' in units[cur_lane.unit][cur_lane.name]: cur_lane.td1_data = units[cur_lane.unit][cur_lane.name]['td1_data']
+                    # Kept with a spool_id too: its Spoolman filament may have no orca_filament_id
+                    if 'filament_id' in units[cur_lane.unit][cur_lane.name]:
+                        cur_lane.filament_id = units[cur_lane.unit][cur_lane.name]['filament_id']
                     # Commenting out until there is better handling of this variable as it could cause someone to not be able to load their lane if klipper crashes
                     # if 'status' in units[cur_lane.unit][cur_lane.name]: cur_lane.status = units[cur_lane.unit][cur_lane.name]['status']
 
@@ -205,7 +241,7 @@ class afcPrep:
             try: cur_unit = self.afc.units[unit]
             except:
                 error_string = 'Error: {} Unit not found in  config section.'.format(unit)
-                self.afc.error.AFC_error(error_string, False)
+                self.afc.error.AFC_error(error_string, False, gcmd=gcmd)
                 return
             self.logger.info('{} {} Prepping lanes'.format(cur_unit.type, unit))
             lanes_for_first_hub = []
@@ -217,7 +253,8 @@ class afcPrep:
                     lanes_for_first_hub.append(lane.name)
                     hub_name = lane.hub_obj.fullname
 
-                if not cur_unit.system_Test(lane, self.delay, self.assignTcmd, self.enable):
+                if not cur_unit.system_Test(lane, self.delay, self.assignTcmd, self.enable,
+                                            gcmd=gcmd):
                     LaneCheck = False
             # Warn user if multiple hubs were found and hub was not assigned to unit/stepper
             if len(lanes_for_first_hub) != 0:
@@ -235,13 +272,13 @@ class afcPrep:
         except:
             pass
 
-        self._td1_prep(overrall_status)
+        self._td1_prep(overrall_status, gcmd=gcmd)
         # look up what current lane should be a call select lane, this is more for units that
         # have selectors to make sure the selector is on the correct lane
         current_lane = self.afc.function.get_current_lane_obj()
         if current_lane is not None:
-            current_lane.unit_obj.select_lane(current_lane, True)
-            current_lane.sync_to_extruder()
+            current_lane.unit_obj.select_lane(current_lane, gcmd=gcmd)
+            current_lane.sync_to_extruder(gcmd=gcmd)
 
         # Restore previous bypass state if virtual bypass is active
         bypass_name = "Bypass"
@@ -275,11 +312,7 @@ class afcPrep:
                                     "Please check your buffer switches or configuration.</span>".format(buffer_name))
 
         if self.afc.snapmaker_printer:
-            for extruder in self.afc.tools.values():
-                lane: AFCLane = extruder.lanes.get(extruder.lane_loaded, None)
-                if (lane
-                    and lane.tool_loaded):
-                    self.afc.spool.set_snapmaker_filament_params(lane)
+            self.afc.spool.snapmaker_sync_cb()
 
         # Verifying that user has macro positions set correctly for enabled park, cut, etc macros
         error_str = self.afc.verify_macro_positions()

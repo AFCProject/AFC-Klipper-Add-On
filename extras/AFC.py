@@ -4,12 +4,17 @@
 #
 from __future__ import annotations
 
+import os
 import json
 import re
 import traceback
 import inspect
+import threading
+import chelper
+
 from enum import Enum
 from functools import cached_property
+from queue import Queue
 from configfile import error
 from klippy import Printer
 
@@ -19,6 +24,7 @@ if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from gcode import GCodeDispatch, GCodeCommand
     from extras.gcode_move import GCodeMove
+    from extras.homing import PrinterHoming
     from extras.AFC_lane import AFCLane
     from extras.AFC_extruder import AFCExtruder
     from extras.AFC_functions import afcFunction
@@ -26,6 +32,8 @@ if TYPE_CHECKING:
     from extras.AFC_spool import AFCSpool
     from extras.AFC_error import afcError
     from extras.AFC_stepper import AFCExtruderStepper
+    from extras.AFC_unit import afcUnit
+    from extras.AFC_utils import AFCGcmd
 
 ERROR_STR = "Error trying to import {import_lib}, please rerun install-afc.sh script in your AFC-Klipper-Add-On directory then restart klipper\n\n{trace}"
 
@@ -45,13 +53,14 @@ try:
     )
 except: raise error(ERROR_STR.format(import_lib="AFC_functions", trace=traceback.format_exc()))
 
-try: from extras.AFC_utils import add_filament_switch, AFC_moonraker, AFC_PrintFileMetaData
+try: from extras.AFC_utils import (add_filament_switch, AFC_moonraker, AFC_PrintFileMetaData,
+                                  get_led_color)
 except: raise error(ERROR_STR.format(import_lib="AFC_utils", trace=traceback.format_exc()))
 
 try: from extras.AFC_stats import AFCStats
 except: raise error(ERROR_STR.format(import_lib="AFC_stats", trace=traceback.format_exc()))
 
-AFC_VERSION="1.2.0"
+AFC_VERSION="1.3.0"
 
 # Class for holding different states so its clear what all valid states are
 class State(str, Enum):
@@ -76,6 +85,7 @@ def load_config(config):
     return afc(config)
 
 class afc:
+    class sentinel: pass
     def __init__(self, config: ConfigWrapper):
         self.config  = config
         self.printer = config.get_printer()
@@ -83,21 +93,30 @@ class afc:
         self.webhooks = self.printer.load_object(config, 'webhooks')
         self.printer.register_event_handler("klippy:connect",self.handle_connect)
         self.printer.register_event_handler("klippy:ready", self.handle_ready)
+        self.printer.register_event_handler("klippy:disconnect", self.join_threads)
         self.logger  = AFC_logger(self.printer, self)
 
+        self.function: afcFunction = self.printer.load_object(config, 'AFC_functions')
         self.spool: AFCSpool = self.printer.load_object(config, 'AFC_spool')
         self.error: afcError = self.printer.load_object(config, 'AFC_error')
 
-        self.function: afcFunction   = self.printer.load_object(config, 'AFC_functions')
         self.function.afc = self
         self.function.logger = self.logger
         self.gcode: GCodeDispatch = self.printer.load_object(config, 'gcode')
+        # Newer Kalico's run_script_from_command takes a gcmd and validates the
+        # mutex itself instead of racing; older Kalico/mainline Klipper don't.
+        try:
+            params = inspect.signature(self.gcode.run_script_from_command).parameters
+            self._rsfc_accepts_gcmd = "gcmd" in params
+        except (TypeError, ValueError):
+            self._rsfc_accepts_gcmd = False
 
         # Registering stepper callback so that mux macro can be set properly with valid lane names
         self.printer.register_event_handler("afc_stepper:register_macros",self.register_lane_macros)
         # Registering for sdcard reset file so that error_state can be reset when starting a print
         self.printer.register_event_handler("virtual_sdcard:reset_file", self._reset_file_callback)
-        self.printer.register_event_handler("extruder:activate_extruder", self.function.handle_activate_extruder)
+        self.printer.register_event_handler("extruder:activate_extruder",
+                                            self.function.handle_activate_extruder_cb)
         # Registering webhooks endpoint for <ip_address>/printer/afc/status
         self.webhooks.register_endpoint("afc/status", self._webhooks_status)
 
@@ -109,17 +128,19 @@ class afc:
         self.spoolman           = None
         self.moonraker: Optional[AFC_moonraker] = None
         self.print_data_metadata : Optional[AFC_PrintFileMetaData] = None
+        self.afc_stats: Optional[AFCStats] = None
         self.td1_defined        = False
         self._td1_present       = False
         self._last_td1_query:float    = 0
         self.lane_data_enabled  = False
         self.prep_done          = False         # Variable used to hold of save_vars function from saving too early and overriding save before prep can be ran
+        self.last_prep_activity_time = 0.0  # eventtime of the last PREP edge on any lane
         self.in_print_timer     = None
         self.activate_cb_done = True
         self.db_backup          = False
 
         # Objects for everything configured for AFC
-        self.units      = {}
+        self.units: Dict[str, afcUnit] = {}
         self.tools: Dict[str, AFCExtruder] = {}
         self.lanes: Dict[str, Union[AFCLane, AFCExtruderStepper]] = {}
         self.hubs       = {}
@@ -134,6 +155,7 @@ class afc:
         self.number_of_toolchanges  = 0
         self.current_toolchange     = 0
         self.print_tool_temperatures: List[int] = []
+        self.active_led_effects: List[str] = []
 
         # tool position when tool change was requested
         self.change_tool_pos = None
@@ -158,6 +180,15 @@ class afc:
         self.unit_order_list        = config.get('unit_order_list','')
         self.VarFile                = config.get('VarFile','../printer_data/config/AFC/AFC.var')# Path to the variables file for AFC configuration.
         self.cfgloc                 = self._remove_after_last(self.VarFile,"/")
+
+        # save_vars() only builds the state dict on the reactor thread; the actual file
+        # write happens on this background thread so a slow disk can't stall Klipper.
+        # A single worker is created rather than a thread per call to keep writes ordered.
+        self._var_write_thread_wait = True
+        self._var_write_queue: Queue = Queue()
+        self._var_write_thread = threading.Thread(target=self._var_write_worker, daemon=True,
+                                                  name="afc_save_vars")
+        self._var_write_thread.start()
         self.default_material_temps = config.getlists("default_material_temps",
                                                       ("default: 235", "PLA:210", "PETG:235", "ABS:235", "ASA:235"))# Default temperature to set extruder when loading/unloading lanes. Material needs to be either manually set or uses material from spoolman if extruder temp is not set in spoolman.
         self.default_material_temps = list(self.default_material_temps) if self.default_material_temps is not None else None
@@ -169,8 +200,11 @@ class afc:
         self.temp_wait_tolerance    = config.getfloat("temp_wait_tolerance", 5.0)         # Temperature tolerance in degrees Celsius for wait commands like M109
 
         self.disable_weight_check   = config.getboolean("disable_weight_check", False) # Set to True to disable weight check when loading filament into lane/toolhead
-        self.disable_ooze_check     = config.getboolean("disable_ooze_check", False) # Disable ooze check for lanes being on the same extruder in M104/M109 commands
+        self.disable_ooze_check     = config.getboolean("disable_ooze_check", True) # Disable ooze check for lanes being on the same extruder in M104/M109 commands
         self.disable_print_temp_check = config.getboolean("disable_print_temp_check", False) # Disables print temperature check when swapping lanes while printing
+        # Snapmaker-only: above MAX_UNATTENDED_MAPPING_CHANGES, prompt the user to pick a lane
+        # per T(n) instead of cancelling the print.
+        self.u1_outside_map_enable = config.getboolean("u1_outside_map_enable", False)
 
         # Auto spool switch settings
         self.auto_spool_switch: bool              = config.getboolean("auto_spool_switch", False)                    # Trigger spool switch based on remaining filament weight
@@ -182,20 +216,20 @@ class afc:
         # led_name is not used, either use or needs to be removed, removing this would break everyone's config as well
         self.led_name               = config.get('led_name',None)
         self.led_off                = "0,0,0,0"
-        self.led_fault              = config.get('led_fault','1,0,0,0')                # LED color to set when faults occur in lane
-        self.led_ready              = config.get('led_ready','0,0.8,0,0')                # LED color to set when lane is ready
-        self.led_not_ready          = config.get('led_not_ready','1,0,0,0')            # LED color to set when lane not ready
-        self.led_loading            = config.get('led_loading','1,1,1,0')              # LED color to set when lane is loading
-        self.led_prep_loaded        = config.get('led_loading','1,1,1,0')              # LED color to set when lane is loaded
-        self.led_unloading          = config.get('led_unloading','1,1,.5,0')           # LED color to set when lane is unloading
-        self.led_tool_loaded        = config.get('led_tool_loaded','0,0,1,0')          # LED color to set when lane is loaded into tool
-        self.led_tool_loaded_idle   = config.get('led_tool_loaded_idle','0.4,0.4,0,0') # LED color to set when lane is loaded into tool and idle
-        self.led_tool_unloaded      = config.get('led_tool_unloaded', '1,0,0,0')       # LED color to set when lanes extruder is unloaded
-        self.led_buffer_advancing   = config.get('led_buffer_advancing','0,0,1,0')     # LED color to set when buffer is advancing
-        self.led_buffer_trailing    = config.get('led_buffer_trailing','0,1,0,0')      # LED color to set when buffer is trailing
-        self.led_buffer_neutral     = config.get('led_buffer_neutral', "1,1,1,1")
-        self.led_buffer_disabled    = config.get('led_buffer_disable', '0,0,0,0.25')   # LED color to set when buffer is disabled
-        self.led_spool_illum        = config.get('led_spool_illuminate', "1,1,1,1")    # LED color to illuminate under spool
+        self.led_fault              = get_led_color(config, 'led_fault','1,0,0,0')                # LED color to set when faults occur in lane
+        self.led_ready              = get_led_color(config, 'led_ready','0,0.8,0,0')              # LED color to set when lane is ready
+        self.led_not_ready          = get_led_color(config, 'led_not_ready','1,0,0,0')            # LED color to set when lane not ready
+        self.led_loading            = get_led_color(config, 'led_loading','1,1,1,0')              # LED color to set when lane is loading
+        self.led_prep_loaded        = get_led_color(config, 'led_loading','1,1,1,0')              # LED color to set when lane is loaded
+        self.led_unloading          = get_led_color(config, 'led_unloading','1,1,.5,0')           # LED color to set when lane is unloading
+        self.led_tool_loaded        = get_led_color(config, 'led_tool_loaded','0,0,1,0')          # LED color to set when lane is loaded into tool
+        self.led_tool_loaded_idle   = get_led_color(config, 'led_tool_loaded_idle','0.4,0.4,0,0') # LED color to set when lane is loaded into tool and idle
+        self.led_tool_unloaded      = get_led_color(config, 'led_tool_unloaded', '1,0,0,0')       # LED color to set when lanes extruder is unloaded
+        self.led_buffer_advancing   = get_led_color(config, 'led_buffer_advancing','0,0,1,0')     # LED color to set when buffer is advancing
+        self.led_buffer_trailing    = get_led_color(config, 'led_buffer_trailing','0,1,0,0')      # LED color to set when buffer is trailing
+        self.led_buffer_neutral     = get_led_color(config, 'led_buffer_neutral', "1,1,1,1")      # LED color to set when the buffer is neutral
+        self.led_buffer_disabled    = get_led_color(config, 'led_buffer_disable', '0,0,0,0.25')   # LED color to set when buffer is disabled
+        self.led_spool_illum        = get_led_color(config, 'led_spool_illuminate', "1,1,1,1")    # LED color to illuminate under spool
 
         # TOOL Cutting Settings
         self.tool                   = ''
@@ -252,7 +286,7 @@ class afc:
         self.z_hop                  = config.getfloat("z_hop", 0)                   # Height to move up before and after a tool change completes
         self.xy_resume              = config.getboolean("xy_resume", False)         # Need description or remove as this is currently an unused variable
         self.resume_speed           = config.getfloat("resume_speed", self.speed)   # Speed mm/s of resume move. Set to 0 to use gcode speed
-        self.error_timeout          = config.getfloat("error_timeout", 36000)      # Timeout in seconds to pause before erroring out when AFC is in error state
+        self.error_timeout: float   = config.getfloat("error_timeout", 36000)      # Timeout in seconds to pause before erroring out when AFC is in error state
         self.resume_z_speed         = config.getfloat("resume_z_speed", self.speed) # Speed mm/s of resume move in Z. Set to 0 to use gcode speed
 
         self.global_print_current   = config.getfloat("global_print_current", None) # Global variable to set steppers current to a specified current when printing. Going lower than 0.6 may result in TurtleNeck buffer's not working correctly
@@ -282,12 +316,15 @@ class afc:
         self.enable_tool_runout     = config.getboolean("enable_tool_runout",   True)
         self.enable_runout_in_bypass = config.getboolean("enable_runout_in_bypass", False)
         self.debounce_delay         = config.getfloat("debounce_delay",         0.)
+        self.standalone_auto_load_unload = config.getboolean("standalone_auto_load_unload", True)
 
         self.td1_when_loaded        = config.getboolean("capture_td1_when_loaded", False)
         self.debug                  = config.getboolean('debug', False)             # Setting to True turns on more debugging to show on console
         self.log_frame_data         = config.getboolean('log_frame_data', True)
         self.testing                = config.getboolean('testing', False)           # Set to true for testing only so that failure states can be tested without stats being reset
+        self.enable_multiple_mapping = config.getboolean("enable_multiple_mapping",False)
         self.manual_home_has_probe_pos_param: bool = False
+        self.manual_home_requires_gcmd: bool = False
 
         # Klippy debuginput start_args can only be passed in when doing tests, this way AFC
         # knows if its running on a printer or a klippy test. This way we can bypass some
@@ -334,6 +371,7 @@ class afc:
                                         self.cmd_UNSET_LANE_LOADED_help)
         self.function.register_commands(self.show_macros, 'AFC_RESET_STATS', self.cmd_AFC_RESET_STATS,
                                         self.cmd_AFC_RESET_STATS_help, self.cmd_AFC_RESET_STATS_options)
+        self.spool.register_commands(self)
 
     @property
     def current(self):
@@ -399,8 +437,10 @@ class afc:
         """
 
         try:
-            self.moonraker = AFC_moonraker( self.moonraker_host, self.moonraker_port, self.logger )
-            if not self.moonraker.wait_for_moonraker( toolhead=self.toolhead, timeout=self.moonraker_connect_to ):
+            self.moonraker = AFC_moonraker(self.moonraker_host, self.moonraker_port, self.logger,
+                                           self.reactor)
+            if not self.moonraker.wait_for_moonraker(toolhead=self.toolhead,
+                                                     timeout=self.moonraker_connect_to):
                 return False
 
             # Remove current lane_data from database before pushing data back up so that
@@ -435,14 +475,10 @@ class afc:
         self.idle       = self.printer.lookup_object('idle_timeout')
         self.gcode_move: GCodeMove = self.printer.lookup_object('gcode_move')
 
-        # Looking up to see if manual_home has probe_pos, this is to make AFC work with klipper
-        # starting with new homing update git hash(57c2e0c960f8e25f56a66ba3a1e90e124f207001)
-        phoming = self.printer.lookup_object('homing')
-        try:
-            phoming_sig = inspect.signature(phoming.manual_home)
-            self.manual_home_has_probe_pos_param = True if "probe_pos" in phoming_sig.parameters.keys() else False
-        except:
-            pass
+        # Inspect manual_home's signature to detect optional/required parameters added
+        # by different Klipper/Kalico forks, so AFC passes the right keyword arguments.
+        phoming: PrinterHoming = self.printer.lookup_object('homing')
+        self._detect_manual_home_signature(phoming)
 
         # Check if hardware bypass is configured, if not create a virtual bypass sensor
         try:
@@ -469,6 +505,24 @@ class afc:
         self._rename_macros()
 
         self.current_state = State.IDLE
+
+    def _detect_manual_home_signature(self, phoming: PrinterHoming) -> None:
+        """
+        Inspect `manual_home`'s signature to detect optional/required parameters
+        added by different Klipper/Kalico forks, so AFC passes the right keyword
+        arguments when calling it. `probe_pos` was added by upstream Klipper's
+        probing-context homing update (git hash 57c2e0c), while Kalico PR #1052
+        made `gcmd` a required parameter so nested gcode contexts can be tracked.
+
+        :param phoming: the printer's `homing` object.
+        """
+        try:
+            sig_params = inspect.signature(phoming.manual_home).parameters
+        except (TypeError, ValueError):
+            return
+        self.manual_home_has_probe_pos_param = "probe_pos" in sig_params
+        self.manual_home_requires_gcmd = ("gcmd" in sig_params
+                                          and sig_params["gcmd"].default is inspect.Parameter.empty)
 
     def handle_ready(self):
         """
@@ -619,7 +673,7 @@ class afc:
         """
         self.in_print_timer = self.reactor.register_timer( self.in_print_reactor_timer, self.reactor.monotonic() + 5 )
         self.error.reset_failure()
-        self.gcode.run_script_from_command("CLEAR_PAUSE")
+        self.run_script('CLEAR_PAUSE', gcmd="sub_command")
         self.number_of_toolchanges = 0
         self.current_toolchange    = -1
         self.print_tool_temperatures = []
@@ -631,7 +685,14 @@ class afc:
         """
         Print timer callback to check if printer is currently in a print. If printer is in a print,
         current filename is looked up and metadata is pulled from moonraker to get total filament change
-        count and per-tool temperatures. Once this is done timer callback is stopped and unregistered.
+        count and per-tool temperatures. Also resyncs AFC's T(n) mapping from snapmaker's
+        print_task_config, which does nothing on non-snapmaker printers. This runs here rather than
+        off a print-start event so the printer has time to finish updating its own state first.
+
+        Metadata is fetched asynchronously since this reactor timer runs while printing and shouldn't
+        block on the HTTP round trip to moonraker. _finish_print_start runs once it's ready
+        (or immediately if there's no moonraker to query). Once this is done timer callback is
+        stopped and unregistered.
         """
         # Remove timer from reactor
         self.reactor.unregister_timer(self.in_print_timer)
@@ -642,20 +703,37 @@ class afc:
             self.number_of_toolchanges = 0
             if (self.moonraker is not None
                 and self.print_data_metadata):
-                self.print_data_metadata.filename = print_filename
-                self.number_of_toolchanges = self.print_data_metadata.tool_change_count
-                self.print_tool_temperatures = self.print_data_metadata.tool_temperatures
-            self.current_toolchange     = -1 # Reset
-            self.logger.info("Total number of toolchanges set to {}".format(self.number_of_toolchanges))
-
-            # Get current lane and update position to reset fault detection as sometimes
-            # purging in PRINT_START can lead to false positive detections
-            current_lane = self.function.get_current_lane_obj()
-            if current_lane:
-                if current_lane.buffer_obj is not None:
-                    current_lane.buffer_obj.update_filament_error_pos()
+                self.print_data_metadata.query_filename(print_filename,
+                                                        on_fetched=self._finish_print_start)
+            else:
+                self._finish_print_start()
+            self.spool.resync_afc_mapping_from_extruder_map_table(gcmd="force_acquire")
 
         return self.reactor.NEVER
+
+    def _finish_print_start(self) -> None:
+        """
+        Completes print-start moonraker file metadata query: applies the toolchange count and
+        per-tool temperatures cached by print_data_metadata (if a query was made). Resets
+        current_toolchange, and resets the current lane's fault-detection position.
+
+        Runs either immediately from in_print_reactor_timer (no moonraker/print_data_metadata to
+        query) or from the completion callback once print_data_metadata.query_filename()
+        finishes fetching metadata.
+        """
+        if (self.moonraker is not None
+            and self.print_data_metadata):
+            self.number_of_toolchanges = self.print_data_metadata.tool_change_count
+            self.print_tool_temperatures = self.print_data_metadata.tool_temperatures
+        self.current_toolchange     = -1 # Reset
+        self.logger.info("Total number of toolchanges set to {}".format(self.number_of_toolchanges))
+
+        # Get current lane and update position to reset fault detection as sometimes
+        # purging in PRINT_START can lead to false positive detections
+        current_lane = self.function.get_current_lane_obj()
+        if current_lane:
+            if current_lane.buffer_obj is not None:
+                current_lane.buffer_obj.update_filament_error_pos()
 
     def _get_default_material_temps(self, cur_lane):
         """
@@ -680,6 +758,7 @@ class afc:
         # material-specific temp
         using_min_value = True
         if (cur_lane.extruder_temp is not None
+            and cur_lane.extruder_temp > 0  # Keep 0 unset if min_extrude_temp is configured below zero.
             and cur_lane.extruder_temp > self.heater.min_extrude_temp):
             temp_value = cur_lane.extruder_temp
             using_min_value = False
@@ -725,15 +804,21 @@ class afc:
             using_min_value = False
             target_temp = None
             try:
-                # cur_lane.map is expected to be the tool number as "T<n>" (e.g. "T3"),
+                # cur_lane.current_map is expected to be the tool number as "T<n>" (e.g. "T3"),
                 # used here as the index into print_tool_temperatures from the sliced
                 # file's metadata. Custom user-assigned maps may not follow this format.
-                idx = int(str(cur_lane.map).lstrip("T"))
+                idx = int(str(cur_lane.current_map).lstrip("T"))
                 if idx < 0: raise ValueError("Negative tool index")
                 target_temp = self.print_tool_temperatures[idx]
-            except (ValueError, IndexError, TypeError, AttributeError) as e:
-                # Logging lane.name/e rather than cur_lane.map here: if the error came from
-                # resolving cur_lane.map itself, referencing it again would raise the same error.
+            except IndexError as e:
+                self.logger.info(
+                    f"Could not resolve print_tool_temperatures index for lane {cur_lane.name}: "
+                    f"{e}. Falling back to AFC lane temperature"
+                )
+                target_temp, using_min_value = self._get_default_material_temps(cur_lane)
+            except (ValueError, TypeError, AttributeError) as e:
+                # Logging lane.name/e rather than cur_lane.current_map here: if the error came from
+                # resolving cur_lane.current_map itself, referencing it again would raise the same error.
                 self.logger.info(
                     f"Could not resolve print_tool_temperatures index for lane {cur_lane.name}: {e}"
                 )
@@ -816,7 +901,28 @@ class afc:
             pheaters.set_temperature(temp_state["extruder"].get_heater(), temp_state["target_temp"], wait=False)
             self.logger.info(f"Restoring extruder temperature to {temp_state['target_temp']} for {temp_state['extruder'].name}")
         except Exception:
-            self.logger.debug("Unable to restore extruder temperature", exc_info=True)
+            self.logger.debug("Unable to restore extruder temperature")
+
+    def _set_display_status(self, variable: str, value: bool, gcmd: AFCGcmd) -> None:
+        """
+        Best-effort notification of a display status change during tool-change
+        actions (e.g. pushing new filament into the toolhead, retracting it back
+        out). Calls the user-defined _AFC_DISPLAY_STATUS macro (if any) with the
+        changed variable/value as params, letting any display integration (KNOMI
+        or otherwise) decide what to do with it. No-ops silently if the user
+        hasn't defined that macro, since this is purely cosmetic and must never
+        affect the actual load/unload sequence.
+
+        :param variable: Name of the status variable that changed
+        :param value: True/False the variable changed to
+        :param gcmd: command context to run the macro through, if any
+        """
+        if 'gcode_macro _AFC_DISPLAY_STATUS' in self.printer.objects:
+            try:
+                self.run_script(
+                    f"_AFC_DISPLAY_STATUS VARIABLE={variable} VALUE={value}", gcmd=gcmd)
+            except Exception:
+                self.logger.debug("_AFC_DISPLAY_STATUS macro raised an error")
 
     def _set_quiet_mode(self, val):
         """
@@ -879,28 +985,65 @@ class afc:
 
         return bypass_state
 
-    def _check_bypass(self, unload=False):
+    def _check_bypass(self, unload: bool=False, *, gcmd: AFCGcmd) -> bool:
         """
         Helper function that checks if bypass has filament loaded
 
         :param unload: Set True if user is trying to unload, when set to True and filament is loaded AFC runs users renamed stock UNLOAD_FILAMENT macro
-        :return        Returns true if filament is present in sensor
+        :param gcmd: command context to run the unload macro through, if any
+        :return bool: Returns true if filament is present in sensor
         """
         try:
             if self.get_bypass_state():
                 if unload:
                     self.logger.info("Bypass detected, calling manual unload filament routine")
-                    self.gcode.run_script_from_command(self.RENAMED_UNLOAD_FILAMENT)
+                    self._set_display_status('retraction', True, gcmd=gcmd)
+                    try:
+                        self.run_script(self.RENAMED_UNLOAD_FILAMENT, gcmd=gcmd)
+                    finally:
+                        self._set_display_status('retraction', False, gcmd=gcmd)
                     self.logger.info("Filament unloaded")
                 else:
                     msg = "Filament loaded in bypass, not doing tool load"
                     # If printing report as error, only pause if in a print and bypass_pause variable is True
                     self.error.AFC_error(msg, pause=(self.function.in_print() and self.bypass_pause),
-                                         stack_name=inspect.currentframe().f_back.f_code.co_name)
+                                         stack_name=inspect.currentframe().f_back.f_code.co_name,
+                                         gcmd=gcmd)
                 return True
         except:
             pass
         return False
+
+    def run_script(self, script: str, gcmd: AFCGcmd) -> None:
+        """
+        Run a gcode script, acquiring the gcode mutex only if not already held.
+
+        :param script: gcode script to run
+        :param gcmd: command context the script is run through: a real gcmd, `"callback"` for a true
+            async context with no mutex held (hardware/sensor callbacks, reactor timers, deferred
+            completion callbacks), `"sub_command"` for an event handler fired synchronously from
+            inside another command's own gcode context (which can't release the mutex until this
+            call stack returns to it), or `"force_acquire"`, same as `"callback"` but always run
+            through `gcode.run_script()` regardless of Kalico's capabilities
+        """
+        if gcmd == "sub_command":
+            # The caller guarantees the mutex is already held by its own
+            # enclosing synchronous command context.
+            self.gcode.run_script_from_command(script)
+        elif (self._rsfc_accepts_gcmd
+              or gcmd == "force_acquire"):
+            # force_acquire always takes this branch, even on older Kalico/Klipper, since it must
+            # never fall back to run_script_from_command() below.
+            if (gcmd == "callback"
+                or gcmd == "force_acquire"):
+                # run_script_from_command() with no gcmd would create a legacy g-code context on new
+                # Kalico; a later recursive run_script call through that context hits the mutex
+                # error again.
+                self.gcode.run_script(script)
+            else:
+                gcmd.run_script(script)
+        else:
+            self.gcode.run_script_from_command(script)
 
     cmd_AFC_TOGGLE_MACRO_help = "Enable/disable TOOL_CUT/PARK/POOP/KICK/WIPE/FORM_TIP macros"
     cmd_AFC_TOGGLE_MACRO_options = {"TOOL_CUT": {"type": "int", "default": 0},
@@ -975,7 +1118,7 @@ class afc:
         UNSET_LANE_LOADED
         ```
         """
-        self.function.unset_lane_loaded()
+        self.function.unset_lane_loaded(gcmd)
 
     cmd_SET_AFC_TOOLCHANGES_help = "Sets number of toolchanges for AFC to keep track of"
     def cmd_SET_AFC_TOOLCHANGES(self, gcmd):
@@ -1036,13 +1179,14 @@ class afc:
         """
         force = gcmd.get_int('FORCE', 0) == 1
         if self.function.is_printing() and not force:
-            self.error.AFC_error("Cannot move lane while printer is printing", pause=False)
+            self.error.AFC_error("Cannot move lane while printer is printing",
+                                 pause=False, gcmd=gcmd)
             return
         lane = gcmd.get('LANE', None)
         distance = gcmd.get_float('DISTANCE', 0)
 
         if distance == 0:
-            self.error.AFC_error("Distance to move cannot be zero", pause=False)
+            self.error.AFC_error("Distance to move cannot be zero", pause=False, gcmd=gcmd)
             return
 
         if lane not in self.lanes:
@@ -1054,13 +1198,13 @@ class afc:
         speed_mode = SpeedMode.SHORT
         if abs(distance) >= 200: speed_mode = SpeedMode.LONG
 
-        cur_lane.set_load_current() # Making current is set correctly when doing lane moves
-        cur_lane.move_advanced(distance, speed_mode, assist_active = AssistActive.YES)
+        cur_lane.set_load_current(gcmd=gcmd) # Making current is set correctly when doing lane moves
+        cur_lane.move_advanced(distance, speed_mode, assist_active = AssistActive.YES, gcmd=gcmd)
         cur_lane.do_enable(False)
         self.current_state = State.IDLE
-        cur_lane.unit_obj.return_to_home()
+        cur_lane.unit_obj.return_to_home(gcmd=gcmd)
         # Put CAM back to lane if it is loaded to the toolhead
-        self.function.select_loaded_lane()
+        self.function.select_loaded_lane(gcmd=gcmd)
 
     def _get_resume_speed(self):
         """
@@ -1121,6 +1265,13 @@ class afc:
         Only save previous location on the first toolchange call to keep an error state from
         overwriting the location
         """
+        if not self.function.is_homed(for_move=True):
+            self.function.log_toolhead_pos(
+                f"Not Saving unhomed position, Error State: {self.error_state}, "
+                f"Is Paused {self.function.is_paused()}, Position_saved {self.position_saved}, "
+                f"in toolchange: {self.in_toolchange}, POS: "
+            )
+            return
         if not self.in_toolchange:
             if (not self.error_state
                 and not self.function.is_paused()
@@ -1166,6 +1317,15 @@ class afc:
 
         :param move_z_first: Enable to move z before moving x,y
         """
+        # Only restore position if a valid position was saved, otherwise just return
+        if not self.position_saved:
+            self.function.log_toolhead_pos(
+                f"Not restoring position, Error State: {self.error_state}, "
+                f"Is Paused {self.function.is_paused()}, Position_saved {self.position_saved}, "
+                f"in toolchange: {self.in_toolchange}, POS: "
+            )
+            return
+
         # Only rounded for the log message below, restore logic below uses full precision
         msg = f"Restoring Position {round_floats(self.last_toolhead_position)}"
         msg += f" Base position: {round_floats(self.base_position)}"
@@ -1248,13 +1408,78 @@ class afc:
             cur_extruder = self.tools[extrude]
             str["system"]["extruders"][cur_extruder.name]={}
             str["system"]["extruders"][cur_extruder.name]['lane_loaded'] = cur_extruder.lane_loaded
+            if getattr(cur_extruder, "tool_start", None) == "virtual":
+                extruder_entry = str["system"]["extruders"][cur_extruder.name]
+                extruder_entry['virtual_tool_start'] = bool(cur_extruder.tool_start_state)
 
+        # Handing off to the background writer thread so a slow disk doesn't
+        # block the reactor; queue.put_nowait never blocks the caller here
+        self._var_write_queue.put_nowait(str)
+
+    def join_threads(self) -> None:
+        """
+        Method is called when a klipper:disconnect happens so that all threads can be cleaned up
+        correctly
+        """
+        self._var_write_queue.put_nowait(self.sentinel)
+        self._var_write_thread_wait = False
+        self._var_write_thread.join()
+        if self.moonraker is not None:
+            self.moonraker.join_thread()
+
+    def _var_write_worker(self) -> None:
+        """
+        Background thread loop that pulls queued save_vars() values and
+        writes them to VarFile.unit file in the order they were queued. Runs for
+        the life of the process (daemon thread) so it needs no explicit shutdown.
+        """
         try:
-            with open(self.VarFile+ '.unit', 'w') as f:
-                f.write(json.dumps(str, indent=4))
+            thread_name = threading.current_thread().name
+            chelper.get_ffi()[1].set_thread_name(thread_name.encode("utf-8"))
+        except:
+            pass
+
+        while self._var_write_thread_wait:
+            data = self._var_write_queue.get()
+            if data is self.sentinel:
+                return
+            self._write_vars_snapshot(data)
+
+    def _write_vars_snapshot(self, data: dict) -> None:
+        """
+        Writes a single save_vars() values to VarFile.unit. Called from the
+        background writer thread, so a slow disk only blocks that thread and
+        not the reactor.
+
+        :param data: Dictionary of lane/unit/system state to write to VarFile.unit
+        """
+        try:
+            # Writing to temp directory first and them renaming to correct file so that a file
+            # does not get half written if klipper decides to crash in the middle of AFC writing
+            # to file.
+            target_file = self.VarFile + '.unit'
+            temp_path = target_file + ".tmp"
+            with open(temp_path, 'w') as f:
+                f.write(json.dumps(data, indent=4))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_path, target_file)
         except Exception as e:
-            self.logger.error("Error happened when trying to save variables, check AFC.log for error")
-            self.logger.debug(f"Error:{e}\n{traceback.format_exc()}", only_debug=True)
+            err = f"Error:{e}\n{traceback.format_exc()}"
+            # Push back onto the reactor thread before logging: AFC_logger
+            # touches gcode/webhooks state that isn't safe to call from here
+            self.reactor.register_async_callback(
+                lambda et, err=err: self._log_save_vars_error(err))
+
+    def _log_save_vars_error(self, err: str) -> None:
+        """
+        Logs a save_vars file-write failure. Called back on the reactor thread
+        via register_async_callback since the write happens on a background thread.
+
+        :param err: Formatted error/traceback string to log
+        """
+        self.logger.error("Error happened when trying to save variables, check AFC.log for error")
+        self.logger.debug(err, only_debug=True)
 
     # HUB COMMANDS
     cmd_HUB_LOAD_help = "Load lane into hub"
@@ -1275,7 +1500,8 @@ class afc:
         """
         # TODO: Add a check to make sure hub is not already loaded
         if self.function.is_printing():
-            self.error.AFC_error("Cannot load lane to hub while printer is printing", pause=False)
+            self.error.AFC_error("Cannot load lane to hub while printer is printing",
+                                 pause=False, gcmd=gcmd)
             return
 
         lane = gcmd.get('LANE', None)
@@ -1292,30 +1518,30 @@ class afc:
                 cur_lane.move_to(cur_hub.move_dis, SpeedMode.SHORT,
                                  endstop=cur_lane.load_es,
                                  assist_active=AssistActive.DYNAMIC,
-                                 use_homing=self.homing_enabled)
+                                 use_homing=self.homing_enabled, gcmd=gcmd)
 
         if not cur_lane.loaded_to_hub:
             dist_to_hub = cur_lane.dist_hub
             if self.homing_enabled:
                 dist_to_hub = cur_lane.dist_hub + cur_hub.move_dis
             cur_lane.unit_obj.move_to_hub(cur_lane, dist_to_hub, MoveDirection.POS,
-                                          self.homing_enabled)
+                                          self.homing_enabled, gcmd=gcmd)
 
         while not cur_hub.state:
             # TODO: add timout routine here
             cur_lane.unit_obj.move_to_hub(cur_lane, cur_hub.move_dis, MoveDirection.POS,
-                                          self.homing_enabled)
+                                          self.homing_enabled, gcmd=gcmd)
 
         cur_lane.move_to(cur_hub.hub_clear_move_dis*MoveDirection.NEG, SpeedMode.HUB,
-                         assist_active=AssistActive.YES, use_homing=False)
+                         assist_active=AssistActive.YES, use_homing=False, gcmd=gcmd)
 
         cur_lane.status = AFCLaneState.NONE
         cur_lane.do_enable(False)
         cur_lane.loaded_to_hub = True
         self.save_vars()
-        cur_lane.unit_obj.return_to_home()
+        cur_lane.unit_obj.return_to_home(gcmd=gcmd)
         # Put CAM back to lane if its loaded to toolhead
-        self.function.select_loaded_lane()
+        self.function.select_loaded_lane(gcmd=gcmd)
 
     cmd_LANE_UNLOAD_help = "Unload lane from extruder"
     def cmd_LANE_UNLOAD(self, gcmd):
@@ -1335,7 +1561,8 @@ class afc:
 
         """
         if self.function.is_printing():
-            self.error.AFC_error("Cannot eject lane while printer is printing", pause=False)
+            self.error.AFC_error("Cannot eject lane while printer is printing",
+                                 pause=False, gcmd=gcmd)
             return
 
         lane = gcmd.get('LANE', None)
@@ -1343,9 +1570,19 @@ class afc:
             self.logger.info('{} Unknown'.format(lane))
             return
         cur_lane = self.lanes[lane]
-        self.LANE_UNLOAD( cur_lane )
+        self.LANE_UNLOAD( cur_lane, gcmd=gcmd )
 
-    def LANE_UNLOAD(self, cur_lane: AFCLane):
+    def LANE_UNLOAD(self, cur_lane: AFCLane, gcmd: AFCGcmd):
+        """
+        Ejects a lane's filament back out of the unit, when the lane is not in use.
+
+        Refusals are logged as warnings so they reach the message queue, and from there
+        AFC.message in get_status. Clients cannot see them otherwise: this method never
+        raises, so a refused eject and a completed one look identical from the outside.
+
+        :param cur_lane: AFCLane object for the lane to eject
+        :param gcmd: command context to run the current-change macro through, if any
+        """
         # TODO: update this to unload from toolhead and move all the way back to load
         # when homing is enabled
 
@@ -1357,34 +1594,43 @@ class afc:
             # Setting status as ejecting so if filament is removed and de-activates the prep sensor while
             # extruder motors are still running it does not trigger infinite spool or pause logic
             # once user removes filament lanes status will go to None
+            cur_lane.unit_obj.lane_unloading(cur_lane, gcmd=gcmd)
             cur_lane.status = AFCLaneState.EJECTING
             self.save_vars()
 
             # Calling unit specific eject function
-            cur_lane.unit_obj.eject_lane(cur_lane)
+            cur_lane.unit_obj.eject_lane(cur_lane, gcmd=gcmd)
 
             cur_lane.loaded_to_hub = False
             cur_lane.status = AFCLaneState.NONE
-            cur_lane.unit_obj.return_to_home()
+            cur_lane.unit_obj.return_to_home(gcmd=gcmd)
             # Put CAM back to lane if its loaded to toolhead
-            self.function.select_loaded_lane()
+            self.function.select_loaded_lane(gcmd=gcmd)
             self.save_vars()
 
             # Removing spool from vars since it was ejected
-            self.spool.set_spoolID(cur_lane, None)
+            self.spool.set_spoolID(cur_lane, None, gcmd=gcmd)
             self.logger.info("LANE {} eject done".format(cur_lane.name))
-            cur_lane.unit_obj.lane_not_ready(cur_lane)
+            cur_lane.unit_obj.lane_unloaded(cur_lane, gcmd=gcmd)
         elif cur_lane.extruder_obj.is_standalone() and cur_lane.extruder_obj.lane_loaded:
             cur_lane.status = AFCLaneState.EJECTING
-            cur_lane.extruder_obj.load_unload_sequence(cur_lane.extruder_obj.tool_stn_unload*-1)
+            cur_lane.extruder_obj.load_unload_sequence(cur_lane.extruder_obj.tool_stn_unload*-1,
+                                                       gcmd=gcmd)
+            self.save_vars()
 
         elif cur_lane.name == cur_lane.extruder_obj.lane_loaded:
-            self.logger.info("LANE {} is loaded in toolhead, can't unload.".format(cur_lane.name))
+            self.logger.warning(f"LANE {cur_lane.name} is loaded in toolhead, can't unload. "
+                                "Run TOOL_UNLOAD first.")
+        else:
+            # Standalone extruder with nothing loaded: no arm above applies, so the lane
+            # is left untouched. Warn rather than return silently.
+            self.logger.warning(f"LANE {cur_lane.name} not ejected: standalone extruder "
+                                "reports no lane loaded.")
 
         self.current_state = State.IDLE
 
-    def do_poop_kick_wipe(self, cur_lane: AFCLane, cur_extruder: AFCExtruder,
-                          purge_length: Optional[float]=None):
+    def do_poop_kick_wipe(self, cur_lane: AFCLane, cur_extruder: AFCExtruder, *,
+                          purge_length: Optional[float]=None, gcmd: AFCGcmd):
         """
         Helper method for easily calling poop,kick,wipe macros. Macros only run if users have them
         enabled
@@ -1392,29 +1638,32 @@ class afc:
         :param cur_lane: Current lane that is in toolhead
         :param cur_extruder: Current active toolhead extruder
         :param purge_length: Length to purge filament
+        :param gcmd: command context to run the macros through, if any
         """
         if self.poop:
             if purge_length is not None:
-                self.gcode.run_script_from_command("{} PURGE_LENGTH={} EXTRUDER={}".format(self.poop_cmd, purge_length, cur_extruder.name))
+                self.run_script(
+                    f"{self.poop_cmd} PURGE_LENGTH={purge_length} EXTRUDER={cur_extruder.name}",
+                    gcmd=gcmd)
             else:
-                self.gcode.run_script_from_command("{} EXTRUDER={}".format(self.poop_cmd, cur_extruder.name))
+                self.run_script(f"{self.poop_cmd} EXTRUDER={cur_extruder.name}", gcmd=gcmd)
 
 
             self.afcDeltaTime.log_with_time("TOOL_LOAD: After poop")
             self.function.log_toolhead_pos()
 
             if self.wipe:
-                self.gcode.run_script_from_command("{} EXTRUDER={}".format(self.wipe_cmd, cur_extruder.name))
+                self.run_script(f"{self.wipe_cmd} EXTRUDER={cur_extruder.name}", gcmd=gcmd)
                 self.afcDeltaTime.log_with_time("TOOL_LOAD: After first wipe")
                 self.function.log_toolhead_pos()
 
         if self.kick:
-            self.gcode.run_script_from_command("{} EXTRUDER={}".format(self.kick_cmd, cur_extruder.name))
+            self.run_script(f"{self.kick_cmd} EXTRUDER={cur_extruder.name}", gcmd=gcmd)
             self.afcDeltaTime.log_with_time("TOOL_LOAD: After kick")
             self.function.log_toolhead_pos()
 
         if self.wipe:
-            self.gcode.run_script_from_command("{} EXTRUDER={}".format(self.wipe_cmd, cur_extruder.name))
+            self.run_script(f"{self.wipe_cmd} EXTRUDER={cur_extruder.name}", gcmd=gcmd)
             self.afcDeltaTime.log_with_time("TOOL_LOAD: After second wipe")
             self.function.log_toolhead_pos()
 
@@ -1449,14 +1698,21 @@ class afc:
 
         cur_lane = self.lanes[lane]
         if cur_lane.extruder_obj.lane_loaded == cur_lane.name:
-            self.error.AFC_error("Not loading {}, already loaded".format(lane), pause=self.function.in_print())
+            self.error.AFC_error("Not loading {}, already loaded".format(lane),
+                                 pause=self.function.in_print(), gcmd=gcmd)
             return
 
         purge_length = gcmd.get('PURGE_LENGTH', None)
 
-        self.TOOL_LOAD(cur_lane, purge_length)
+        if not self.TOOL_LOAD(cur_lane, purge_length, gcmd=gcmd):
+            # Error happened, reset toolchanges without error count
+            # and increase load error count
+            if self.afc_stats is not None:
+                self.afc_stats.increase_load_error_count(self)
 
-    def TOOL_LOAD(self, cur_lane: AFCLane, purge_length: Optional[float]=None, set_start_time=False):
+    def TOOL_LOAD(self, cur_lane: AFCLane, purge_length: Optional[float]=None,
+                  set_start_time: bool=False, load_to_gears: bool=False,
+                  restore_temp: bool=True, *, gcmd: AFCGcmd) -> bool:
         """
         This function handles the loading of a specified lane into the tool. It performs
         several checks and movements to ensure the lane is properly loaded.
@@ -1464,10 +1720,13 @@ class afc:
         :param cur_lane: The lane object to be loaded into the tool.
         :param purge_length: Amount of filament to poop (optional).
         :param set_start_time: Set true to set a starting time for afcDeltaTime.
-
+        :param load_to_gears: Stop after loading filament to the extruder gears or sensor.
+        :param restore_temp: Set False to skip restoring the toolhead's temperature when
+                             done, needed when the caller manages temperature itself.
+        :param gcmd: command context to run load macros through, if any
         :return bool: True if load was successful, False if an error occurred.
         """
-        if not self.function.check_homed():
+        if not self.function.check_homed(gcmd=gcmd):
             return False
 
         if set_start_time:
@@ -1477,25 +1736,34 @@ class afc:
         if error_str:
             self.error.AFC_error(
                 f"Error occurred when verifying macro positions, TOOL_LOAD aborted.\n{error_str}",
-                pause=self.function.in_print()
+                pause=self.function.in_print(), gcmd=gcmd
             )
             return False
 
         if cur_lane is None:
             self.error.AFC_error("No lane provided to load, not loading any lane.",
-                                 pause=self.function.in_print())
+                                 pause=self.function.in_print(), gcmd=gcmd)
             # Exit early if no lane is provided.
             return False
 
+        # custom_load_cmd is opaque user gcode, so gear-only loading can't be honored. Reject
+        # it here, before any tool swap or unload of another lane moves filament.
+        if (load_to_gears
+            and cur_lane.custom_load_cmd):
+            error_str = (f"Lane {cur_lane.name}: custom load command does not support "
+                        "gear-only loading.")
+            self.error.AFC_error(error_str, pause=self.function.in_print(), gcmd=gcmd)
+            return False
+
         # Check if the bypass filament sensor is triggered; abort loading if filament is already present.
-        if self._check_bypass(): return False
+        if self._check_bypass(gcmd=gcmd): return False
 
         # Verify that printer is in absolute mode
         self.function.check_absolute_mode("TOOL_LOAD")
 
         # If the current extruder is not the one associated with the lane, switch to it.
         if self.function.get_current_extruder() != cur_lane.extruder_obj.th_extruder_name:
-            cur_lane.tool_swap()
+            cur_lane.tool_swap(gcmd=gcmd)
 
         # After a tool swap the newly active extruder may already have a different lane
         # loaded (e.g. after a restart). Unload it before attempting to load the new lane.
@@ -1506,12 +1774,14 @@ class afc:
                 self.error.AFC_error(
                     'Extruder "{}" has lane {} that is not in configured lanes.'.format(
                         cur_extruder_obj.name, lane_name),
-                    pause=self.function.in_print())
+                    pause=self.function.in_print(), gcmd=gcmd)
                 return False
-            if not self.TOOL_UNLOAD(self.lanes[lane_name], set_start_time=False):
+            if not self.TOOL_UNLOAD(self.lanes[lane_name], set_start_time=False, gcmd=gcmd):
                 msg = ('Failed to unload currently loaded lane {} from extruder {} before loading new lane {}.'.format(
                     lane_name, cur_extruder_obj.name, cur_lane.name))
-                self.error.fix(msg, self.lanes[lane_name])
+                self.error.fix(msg, self.lanes[lane_name], gcmd=gcmd)
+                if self.afc_stats is not None:
+                    self.afc_stats.increase_unload_error_count(self)
                 return False
 
         if cur_lane.name != self.current:
@@ -1531,79 +1801,100 @@ class afc:
                 # Set the lane status to 'loading' and activate the loading LED.
                 cur_lane.status = AFCLaneState.TOOL_LOADING
                 self.save_vars()
-                cur_lane.unit_obj.lane_loading( cur_lane )
+                cur_lane.unit_obj.lane_loading( cur_lane, gcmd=gcmd )
 
                 temp_state = self.capture_toolhead_temp()
                 try:
                     # Run the load sequence, which may include custom gcode commands.
-                    success = self.load_sequence(cur_lane, cur_hub, cur_extruder)
+                    self._set_display_status('pushing', True, gcmd=gcmd)
+                    try:
+                        success = self.load_sequence(cur_lane, cur_hub, cur_extruder,
+                                                     load_to_gears, gcmd=gcmd)
+                    finally:
+                        self._set_display_status('pushing', False, gcmd=gcmd)
                     if not success:
+                        # A failure that didn't pause (outside a print) would
+                        # otherwise leave AFC stuck in LOADING.
+                        if self.current_state == State.LOADING:
+                            self.current_state = State.IDLE
                         return success
 
                     # Activate the tool-loaded LED and handle filament operations if enabled.
-                    cur_lane.unit_obj.lane_tool_loaded( cur_lane )
-                    cur_lane.espooler.do_assist_move()
-
-                    self.do_poop_kick_wipe(cur_lane=cur_lane, cur_extruder=cur_extruder,
-                                           purge_length=purge_length)
+                    cur_lane.unit_obj.lane_tool_loaded( cur_lane, gcmd=gcmd )
+                    if not load_to_gears:
+                        cur_lane.espooler.do_assist_move()
+                        self.do_poop_kick_wipe(cur_lane=cur_lane, cur_extruder=cur_extruder,
+                                               purge_length=purge_length, gcmd=gcmd)
 
                     cur_lane.enable_fault_detection()
                     # Update lane and extruder state for tracking.
                     cur_extruder.lane_loaded = cur_lane.name
                     self.spool.set_active_spool(cur_lane.spool_id)
-                    cur_lane.unit_obj.lane_tool_loaded( cur_lane )
+                    cur_lane.unit_obj.lane_tool_loaded( cur_lane, gcmd=gcmd )
                     self.save_vars()
                     self.current_state = State.IDLE
-                    cur_lane.get_td1_data_load()
-                    load_time = self.afcDeltaTime.log_major_delta("{} is now loaded in toolhead".format(cur_lane.name), False)
-                    self.afc_stats.average_tool_load_time.average_time(load_time)
+                    if not load_to_gears:
+                        cur_lane.get_td1_data_load()
+                        load_time = self.afcDeltaTime.log_major_delta(
+                            f"{cur_lane.name} is now loaded in toolhead", False)
+                        if self.afc_stats is not None:
+                            self.afc_stats.average_tool_load_time.average_time(load_time)
 
-                    # Increment stat counts
-                    cur_lane.extruder_obj.estats.tc_tool_load.increase_count()
-                    cur_lane.lane_load_count.increase_count()
-                    cur_lane.espooler.stats.update_database()
+                        # Increment stat counts. estats fields and lane_load_count are only
+                        # assigned once moonraker connects, so stay unset if it never does.
+                        if cur_lane.extruder_obj.estats._stats_ready:
+                            cur_lane.extruder_obj.estats.tc_tool_load.increase_count()
+                        if cur_lane.lane_load_count is not None:
+                            cur_lane.lane_load_count.increase_count()
+                        cur_lane.espooler.stats.update_database()
 
-                    if self.post_load_macro is not None:
-                        self.gcode.run_script_from_command(self.post_load_macro)
-                        # TODO: Add afcDeltaTime log
+                        if self.post_load_macro is not None:
+                            self.run_script(self.post_load_macro, gcmd=gcmd)
+                            # TODO: Add afcDeltaTime log
                 finally:
-                    self.restore_toolhead_temp(temp_state)
+                    if restore_temp:
+                        self.restore_toolhead_temp(temp_state)
 
             else:
                 # Handle errors if the hub is not clear or the lane is not ready for loading.
                 if cur_hub is not None and cur_hub.state:
                     message = 'Hub not clear when trying to load.\nPlease check that hub does not contain broken filament and is clear'
                     if self.function.in_print():
-                        message += '\nOnce issue is resolved please manually load {} with {} macro and click resume to continue printing.'.format(cur_lane.name, cur_lane.map)
-                    self.error.handle_lane_failure(cur_lane, message, pause=self.function.in_print())
+                        message += f'\nOnce issue is resolved please manually load {cur_lane.name} '
+                        message += f'with {cur_lane.current_map} macro and click resume to continue printing.'
+                    self.error.handle_lane_failure(cur_lane, message,
+                                                   pause=self.function.in_print(), gcmd=gcmd)
                     return False
                 if not cur_lane.load_state:
                     message = 'Current lane not loaded, LOAD TRIGGER NOT TRIGGERED\n||==>--||----||-----||\nTRG   LOAD   HUB   TOOL'
                     message += '\nPlease load lane before continuing.'
                     if self.function.in_print():
-                        message += '\nOnce issue is resolved please manually load {} with {} macro and click resume to continue printing.'.format(cur_lane.name, cur_lane.map)
-                    self.error.handle_lane_failure(cur_lane, message, pause=self.function.in_print())
+                        message += f'\nOnce issue is resolved please manually load {cur_lane.name} '
+                        message += f'with {cur_lane.current_map} macro and click resume to continue printing.'
+                    self.error.handle_lane_failure(cur_lane, message,
+                                                   pause=self.function.in_print(), gcmd=gcmd)
                     return False
 
         # Check if toolhead needs to purge, this normally should only apply for standalone toolheads
-        if cur_lane.need_purge:
+        if (cur_lane.need_purge
+            and not load_to_gears):
             temp_state = self.capture_toolhead_temp()
             try:
-                self.logger.info(f"Flag set to purge for {cur_lane.extruder_obj.name}:{cur_lane.map}")
+                self.logger.info(f"Flag set to purge for {cur_lane.extruder_obj.name}:{cur_lane.current_map}")
                 # Make sure toolhead is up to temp before purging
                 if self._check_extruder_temp(cur_lane):
                     self.afcDeltaTime.log_with_time("Done heating toolhead")
                 self.do_poop_kick_wipe(cur_lane=cur_lane, cur_extruder=cur_lane.extruder_obj,
-                                    purge_length=purge_length)
+                                    purge_length=purge_length, gcmd=gcmd)
 
                 if self.post_load_macro is not None:
-                    self.gcode.run_script_from_command(self.post_load_macro)
+                    self.run_script(self.post_load_macro, gcmd=gcmd)
                     # TODO: Add afcDeltaTime log
             except Exception as e:
                 self.error.AFC_error(
                     (f"Error occurred when trying to purge {cur_lane.extruder_obj.name}."
                      " See AFC.log for error trace."),
-                    pause=self.function.in_print()
+                    pause=self.function.in_print(), gcmd=gcmd
                 )
                 self.logger.debug(f"Exception: {e}\n{traceback.format_exc()}")
                 return False
@@ -1613,7 +1904,40 @@ class afc:
 
         return True
 
-    def load_sequence(self, cur_lane: AFCLane, cur_hub: afc_hub, cur_extruder: AFCExtruder):
+    def load_to_tool_end(self, cur_lane: AFCLane, cur_extruder: AFCExtruder,
+                         tool_attempts: int=0, *, gcmd: AFCGcmd) -> bool:
+        """
+        Extrude in `short_move_dis` steps until the post extruder gear sensor (`tool_end`)
+        triggers. `tool_stn` is measured from where this stops.
+
+        :param cur_lane: Lane being loaded, synced to the extruder.
+        :param cur_extruder: Extruder whose `tool_end` sensor is checked between moves.
+        :param tool_attempts: Load attempts already used, counted toward the limit.
+        :param gcmd: command context passed through to the failure handler
+        :return bool: True once `tool_end` triggers, False if it never does
+        """
+        while not cur_extruder.tool_end_state:
+            tool_attempts += 1
+            self.move_e_pos(cur_lane.short_move_dis, cur_extruder.tool_load_speed, "Tool end",
+                            wait_tool=True)
+            if tool_attempts > 20:
+                message = ("filament failed to trigger post extruder gear toolhead sensor, "
+                           "CHECK FILAMENT PATH\n||=====||====||==>--||\nTRG   LOAD   HUB   TOOL")
+                message += ("\nTo resolve set lane loaded with "
+                            f"`SET_LANE_LOADED LANE={cur_lane.name}` macro.")
+                message += ("\nAlso might be a good idea to verify that post extruder gear "
+                            "toolhead sensor is working.")
+                if self.function.in_print():
+                    message += "\nOnce issue is resolved click resume to continue printing"
+                self.error.handle_lane_failure(cur_lane, message, gcmd=gcmd)
+                return False
+
+        self.afcDeltaTime.log_with_time("Filament loaded to post-sensor")
+        return True
+
+    def load_sequence(self, cur_lane: AFCLane, cur_hub: afc_hub,
+                      cur_extruder: AFCExtruder, load_to_gears: bool=False, *,
+                      gcmd: AFCGcmd) -> bool:
         """
         This function controls the loading sequence and allows for custom gcode commands to be executed
         during the loading process.
@@ -1621,10 +1945,21 @@ class afc:
         :param cur_lane: The lane object to be loaded.
         :param cur_hub: The hub object associated with the lane.
         :param cur_extruder: The extruder object associated with the lane.
+        :param load_to_gears: Stop after loading filament to the extruder gears or sensor.
+        :param gcmd: command context to run load macros through, if any
+        :return bool: True when loading succeeds, otherwise False
         """
+        # Reject before the pre-load macro/temperature prep run
+        if (cur_lane.custom_load_cmd
+            and load_to_gears):
+            error_str = (f"Lane {cur_lane.name}: custom load command does not support "
+                         "gear-only loading.")
+            self.error.AFC_error(error_str, pause=self.function.in_print(), gcmd=gcmd)
+            return False
+
         if (self.park_pre_load
             and self.park_pre_load_cmd):
-            self.gcode.run_script_from_command(self.park_pre_load_cmd)
+            self.run_script(self.park_pre_load_cmd, gcmd=gcmd)
 
         # Prepare the extruder and hotend for loading.
         if self._check_extruder_temp(cur_lane):
@@ -1634,7 +1969,7 @@ class afc:
         if cur_lane.custom_load_cmd:
             self.logger.info("Running custom load command for lane {}".format(cur_lane.name))
 
-            self.gcode.run_script_from_command(cur_lane.custom_load_cmd)
+            self.run_script(cur_lane.custom_load_cmd, gcmd=gcmd)
             if cur_lane.get_toolhead_pre_sensor_state():
                 cur_lane.status = AFCLaneState.TOOL_LOADED
                 self.save_vars()
@@ -1645,10 +1980,11 @@ class afc:
                 message += '\nthen load into extruder gears with extrude button in your gui of choice until the color fully changes'
                 if self.function.in_print():
                     message += '\nOnce filament is fully loaded click resume to continue printing'
-                self.error.handle_lane_failure(cur_lane, message)
+                self.error.handle_lane_failure(cur_lane, message, gcmd=gcmd)
                 return False
         elif hasattr(cur_lane.unit_obj, "unit_load_lane"):
-            if not cur_lane.unit_obj.unit_load_lane(cur_lane, cur_extruder):
+            if not cur_lane.unit_obj.unit_load_lane(cur_lane, cur_extruder,
+                                                    load_to_gears=load_to_gears, gcmd=gcmd):
                 return False
         else:
             use_direct_dist = False
@@ -1668,17 +2004,17 @@ class afc:
                     home_endstop= cur_lane.get_toolhead_endstop()
                     _, _, warn = cur_lane.unit_obj.load_then_home(cur_lane, dist_to_hub,
                                                                   AssistActive.DYNAMIC,
-                                                                  home_endstop)
+                                                                  home_endstop, gcmd=gcmd)
                 else:
                     _, _, warn = cur_lane.unit_obj.move_to_hub(cur_lane, dist_to_hub,
                                                                MoveDirection.POS,
                                                                self.homing_enabled,
-                                                               speed_mode=SpeedMode.LONG)
+                                                               speed_mode=SpeedMode.LONG, gcmd=gcmd)
                 # Check for error and return, if error state is set then AFC tried pausing
                 # during the homing
                 if warn == AFCMoveWarning.ERROR:
                     self.error.AFC_error("Homing error occurred when trying to move to"\
-                                         f" hub sensor for {cur_lane.name}", pause=False)
+                                         f" hub sensor for {cur_lane.name}", pause=False, gcmd=gcmd)
                     return False
                 self.afcDeltaTime.log_with_time(
                     f"Loaded to {'hub' if not cur_lane.is_direct_hub() else 'toolhead'}"
@@ -1691,20 +2027,22 @@ class afc:
             while not cur_hub.state and not cur_lane.is_direct_hub():
                 _, _, warn = cur_lane.unit_obj.move_to_hub(cur_lane, cur_hub.move_dis,
                                                            MoveDirection.POS,
-                                                           self.homing_enabled)
+                                                           self.homing_enabled, gcmd=gcmd)
                 # Check for error and return, if error state is set then AFC tried pausing
                 # during the homing
                 if warn == AFCMoveWarning.ERROR:
                     self.error.AFC_error("Homing error occurred when trying to short move to"\
-                                         f" hub sensor for {cur_lane.name}", pause=False)
+                                         f" hub sensor for {cur_lane.name}", pause=False, gcmd=gcmd)
                     return False
                 hub_attempts += 1
                 if hub_attempts > 20:
                     message = 'filament did not trigger hub sensor, CHECK FILAMENT PATH\n||=====||==>--||-----||\nTRG   LOAD   HUB   TOOL.'
                     if self.function.in_print():
-                        message += '\nOnce issue is resolved please manually load {} with {} macro and click resume to continue printing.'.format(cur_lane.name, cur_lane.map)
-                        message += '\nIf you have to retract filament back, use LANE_MOVE macro for {}.'.format(cur_lane.name)
-                    self.error.handle_lane_failure(cur_lane, message)
+                        message += f'\nOnce issue is resolved please manually load {cur_lane.name} '
+                        message += f'with {cur_lane.current_map} macro and click resume to continue '
+                        message += 'printing. \nIf you have to retract filament back, use '
+                        message += f'LANE_MOVE macro for {cur_lane.name}.'
+                    self.error.handle_lane_failure(cur_lane, message, gcmd=gcmd)
                     return False
 
             self.afcDeltaTime.log_with_time("Filament loaded to hub")
@@ -1715,16 +2053,19 @@ class afc:
                 _, _, warn = cur_lane.unit_obj.load_then_home(cur_lane,
                                                               distance,
                                                               AssistActive.DYNAMIC,
-                                                              cur_lane.get_toolhead_endstop())
+                                                              cur_lane.get_toolhead_endstop(),
+                                                              gcmd=gcmd)
                 # Check for error and return, if error state is set then AFC tried pausing
                 # during the homing
                 if warn == AFCMoveWarning.ERROR:
                     self.error.AFC_error("Homing error occurred when trying to move to"\
-                                         f" toolhead for {cur_lane.name}", pause=False)
+                                         f" toolhead for {cur_lane.name}", pause=False, gcmd=gcmd)
                     return False
             # Ensure filament reaches the toolhead.
             tool_attempts = 0
-            if cur_extruder.tool_start:
+            # A virtual tool_start sensor has no hardware to confirm against,
+            # the distance move above is the whole load
+            if cur_extruder.has_toolhead_sensor:
                 while (not cur_lane.get_toolhead_pre_sensor_state()
                        or warn == AFCMoveWarning.WARN):
                     tool_attempts += 1
@@ -1737,16 +2078,18 @@ class afc:
                         self.logger.info("Distance stopped short of commanded distance to toolhead, "\
                                         "backing up and retrying load.")
                         _, _, warn = cur_lane.move_to(100 * MoveDirection.NEG, SpeedMode.SHORT,
-                                        use_homing=False)
+                                        use_homing=False, gcmd=gcmd)
 
                     _, dist, warn = cur_lane.move_to(move_distance, SpeedMode.SHORT,
                                                     endstop=cur_lane.get_toolhead_endstop(),
-                                                    use_homing=self.homing_enabled and self.home_to_tool)
+                                                    use_homing=self.homing_enabled and self.home_to_tool,
+                                                    gcmd=gcmd)
                     # Check for error and return, if error state is set then AFC tried pausing
                     # during the homing
                     if warn == AFCMoveWarning.ERROR:
                         self.error.AFC_error("Homing error occurred when trying to slow move to"\
-                                             f" toolhead for {cur_lane.name}", pause=False)
+                                             f" toolhead for {cur_lane.name}",
+                                             pause=False, gcmd=gcmd)
                         return False
                     if (dist > 50.0
                         and self.homing_enabled):
@@ -1757,11 +2100,12 @@ class afc:
                         message += f'\nManually move filament with LANE_MOVE macro for {cur_lane.name} until filament is right before toolhead extruder gears,'
                         message += ' then load into extruder gears with extrude button in your gui of choice until the color fully changes'
                         if self.homing_enabled:
-                            message += f"\nFilament can also be reset back to hub by running AFC_RESET command then select {cur_lane.name} to reset"
-                            message += f"back to hub. Once lane is reset try reload lane with {cur_lane.map} macro."
+                            message += "\nFilament can also be reset back to hub by running AFC_RESET "
+                            message += f"command then select {cur_lane.name} to reset"
+                            message += f"back to hub. Once lane is reset try reload lane with {cur_lane.current_map} macro."
                         if self.function.in_print():
                             message += '\nOnce filament is fully loaded click resume to continue printing'
-                        self.error.handle_lane_failure(cur_lane, message)
+                        self.error.handle_lane_failure(cur_lane, message, gcmd=gcmd)
                         return False
 
             self.afcDeltaTime.log_with_time("Filament loaded to pre-sensor")
@@ -1769,23 +2113,18 @@ class afc:
             # Synchronize lane's extruder stepper and finalize tool loading.
             cur_lane.status = AFCLaneState.TOOL_LOADED
             self.save_vars()
-            cur_lane.sync_to_extruder()
+            cur_lane.sync_to_extruder(gcmd=gcmd)
+            cur_lane.unit_obj.lane_tool_loaded_gears(cur_lane, gcmd=gcmd)
 
-            if cur_extruder.tool_end:
-                while not cur_extruder.tool_end_state:
-                    tool_attempts += 1
-                    self.move_e_pos(cur_lane.short_move_dis, cur_extruder.tool_load_speed,
-                                    "Tool end", wait_tool=True )
-                    if tool_attempts > 20:
-                        message = 'filament failed to trigger post extruder gear toolhead sensor, CHECK FILAMENT PATH\n||=====||====||==>--||\nTRG   LOAD   HUB   TOOL'
-                        message += '\nTo resolve set lane loaded with `SET_LANE_LOADED LANE={}` macro.'.format(cur_lane.name)
-                        message += '\nAlso might be a good idea to verify that post extruder gear toolhead sensor is working.'
-                        if self.function.in_print():
-                            message += '\nOnce issue is resolved click resume to continue printing'
-                        self.error.handle_lane_failure(cur_lane, message)
-                        return False
+            if load_to_gears:
+                cur_lane.set_tool_loaded(normal_toolchange=True, gcmd=gcmd)
+                cur_lane.enable_buffer(disable_fault=True)
+                self.save_vars()
+                return True
 
-                self.afcDeltaTime.log_with_time("Filament loaded to post-sensor")
+            if (cur_extruder.tool_end
+                and not self.load_to_tool_end(cur_lane, cur_extruder, tool_attempts, gcmd=gcmd)):
+                return False
 
             # Adjust tool position for loading.
             self.move_e_pos( cur_extruder.tool_stn, cur_extruder.tool_load_speed, "tool stn" )
@@ -1796,10 +2135,10 @@ class afc:
             # Lane will load until Advance sensor is True
             # After the tool_stn distance the lane will retract off the sensor to confirm load and reset buffer
             if cur_extruder.tool_start == "buffer":
-                cur_lane.unsync_to_extruder()
+                cur_lane.unsync_to_extruder(gcmd=gcmd)
                 load_checks = 0
                 while cur_lane.get_toolhead_pre_sensor_state():
-                    cur_lane.move_advanced(cur_lane.short_move_dis * -1, SpeedMode.SHORT)
+                    cur_lane.move_advanced(cur_lane.short_move_dis * -1, SpeedMode.SHORT, gcmd=gcmd)
                     load_checks += 1
                     self.reactor.pause(self.reactor.monotonic() + 0.1)
                     if load_checks > self.tool_max_load_checks:
@@ -1811,12 +2150,12 @@ class afc:
                         msg += "manually extrude filament and clean nozzle."
                         if self.function.in_print():
                             msg += '\nOnce issue is resolved click resume to continue printing'
-                        self.error.handle_lane_failure(cur_lane, msg)
+                        self.error.handle_lane_failure(cur_lane, msg, gcmd=gcmd)
                         return False
-                cur_lane.sync_to_extruder()
+                cur_lane.sync_to_extruder(gcmd=gcmd)
 
         # Update tool and lane status.
-        cur_lane.set_tool_loaded(normal_toolchange=True)
+        cur_lane.set_tool_loaded(normal_toolchange=True, gcmd=gcmd)
         # Setting disable_fault so that fault detection is turned off for users
         # that utilize poop
         cur_lane.enable_buffer(disable_fault=True)
@@ -1845,7 +2184,7 @@ class afc:
         # How would you deal with multiple extruders....
 
         # Check if the bypass filament sensor detects filament; if so unload filament and abort the tool load.
-        if self._check_bypass(unload=True): return False
+        if self._check_bypass(unload=True, gcmd=gcmd): return False
 
         lane = gcmd.get('LANE', self.current)
         if lane is None:
@@ -1854,12 +2193,17 @@ class afc:
             self.logger.info('{} Unknown'.format(lane))
             return
         cur_lane = self.lanes[lane]
-        self.TOOL_UNLOAD(cur_lane)
+        if not self.TOOL_UNLOAD(cur_lane, gcmd=gcmd):
+            # Error happened, reset toolchanges without error count
+            # and increase unload error count
+            if self.afc_stats is not None:
+                self.afc_stats.increase_unload_error_count(self)
 
         # User manually unloaded spool from toolhead, remove spool from active status
         self.spool.set_active_spool(None)
 
-    def TOOL_UNLOAD(self, cur_lane: AFCLane, set_start_time=True, force_unload=False):
+    def TOOL_UNLOAD(self, cur_lane: AFCLane, set_start_time: bool=True, force_unload: bool=False,
+                    restore_temp: bool=True, *, gcmd: AFCGcmd) -> bool:
         """
         This function handles the unloading of a specified lane from the tool. It performs
         several checks and movements to ensure the lane is properly unloaded.
@@ -1869,30 +2213,32 @@ class afc:
         :param force_unload: Set to True to always force unload a lane, needed for infinite runout
                              to unload the lane so lane can be ejected before swapping to another
                              toolhead.
-
+        :param restore_temp: Set False to skip restoring the toolhead's temperature when
+                             done, needed when the caller manages temperature itself.
+        :param gcmd: command context to run unload macros through, if any
         :return bool: True if unloading was successful, False if an error occurred.
         """
         # Check if the bypass filament sensor detects filament; if so unload filament and abort the tool load.
-        if self._check_bypass(unload=True): return False
+        if self._check_bypass(unload=True, gcmd=gcmd): return False
 
         if set_start_time:
             self.afcDeltaTime.set_start_time()
 
-        if not self.function.check_homed():
+        if not self.function.check_homed(gcmd=gcmd):
             return False
 
         error_str = self.verify_macro_positions()
         if error_str:
             self.error.AFC_error(
                 f"Error occurred when verifying macro positions, TOOL_UNLOAD aborted.\n{error_str}",
-                pause=self.function.in_print()
+                pause=self.function.in_print(), gcmd=gcmd
             )
             return False
 
         if cur_lane is None:
             # If no lane is provided, exit the function early with a failure.
             self.error.AFC_error("No lane is currently loaded, nothing to unload",
-                                 pause=self.function.in_print())
+                                 pause=self.function.in_print(), gcmd=gcmd)
             return False
 
         # Lookup current extruder object using the lane's information.
@@ -1918,7 +2264,7 @@ class afc:
             next_lane       = self.lanes.get(next_lookup_lane_name)
             if next_lane is None:
                 self.error.AFC_error(f"Lane '{next_lookup_lane_name}' not found in AFC lane mapping during unload operation.",
-                                    pause=self.function.in_print())
+                                    pause=self.function.in_print(), gcmd=gcmd)
                 return False
 
             next_extruder   = next_lane.extruder_obj.th_extruder_name
@@ -1927,7 +2273,7 @@ class afc:
             # If the next extruder is specified and it is not the current extruder, perform a tool swap.
             if (next_extruder is not None
                 and self.function.get_current_extruder() != next_extruder):
-                next_lane.tool_swap()
+                next_lane.tool_swap(gcmd=gcmd)
 
                 # Lookup the current extruder and lane objects based on the next lane to load.
                 # This is necessary to ensure the correct extruder and lane are used for unloading.
@@ -1949,7 +2295,9 @@ class afc:
 
             self.logger.debug(f"Next lane load:{self.next_lane_load}, lanes:{cur_extruder.lanes}, current lane:{cur_lane}, unload_toolhead:{unload_toolhead}")
 
-        if self.current is not None and unload_toolhead:
+        if (self.current is not None
+            and unload_toolhead
+            and cur_lane is not None):
             self.current_state  = State.UNLOADING
             self.current_loading = cur_lane.name
             self.logger.info("Unloading {}".format(cur_lane.name))
@@ -1962,48 +2310,54 @@ class afc:
             temp_state = self.capture_toolhead_temp()
             try:
                 # Run the unload sequence, which may include custom gcode commands.
-                success = self.unload_sequence(cur_lane, cur_hub, cur_extruder)
+                self._set_display_status('retraction', True, gcmd=gcmd)
+                try:
+                    success = self.unload_sequence(cur_lane, cur_hub, cur_extruder, gcmd=gcmd)
+                finally:
+                    self._set_display_status('retraction', False, gcmd=gcmd)
+                    cur_lane.unit_obj.finish_unload(cur_lane)
                 if not success:
+                    # A failure that didn't pause (outside a print) would
+                    # otherwise leave AFC stuck in UNLOADING.
+                    if self.current_state == State.UNLOADING:
+                        self.current_state = State.IDLE
                     return success
             finally:
-                self.restore_toolhead_temp(temp_state)
+                if restore_temp: self.restore_toolhead_temp(temp_state)
 
             unload_time = self.afcDeltaTime.log_major_delta("Lane {} unload done".format(cur_lane.name if cur_lane is not None else "None"))
-            self.afc_stats.average_tool_unload_time.average_time(unload_time)
+            if self.afc_stats is not None:
+                self.afc_stats.average_tool_unload_time.average_time(unload_time)
             if cur_lane is not None and cur_lane.hub == 'direct_load':
-                self.LANE_UNLOAD(cur_lane)
+                self.LANE_UNLOAD(cur_lane, gcmd=gcmd)
         self.current_state = State.IDLE
         return True
 
-    def do_tool_cut_tip_form(self, cur_lane: AFCLane, cur_extruder: AFCExtruder) -> None:
+    def do_tool_cut_tip_form(self, cur_lane: AFCLane, cur_extruder: AFCExtruder,
+                             gcmd: AFCGcmd) -> None:
         """
         Performs filament cutting/parking and tip forming during unload, if enabled in config.
 
         :param cur_lane: The lane object being unloaded.
         :param cur_extruder: The extruder object associated with the lane.
+        :param gcmd: command context to run the cut/park/tip macros through, if any
         """
         # Perform filament cutting and parking if specified.
         if self.tool_cut:
             cur_lane.extruder_obj.estats.increase_cut_total()
-            self.gcode.run_script_from_command(
-                "{} EXTRUDER={}".format(self.tool_cut_cmd, cur_extruder.name)
-            )
+            self.run_script(f"{self.tool_cut_cmd} EXTRUDER={cur_extruder.name}", gcmd=gcmd)
             self.afcDeltaTime.log_with_time("TOOL_UNLOAD: After cut")
             self.function.log_toolhead_pos()
 
             if self.park:
-                self.gcode.run_script_from_command(
-                    "{} EXTRUDER={}".format(self.park_cmd, cur_extruder.name)
-                )
+                self.run_script(f"{self.park_cmd} EXTRUDER={cur_extruder.name}", gcmd=gcmd)
                 self.afcDeltaTime.log_with_time("TOOL_UNLOAD: After park")
                 self.function.log_toolhead_pos()
 
         # Form filament tip if necessary.
         if self.form_tip:
             if self.park:
-                self.gcode.run_script_from_command(
-                    "{} EXTRUDER={}".format(self.park_cmd, cur_extruder.name)
-                )
+                self.run_script(f"{self.park_cmd} EXTRUDER={cur_extruder.name}", gcmd=gcmd)
                 self.afcDeltaTime.log_with_time("TOOL_UNLOAD: After form tip park")
                 self.function.log_toolhead_pos()
 
@@ -2014,11 +2368,12 @@ class afc:
                 self.function.log_toolhead_pos()
 
             else:
-                self.gcode.run_script_from_command(self.form_tip_cmd)
+                self.run_script(self.form_tip_cmd, gcmd=gcmd)
                 self.afcDeltaTime.log_with_time("TOOL_UNLOAD: After custom form tip")
                 self.function.log_toolhead_pos()
 
-    def unload_sequence(self, cur_lane: AFCLane, cur_hub: afc_hub, cur_extruder: AFCExtruder):
+    def unload_sequence(self, cur_lane: AFCLane, cur_hub: afc_hub, cur_extruder: AFCExtruder,
+                        gcmd: AFCGcmd):
         """
         This function controls the unloading sequence and allows for custom gcode commands to be executed
         during the loading process.
@@ -2026,10 +2381,11 @@ class afc:
         :param cur_lane: The lane object to be loaded.
         :param cur_hub: The hub object associated with the lane.
         :param cur_extruder: The extruder object associated with the lane.
+        :param gcmd: command context to run unload macros through, if any
         """
 
         # Activate LED indicator for unloading.
-        cur_lane.unit_obj.lane_unloading(cur_lane)
+        cur_lane.unit_obj.lane_unloading(cur_lane, gcmd=gcmd)
 
         # Prepare the extruder and hotend for unloading.
         if self._check_extruder_temp(cur_lane):
@@ -2039,17 +2395,17 @@ class afc:
             self.logger.info("Running custom unload command for lane {}".format(cur_lane.name))
 
             cur_lane.status = AFCLaneState.TOOL_UNLOADING
-            self.gcode.run_script_from_command(cur_lane.custom_unload_cmd)
+            self.run_script(cur_lane.custom_unload_cmd, gcmd=gcmd)
 
             if self.post_unload_macro is not None:
-                self.gcode.run_script_from_command(self.post_unload_macro)
+                self.run_script(self.post_unload_macro, gcmd=gcmd)
                 # TODO: Add afcDeltaTime log
 
-            cur_lane.set_tool_unloaded(normal_toolchange=True)
+            cur_lane.set_tool_unloaded(normal_toolchange=True, gcmd=gcmd)
             cur_lane.status = AFCLaneState.NONE
             self.save_vars()
         elif hasattr(cur_lane.unit_obj, "unit_unload_lane"):
-            if not cur_lane.unit_obj.unit_unload_lane(cur_lane, cur_extruder):
+            if not cur_lane.unit_obj.unit_unload_lane(cur_lane, cur_extruder, gcmd=gcmd):
                 return False
         else:
             use_direct_dist = False
@@ -2065,24 +2421,24 @@ class afc:
             cur_lane.disable_buffer()
 
             # Synchronize the extruder stepper with the lane.
-            cur_lane.sync_to_extruder()
+            cur_lane.sync_to_extruder(gcmd=gcmd)
 
-            cur_lane.select_lane()
+            cur_lane.select_lane(gcmd=gcmd)
 
-            self.do_tool_cut_tip_form(cur_lane, cur_extruder)
+            self.do_tool_cut_tip_form(cur_lane, cur_extruder, gcmd=gcmd)
 
             # Attempt to unload the filament from the extruder, retrying if needed.
             num_tries = 0
             if cur_extruder.tool_start == "buffer":
                 # if ramming is enabled, AFC will retract to collapse buffer before unloading
-                cur_lane.unsync_to_extruder()
+                cur_lane.unsync_to_extruder(gcmd=gcmd)
                 while not cur_lane.get_trailing() and cur_lane.tool_max_unload_attempts > 0:
                     num_tries += 1
                     self.afcDeltaTime.log_with_time(
                         f'TOOL_UNLOAD: Retracting Buffer, Try:{num_tries}'
                     )
                     # attempt to return buffer to trailing pin
-                    cur_lane.move_advanced(cur_lane.short_move_dis * -1, SpeedMode.SHORT)
+                    cur_lane.move_advanced(cur_lane.short_move_dis * -1, SpeedMode.SHORT, gcmd=gcmd)
                     self.reactor.pause(self.reactor.monotonic() + 0.5)
                     if num_tries > cur_lane.tool_max_unload_attempts:
                         msg = ''
@@ -2094,12 +2450,12 @@ class afc:
                         msg += f"and select {cur_lane.name}, then AFC will slowly move lane until hub is no longer triggered.\n"
                         if self.next_lane_load is not None:
                             msg += f"\nOnce lane is behind hub and hub is no longer triggered manually load {self.next_lane_load}\n"
-                            msg += f"with {self.lanes[self.next_lane_load].map} macro.\n"
+                            msg += f"with {self.lanes[self.next_lane_load].current_map} macro.\n"
                             if self.function.in_print():
                                 msg += "Once lane is loaded click resume to continue printing"
-                        self.error.handle_lane_failure(cur_lane, msg)
+                        self.error.handle_lane_failure(cur_lane, msg, gcmd=gcmd)
                         return False
-                cur_lane.sync_to_extruder(False)
+                cur_lane.sync_to_extruder(False, gcmd=gcmd)
                 # we only need to do this if we need to move off the extruder gears
                 if cur_extruder.tool_stn_unload > 0:
                     self.afcDeltaTime.log_with_time(
@@ -2112,14 +2468,15 @@ class afc:
             else:
 
                 if cur_extruder.tool_stn_unload == 0:
-                    cur_lane.unsync_to_extruder()
+                    cur_lane.unsync_to_extruder(gcmd=gcmd)
                     while cur_lane.get_toolhead_pre_sensor_state():
                         num_tries += 1
                         self.afcDeltaTime.log_with_time(
                             f'TOOL_UNLOAD: Sensor-Unloading from toolhead(tool_stn_unload==0), Try:{num_tries}'
                         )
                         # attempt to move filament back from sensor without moving extruder
-                        cur_lane.move_advanced(cur_lane.short_move_dis * -1, SpeedMode.SHORT)
+                        cur_lane.move_advanced(cur_lane.short_move_dis * -1, SpeedMode.SHORT,
+                                               gcmd=gcmd)
                         if num_tries > cur_lane.tool_max_unload_attempts:
                             # note that this will break out of the loop and immediately fall into the error
                             # condition of the next loop for messaging to the user
@@ -2137,23 +2494,22 @@ class afc:
                             message += "\nThen Manually run UNSET_LANE_LOADED to let AFC know nothing is loaded into toolhead"
                             # Check to make sure next_lane_loaded is not None before adding instructions on how to manually load next lane
                             if self.next_lane_load is not None:
-                                message += "\nThen manually load {} with {} macro".format(self.next_lane_load, self.lanes[self.next_lane_load].map)
+                                map_str = self.lanes[self.next_lane_load].current_map
+                                message += f"\nThen manually load {self.next_lane_load} with {map_str} macro"
                                 if self.function.in_print():
                                     message += "\nOnce lane is loaded click resume to continue printing"
-                        self.error.handle_lane_failure(cur_lane, message)
+                        self.error.handle_lane_failure(cur_lane, message, gcmd=gcmd)
                         return False
 
                     self.afcDeltaTime.log_with_time(
                         f'TOOL_UNLOAD: Sensor-Unloading from toolhead(tool_stn_unload), Try:{num_tries}'
                     )
-                    cur_lane.sync_to_extruder()
+                    cur_lane.sync_to_extruder(gcmd=gcmd)
 
                     with cur_lane.assist_move(cur_extruder.tool_unload_speed, True, cur_lane.assisted_unload):
                         self.move_e_pos( cur_extruder.tool_stn_unload * -1, cur_extruder.tool_unload_speed, "Sensor move", wait_tool=True)
 
                     self.function.log_toolhead_pos("Sensor move after ")
-                    # For "standalone" toolheads, break out of the loop since sensor will always
-                    # be triggered
                     if cur_lane.extruder_obj.is_standalone():
                         break
 
@@ -2168,34 +2524,34 @@ class afc:
 
             self.save_vars()
             # Synchronize and move filament out of the hub.
-            cur_lane.unsync_to_extruder()
+            cur_lane.unsync_to_extruder(gcmd=gcmd)
             if not cur_lane.is_direct_hub():
                 distance = cur_lane.dist_hub if use_direct_dist else cur_hub.afc_unload_bowden_length
                 _, _, warn = cur_lane.unit_obj.move_to_hub(cur_lane, distance,
                                                            MoveDirection.NEG, self.homing_enabled,
-                                                           speed_mode=SpeedMode.LONG)
+                                                           speed_mode=SpeedMode.LONG, gcmd=gcmd)
                 # Check for error and return, if error state is set then AFC tried pausing
                 # during the homing
                 if warn == AFCMoveWarning.ERROR:
                     self.error.AFC_error("Homing error occurred when trying to move back to"\
-                                         f" hub sensor for {cur_lane.name}")
+                                         f" hub sensor for {cur_lane.name}", gcmd=gcmd)
                     return False
             else:
                 _, _, warn = cur_lane.move_to(cur_lane.dist_hub * -1, SpeedMode.LONG,
                                               assist_active = AssistActive.DYNAMIC,
                                               endstop=cur_lane.load_es,
-                                              use_homing=self.homing_enabled)
+                                              use_homing=self.homing_enabled, gcmd=gcmd)
                 # Check for error and return, if error state is set then AFC tried pausing
                 # during the homing
                 if warn == AFCMoveWarning.ERROR:
                     self.error.AFC_error("Homing error occurred when trying to move back to"\
-                                         f" load sensor for {cur_lane.name}")
+                                         f" load sensor for {cur_lane.name}", gcmd=gcmd)
                     return False
 
             self.afcDeltaTime.log_with_time("Long retract done")
 
             # Clear toolhead's loaded state for easier error handling later.
-            cur_lane.set_tool_unloaded(normal_toolchange=True)
+            cur_lane.set_tool_unloaded(normal_toolchange=True, gcmd=gcmd)
             self.save_vars()
 
             # Ensure filament is fully cleared from the hub.
@@ -2207,12 +2563,13 @@ class afc:
                     max_attempts = 2
                     move_dist = cur_hub.afc_unload_bowden_length
                 _, _, warn = cur_lane.unit_obj.move_to_hub(cur_lane, move_dist,
-                                                           MoveDirection.NEG, self.homing_enabled)
+                                                           MoveDirection.NEG, self.homing_enabled,
+                                                           gcmd=gcmd)
                 # Check for error and return, if error state is set then AFC tried pausing
                 # during the homing
                 if warn == AFCMoveWarning.ERROR:
                     self.error.AFC_error("Homing error occurred when trying to move back to"\
-                                         f" hub sensor for {cur_lane.name}", pause=False)
+                                         f" hub sensor for {cur_lane.name}", pause=False, gcmd=gcmd)
                     return False
                 num_tries += 1
                 if num_tries >= max_attempts:
@@ -2223,11 +2580,12 @@ class afc:
                     if self.function.in_print():
                         # Check to make sure next_lane_loaded is not None before adding instructions on how to manually load next lane
                         if self.next_lane_load is not None:
-                            message += "\nOnce hub is clear, manually load {} with {} macro".format(self.next_lane_load, self.lanes[self.next_lane_load].map)
+                            map_str = self.lanes[self.next_lane_load].current_map
+                            message += f"\nOnce hub is clear, manually load {self.next_lane_load} with {map_str} macro"
                             if self.function.in_print():
                                 message += "\nOnce lane is loaded click resume to continue printing"
 
-                    self.error.handle_lane_failure(cur_lane, message)
+                    self.error.handle_lane_failure(cur_lane, message, gcmd=gcmd)
                     return False
 
             self.afcDeltaTime.log_with_time("Hub cleared")
@@ -2235,31 +2593,31 @@ class afc:
             #Move to make sure hub path is clear based on the move_clear_dis var
             if not cur_lane.is_direct_hub():
                 cur_lane.move_advanced(cur_hub.hub_clear_move_dis * -1, SpeedMode.SHORT,
-                                       assist_active=AssistActive.YES)
+                                       assist_active=AssistActive.YES, gcmd=gcmd)
 
                 # Cut filament at the hub, if configured.
                 if cur_hub.cut:
                     if cur_hub.cut_cmd == 'AFC':
-                        cur_hub.hub_cut(cur_lane)
+                        cur_hub.hub_cut(cur_lane, gcmd=gcmd)
                     else:
-                        self.gcode.run_script_from_command(cur_hub.cut_cmd)
+                        self.run_script(cur_hub.cut_cmd, gcmd=gcmd)
 
                     # Confirm the hub is clear after the cut.
                     while cur_hub.state:
                         cur_lane.move_advanced(cur_lane.short_move_dis * -1, SpeedMode.SHORT,
-                                               assist_active=AssistActive.YES)
+                                               assist_active=AssistActive.YES, gcmd=gcmd)
                         num_tries += 1
                         # TODO: Figure out max number of tries
                         if num_tries > (cur_hub.afc_unload_bowden_length / cur_lane.short_move_dis):
                             message = 'HUB NOT CLEARING after hub cut\n'
-                            self.error.handle_lane_failure(cur_lane, message)
+                            self.error.handle_lane_failure(cur_lane, message, gcmd=gcmd)
                             return False
 
                     self.afcDeltaTime.log_with_time("Hub cut done")
 
             # Finalize unloading and reset lane state.
             cur_lane.loaded_to_hub = True
-            cur_lane.unit_obj.lane_tool_unloaded(cur_lane)
+            cur_lane.unit_obj.lane_loaded(cur_lane, gcmd=gcmd)
             cur_lane.status = AFCLaneState.NONE
 
             if (cur_lane.is_direct_hub()
@@ -2267,16 +2625,16 @@ class afc:
                 park_tries = 0
                 while not cur_lane.raw_load_state and cur_lane.prep_state:
                     park_tries += 1
-                    cur_lane.move_advanced(cur_lane.short_move_dis, SpeedMode.SHORT)
+                    cur_lane.move_advanced(cur_lane.short_move_dis, SpeedMode.SHORT, gcmd=gcmd)
                     if park_tries >= 5:
                         break
 
             if self.post_unload_macro is not None:
-                self.gcode.run_script_from_command(self.post_unload_macro)
+                self.run_script(self.post_unload_macro, gcmd=gcmd)
                 # TODO: Add afcDeltaTime log
 
             cur_lane.do_enable(False)
-            cur_lane.unit_obj.return_to_home()
+            cur_lane.unit_obj.return_to_home(gcmd=gcmd)
 
             cur_lane.espooler.stats.update_database()
 
@@ -2285,7 +2643,9 @@ class afc:
         # Update tool and lane status.
         cur_lane.disable_buffer()
         cur_lane.do_enable(False)
-        cur_lane.extruder_obj.estats.tc_tool_unload.increase_count()
+        # estats fields are only assigned once moonraker connects, stay unset if it never does.
+        if cur_lane.extruder_obj.estats._stats_ready:
+            cur_lane.extruder_obj.estats.tc_tool_unload.increase_count()
         self.save_vars()
         return True
 
@@ -2324,13 +2684,13 @@ class afc:
             if renamed in self.gcode.ready_gcode_handlers:
                 sm_command = f"{renamed} A={a_param}"
                 self.logger.info(f"Calling snapmakers T(n) command: {sm_command}")
-                self.gcode.run_script_from_command(sm_command)
+                self.run_script(sm_command, gcmd=gcmd)
                 return
 
         # Check if the bypass filament sensor detects filament; if so, abort the tool change.
-        if self._check_bypass(unload=False): return
+        if self._check_bypass(unload=False, gcmd=gcmd): return
 
-        if not self.function.check_homed():
+        if not self.function.check_homed(gcmd=gcmd):
             return False
 
         purge_length = gcmd.get('PURGE_LENGTH', None)
@@ -2342,7 +2702,7 @@ class afc:
             try:
                 purge_length = float(purge_length.lstrip('='))
             except ValueError:
-                self.error.AFC_error("PURGE_LENGTH must be a numeric value", pause=False)
+                self.error.AFC_error("PURGE_LENGTH must be a numeric value", pause=False, gcmd=gcmd)
                 return
 
         new_extruder_temp = gcmd.get('NEW_EXTRUDER_TEMP', None)
@@ -2350,7 +2710,8 @@ class afc:
             try:
                 new_extruder_temp = float(new_extruder_temp.lstrip('='))
             except ValueError:
-                self.error.AFC_error("NEW_EXTRUDER_TEMP must be a numeric value", pause=False)
+                self.error.AFC_error("NEW_EXTRUDER_TEMP must be a numeric value",
+                                     pause=False, gcmd=gcmd)
                 return
 
         command_line = gcmd.get_commandline()
@@ -2373,16 +2734,37 @@ class afc:
             Tcmd = command
 
         if Tcmd == '':
-            self.error.AFC_error("I did not understand the change -- " + cmd, pause=self.function.in_print())
+            self.error.AFC_error("I did not understand the change -- " + cmd,
+                                 pause=self.function.in_print(), gcmd=gcmd)
             return
 
-        self.CHANGE_TOOL(self.lanes[self.tool_cmds[Tcmd]], purge_length, new_extruder_temp=new_extruder_temp)
+        change_to_lane_name: str = self.tool_cmds.get(Tcmd, "")
+        change_to_lane = self.lanes.get(change_to_lane_name, None)
+        if change_to_lane:
+            change_to_lane.current_map = Tcmd
+            self.CHANGE_TOOL(change_to_lane, purge_length, new_extruder_temp=new_extruder_temp,
+                             gcmd=gcmd)
+        else:
+            self.error.AFC_error(f"Error trying to lookup lane for {Tcmd}", gcmd=gcmd)
 
-    def CHANGE_TOOL(self, cur_lane: AFCLane, purge_length: Optional[float]=None, restore_pos: bool=True, new_extruder_temp: Optional[float]=None) -> None:
+    def CHANGE_TOOL(self, cur_lane: AFCLane, purge_length: Optional[float]=None,
+                    restore_pos: bool=True, new_extruder_temp: Optional[float]=None, *,
+                    gcmd: AFCGcmd) -> None:
+        """
+        Perform a tool change: unload the currently loaded lane (if any) and
+        load `cur_lane`, heating/cooling extruders and handling infinite
+        runout along the way.
+
+        :param cur_lane: lane to change into
+        :param purge_length: amount of filament to poop, passed through to TOOL_LOAD
+        :param restore_pos: set False to skip restoring the toolhead position after loading
+        :param new_extruder_temp: temperature to heat the new extruder to before loading
+        :param gcmd: command context to run macros through, if any
+        """
         try:
             self.afcDeltaTime.set_start_time()
             # Check if the bypass filament sensor detects filament; if so, abort the tool change.
-            if self._check_bypass(unload=False):
+            if self._check_bypass(unload=False, gcmd=gcmd):
                 return
 
             self.next_lane_load = cur_lane.name
@@ -2396,9 +2778,10 @@ class afc:
                 # Heat the next extruder FIRST so that _heat_next_extruder reads the
                 # current target temperature before it is changed by the cooldown below.
                 next_temp = None if infinite_runout else new_extruder_temp
-                result = self._heat_next_extruder(wait=False, next_temp=next_temp)
+                result = self._heat_next_extruder(wait=False, next_temp=next_temp, gcmd=gcmd)
                 if not result:
-                    self.error.fix("Failed to select or heat next extruder", self.next_lane_load)
+                    self.error.fix("Failed to select or heat next extruder", self.next_lane_load,
+                                   gcmd=gcmd)
                     return
                 if infinite_runout:
                     cur_lane.status = AFCLaneState.LOADED
@@ -2422,6 +2805,9 @@ class afc:
                 # Set the in_toolchange flag to prevent overwriting the saved position during potential failures.
                 self.in_toolchange = True
 
+                current_lane_name: Optional[str] = None
+                unload_lane: Optional[AFCLane] = None
+
                 # Check if the lane has completed the preparation process required for tool changes.
                 if cur_lane._afc_prep_done:
                     # Log the tool change operation for debugging or informational purposes.
@@ -2435,20 +2821,24 @@ class afc:
                     if current_lane_name is not None:
                         unload_lane = self.lanes.get(current_lane_name, None)
                         if unload_lane is None:
-                            self.error.AFC_error('{} Unknown'.format(current_lane_name))
+                            self.error.AFC_error('{} Unknown'.format(current_lane_name), gcmd=gcmd)
                             return
                         force_unload = (infinite_runout and not unload_lane.extruder_obj.is_standalone())
                         if not self.TOOL_UNLOAD(unload_lane, set_start_time=False,
-                                                force_unload=force_unload):
+                                                force_unload=force_unload, gcmd=gcmd):
                             # Abort if the unloading process fails.
                             msg = (' UNLOAD ERROR NOT CLEARED')
-                            self.error.fix(msg, unload_lane)  #send to error handling
+                            self.error.fix(msg, unload_lane, gcmd=gcmd)  #send to error handling
+                            # Error happened, reset toolchanges without error count
+                            # and increase unload error count
+                            if self.afc_stats is not None:
+                                self.afc_stats.increase_unload_error_count(self)
                             return
 
                         if (force_unload
                             and not unload_lane.is_direct_hub()):
                             # Eject spool before loading next lane for infinite rollover
-                            self.LANE_UNLOAD(unload_lane)
+                            self.LANE_UNLOAD(unload_lane, gcmd=gcmd)
 
                 if adjusting_temperature:
                     # Now cool down last lanes extruder only when doing infinite runout since
@@ -2465,8 +2855,8 @@ class afc:
                         and self.park
                         and self.park_cmd is not None):
                         self.logger.info("Parking while waiting for extruder to heat.")
-                        self.gcode.run_script_from_command(
-                            f"{self.park_cmd} EXTRUDER={unload_lane.extruder_obj.name}"
+                        self.run_script(
+                            f"{self.park_cmd} EXTRUDER={unload_lane.extruder_obj.name}", gcmd=gcmd
                         )
 
                     next_heater = next_extruder_obj.get_heater()
@@ -2479,28 +2869,30 @@ class afc:
                         and self.wipe
                         and self.wipe_cmd is not None):
                         self.logger.info("Wiping ooze...")
-                        self.gcode.run_script_from_command(
-                            f"{self.wipe_cmd} EXTRUDER={unload_lane.extruder_obj.name}"
-                        )
+                        self.run_script(
+                            f"{self.wipe_cmd} EXTRUDER={unload_lane.extruder_obj.name}", gcmd=gcmd)
 
                 # Load the new lane and restore the toolhead position if successful.
-                if self.TOOL_LOAD(cur_lane, purge_length, set_start_time=False) and not self.error_state:
+                if (self.TOOL_LOAD(cur_lane, purge_length, set_start_time=False, gcmd=gcmd)
+                    and not self.error_state):
                     if restore_pos:
                         self.restore_pos()
                     total_time = self.afcDeltaTime.log_total_time("Total change time:")
-                    self.afc_stats.average_toolchange_time.average_time(total_time)
+                    if self.afc_stats is not None:
+                        self.afc_stats.average_toolchange_time.average_time(total_time)
                     self.in_toolchange = False
                     cur_lane.extruder_obj.estats.increase_toolcount_change()
                 else:
                     # Error happened, reset toolchanges without error count
-                    if not self.testing:
-                        self.afc_stats.reset_toolchange_wo_error()
+                    # and increase load error count
+                    if self.afc_stats is not None:
+                        self.afc_stats.increase_load_error_count(self)
             else:
                 # Calling handle activate extruder just to make sure lanes are synced as tool
                 # could have been changed with KTC SELECT_TOOL and lane might not be synced
                 # properly
                 # Take call out once transitioned away from KTC
-                self.function._handle_activate_extruder(0)
+                self.function.handle_activate_extruder(0, gcmd=gcmd)
                 self.logger.info("{} already loaded".format(cur_lane.name))
                 if not self.error_state and self.current_toolchange == -1:
                     self.current_toolchange += 1
@@ -2511,7 +2903,7 @@ class afc:
             self.logger.error("Unexpected error during CHANGE_TOOL:\n", traceback=trace)
             self.error.AFC_error(
                 "An unexpected error occurred during CHANGE_TOOL. Please check the logs and report this issue to developers.",
-                pause=self.function.in_print()
+                pause=self.function.in_print(), gcmd=gcmd
             )
         finally:
             self.next_lane_load = None
@@ -2539,6 +2931,7 @@ class afc:
         Displays current status of AFC for webhooks
         """
         str = {}
+        str['version']                  = AFC_VERSION
         str['current_load']             = self.current
         str['current_lane']             = self.current_loading
         str['next_lane']                = self.next_lane_load
@@ -2567,6 +2960,8 @@ class afc:
         str["buffers"] = list(self.buffers.keys())
         str["message"] = self._get_message()
         str["led_state"] = self.led_state
+
+        str["multiple_tool_mapping"] = self.enable_multiple_mapping
         return str
 
     def _webhooks_status(self, web_request):
@@ -2586,6 +2981,7 @@ class afc:
             str[unit.name]['system']['hub_loaded'] = unit.hub_obj.state if unit.hub_obj is not None else None
 
         str["system"]                           = {}
+        str["system"]['version']                = AFC_VERSION
         str["system"]['current_load']           = self.current
         str["system"]['num_units']              = len(self.units)
         str["system"]['num_lanes']              = numoflanes
@@ -2710,9 +3106,9 @@ class afc:
                         lane_obj = self.lanes.get(curr_extr_lane, None)
                         if lane_obj:
                             if (lane_obj.name == curr_extruder.lane_loaded
-                                and map == lane_obj.map):
+                                and map in lane_obj.map):
                                 break
-                            elif (lane_obj.map == map):
+                            elif (map in lane_obj.map):
                                 self.logger.raw(
                                     ("<span class=warning--text>WARNING: "
                                     f"Not setting temperature for {map} since another lane is loaded for {curr_extruder.name}</span>")
@@ -2743,7 +3139,9 @@ class afc:
         pheaters.set_temperature(heater, temp, should_wait)
         self.logger.debug("Done setting temp")
 
-    def _heat_next_extruder(self, wait=True, next_temp: Optional[float]=None) -> Union[Tuple[AFCExtruder, float], bool]:
+    def _heat_next_extruder(
+        self, wait=True, next_temp: Optional[float]=None, *, gcmd: AFCGcmd
+    ) -> Union[Tuple[AFCExtruder, float], bool]:
         """
         Heats the next extruder if it is not the current extruder.
         This function checks if the next lane to load is specified and if it is different from the current extruder.
@@ -2753,6 +3151,7 @@ class afc:
         :param wait: Whether to wait for the next extruder to reach the target temperature before proceeding with the tool change
         :param next_temp: The temperature to set for the next extruder. If None, uses the current toolhead extruder heater's
             target temperature as the setpoint for the next extruder.
+        :param gcmd: command context to run the pause through, if any
         :return: A tuple of the next extruder object and the target temperature if successful, or False if there was an error
         """
         # Check if the current extruder is loaded with the lane to be unloaded.
@@ -2760,7 +3159,8 @@ class afc:
             next_extruder = self.lanes[self.next_lane_load].extruder_obj
         else:
             # Add correct error state if next lane load is None
-            self.error.AFC_error("Next lane load is None, cannot proceed with tool change", pause=self.function.in_print())
+            self.error.AFC_error("Next lane load is None, cannot proceed with tool change",
+                                 pause=self.function.in_print(), gcmd=gcmd)
             next_extruder = None
             return False
 
@@ -2881,6 +3281,9 @@ class afc:
         """
         short = bool(gcmd.get_int("SHORT", self.short_stats))
 
+        if self.afc_stats is None:
+            self.logger.info("AFC stats are not available, Moonraker never connected.")
+            return
         self.afc_stats.print_stats(afc_obj=self, short=short)
 
     cmd_AFC_CHANGE_BLADE_help = "Sets cutter blade changed date and resets total count since blade was changed"
@@ -2950,7 +3353,7 @@ class afc:
             self.logger.info(f'Extruder stats reset for {extruder.name}')
 
         if extruder or lane:
-            if not self.db_backup:
+            if not self.db_backup and self.moonraker is not None:
                 error = self.moonraker.trigger_db_backup()
                 if error: return
                 self.db_backup = True
@@ -2959,8 +3362,9 @@ class afc:
             if "all" in extruder.lower():
                 for extruder_obj in self.tools.values():
                     reset_extruder(extruder_obj)
-                self.afc_stats.average_tool_load_time.reset_count()
-                self.afc_stats.reset_average_times()
+                if self.afc_stats is not None:
+                    self.afc_stats.average_tool_load_time.reset_count()
+                    self.afc_stats.reset_average_times()
             else:
                 extruder_obj: AFCExtruder = self.tools.get(extruder, None)
                 if extruder_obj:

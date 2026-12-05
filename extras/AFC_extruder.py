@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from kinematics.extruder import PrinterExtruder
     from gcode import GCodeCommand
+    from extras.AFC_utils import AFCGcmd
     from toolhead import ToolHead
     from extras.heaters import Heater
     from extras.AFC import afc
@@ -31,11 +32,12 @@ if TYPE_CHECKING:
     from extras.AFC_functions import afcFunction
     from extras.AFC_utils import AFC_moonraker
     from extras.AFC_lane import AFCLane
+    from extras.filament_switch_sensor import SwitchSensor
 
 try: from extras.AFC_utils import ERROR_STR
 except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
 
-try: from extras.AFC_utils import add_filament_switch
+try: from extras.AFC_utils import add_filament_switch, VirtualFilamentSensor, PollingEndstopWrapper
 except: raise error(ERROR_STR.format(import_lib="AFC_utils", trace=traceback.format_exc()))
 
 try: from extras.AFC_lane import AFCLane, AFCU1Lane
@@ -87,6 +89,10 @@ class AFCExtruderStats:
         self.tc_tool_unload: AFCStats_var
         self.tc_tool_load: AFCStats_var
 
+        # Stats fields above are only assigned once handle_moonraker_stats runs,
+        # which requires a successful moonraker connection; guards check_cut_threshold
+        # against running before that, e.g. when moonraker never connects.
+        self._stats_ready: bool = False
 
     def handle_moonraker_stats(self):
         """
@@ -137,11 +143,16 @@ class AFCExtruderStats:
             self.last_blade_changed.value = "N/A"
             self.last_blade_changed.update_database()
 
+        self._stats_ready = True
+
     def check_cut_threshold(self):
         """
         Function checks current cut value against users threshold value, outputs warning when cut is within
         1k cuts of threshold. Outputs errors once number of cuts exceed threshold
         """
+        if not self._stats_ready:
+            return
+
         send_message = False
         message_type = None
         blade_changed_date_string = self.last_blade_changed
@@ -178,6 +189,9 @@ class AFCExtruderStats:
         """
         Helper function for increasing all cut counts
         """
+        if not self._stats_ready:
+            return
+
         self.cut_total.increase_count()
         self.cut_total_since_changed.increase_count()
         self.check_cut_threshold()
@@ -187,6 +201,9 @@ class AFCExtruderStats:
         Helper function for increasing total toolchange count and number of toolchanges with
         error count.
         """
+        if not self._stats_ready:
+            return
+
         self.tc_total.increase_count()
         self.obj.afc.afc_stats.increase_toolchange_wo_error()
 
@@ -194,6 +211,9 @@ class AFCExtruderStats:
         """
         Resets extruders load/unload/change total/select/unselect values and updates database
         """
+        if not self._stats_ready:
+            return
+
         self.tc_total.reset_count()
         self.tc_tool_unload.reset_count()
         self.tc_tool_load.reset_count()
@@ -272,11 +292,14 @@ class AFCExtruder:
         self.tc_lane: Optional[AFCLane|None]            = None
         self.tool: Optional[str]        = config.get('tool', None)
         self.tool_obj                   = None
-        self.map: Optional[str]         = config.get('map', None)
+        self.map: list                  = config.getlist('map', [])
         self.no_lanes                   = False
         self.custom_tool_swap: Optional[str] = config.get("custom_tool_swap", None)
         self.custom_unselect: Optional[str] = config.get("custom_unselect", None)
-        self.enable_standalone_purge: bool  = config.getboolean("enable_standalone_purge", self.afc.enable_standalone_purge)
+        self.enable_standalone_purge: bool  = config.getboolean("enable_standalone_purge",
+                                                                self.afc.enable_standalone_purge)
+        self.standalone_auto_load_unload: bool  = config.getboolean("standalone_auto_load_unload",
+                                                                    self.afc.standalone_auto_load_unload)
 
         self.lane_loaded: Optional[str] = None
         self.lanes: Dict                = {}
@@ -288,12 +311,30 @@ class AFCExtruder:
         self.park_detector_obj   = None
 
         self.tool_start_state = False
+        self.fila_tool_start: SwitchSensor|VirtualFilamentSensor|None=None
+        # Software MCU endstop for a U1-style motion sensor (set below when one
+        # is configured), so it can be homed against like a pin_tool_start switch.
+        self.tool_start_endstop: Optional[PollingEndstopWrapper] = None
+
+        # Per-lane clones of tool_start_endstop, keyed by lane name, so lanes
+        # sharing this extruder's U1 sensor each home against their own
+        # endstop instead of piling every lane's stepper onto one shared
+        # get_steppers() list. See get_tool_start_endstop_for_lane.
+        self._lane_tool_start_endstops: Dict[str, PollingEndstopWrapper] = {}
         if self.tool_start is not None:
             if "unknown" == self.tool_start.lower():
                 raise error(f"Unknown is not valid for pin_tool_start in [{self.fullname}] config.")
 
             if self.tool_start == "buffer":
                 self.logger.info("Setting up as buffer")
+            elif self.tool_start == "virtual":
+                # Virtual toolhead sensor for toolheads without a physical sensor (standalone
+                # toolchanger lanes only)
+                self.fila_tool_start = VirtualFilamentSensor(self.printer,
+                                                             f"{self.name}_tool_start", self.logger,
+                                                             show_in_gui=self.enable_sensors_in_gui,
+                                                             enable_cb=self._virtual_tool_start_toggle)
+                self.orig_note_filament_present = self.fila_tool_start.runout_helper.note_filament_present
             else:
                 self.fila_tool_start, self.debounce_button_start = add_filament_switch(f"{self.name}_tool_start", self.tool_start, self.printer,
                                                                                     self.enable_sensors_in_gui, self.handle_start_runout, self.enable_runout,
@@ -311,6 +352,20 @@ class AFCExtruder:
             self.fila_tool_start.runout_helper.runout_pause = False
             self.fila_tool_start.runout_helper.runout_gcode = 1
             self.fila_tool_start.runout_helper._runout_event_handler = self.handle_start_runout
+            # Already a plain boolean, so this just needs a poll loop, not
+            # threshold math; any MCU works since the sensor's own MCU isn't reachable from here.
+            self.tool_start_endstop = PollingEndstopWrapper(
+                self.reactor, lambda: self.printer.lookup_object('mcu'),
+                lambda: bool(getattr(self.fila_tool_start, 'runout_buttun_state', False)))
+            # Registered here since unit_obj.extruder_obj isn't resolved until
+            # connect time; attaching it to a stepper is deferred to handle_unit_connect.
+            query_endstops = self.printer.load_object(config, "query_endstops")
+            try:
+                query_endstops.register_endstop(self.tool_start_endstop,
+                                                f"{self.name}_tool_start")
+            except Exception as e:
+                err_msg = f"Error trying to register tool_start endstop for {self.fullname}.\n Error:{e}"
+                raise error(err_msg)
 
         self.tool_end_state = False
         if self.tool_end is not None:
@@ -375,6 +430,27 @@ class AFCExtruder:
     def __str__(self):
         return self.name
 
+    def get_tool_start_endstop_for_lane(self, lane_name: str) -> Optional[PollingEndstopWrapper]:
+        """
+        Return a per-lane PollingEndstopWrapper that polls this extruder's U1
+        tool_start sensor, creating and registering one on first use. Lanes
+        sharing this extruder must each call this instead of adding their
+        stepper directly to tool_start_endstop, so one lane's homing move
+        doesn't pull in other lanes' steppers via a shared stepper list.
+
+        :param lane_name: Name of the lane requesting its own endstop.
+        :return Optional[PollingEndstopWrapper]: Per-lane endstop, or None if
+            this extruder has no U1-style software tool_start endstop.
+        """
+        if self.tool_start_endstop is None:
+            return None
+        if lane_name not in self._lane_tool_start_endstops:
+            query_endstops = self.printer.lookup_object('query_endstops')
+            endstop_name = f"{lane_name}_tool_start"
+            self._lane_tool_start_endstops[lane_name] = self.tool_start_endstop.for_stepper(
+                endstop_name, query_endstops)
+        return self._lane_tool_start_endstops[lane_name]
+
     def _check_extruder_name(self):
         """
         Helper method the verify that "extruder" exists in either the config name or in
@@ -411,13 +487,22 @@ class AFCExtruder:
             self.tc_lane._load_state = self.tc_lane.prep_state = self.tool_start_state
 
             if self.tool_start_state:
-                self.tc_lane.set_tool_loaded()
-                self.tc_lane.set_loaded()
+                self.tc_lane.set_loaded(gcmd="callback")
+                self.tc_lane.set_tool_loaded(gcmd="callback")
 
             if self.tool_start == "buffer":
-                raise error(
-                    f"buffer is not valid config for pin_tool_start when using {self.name} as a standalone extruder"
+                error_msg = (
+                    f"buffer is not valid config for pin_tool_start when using {self.name} "
+                    "as a standalone extruder"
                 )
+                raise error(error_msg)
+        else:
+            if self.tool_start == "virtual":
+                error_msg = (
+                    f"{self.fullname} config section cannot have a virtual toolhead sensor when "
+                    "lanes are configured for this toolhead."
+                )
+                raise error(error_msg)
 
     def handle_connect(self):
         """
@@ -493,7 +578,7 @@ class AFCExtruder:
         """
         self.estats.handle_moonraker_stats()
 
-    def _handle_toolhead_sensor_runout(self, state, sensor_name):
+    def _handle_toolhead_sensor_runout(self, state, sensor_name, gcmd: AFCGcmd):
         """
         Handles runout detection at the toolhead sensors (tool_start or tool_end).
         Notifies the currently loaded lane if filament is missing at the toolhead sensor.
@@ -501,13 +586,14 @@ class AFCExtruder:
         is set to True, raises an AFC error and pauses the print while printing.
         :param state: Boolean indicating sensor state (True = filament present, False = runout)
         :param sensor_name: Name of the triggering sensor ("tool_start" or "tool_end")
+        :param gcmd: command context this runout was triggered through
         """
         # Notify the currently loaded lane if filament is missing at toolhead
         if not state:
             if self.lane_loaded and self.lane_loaded in self.lanes:
                 lane = self.lanes[self.lane_loaded]
                 if hasattr(lane, "handle_toolhead_runout"):
-                    lane.handle_toolhead_runout(sensor=sensor_name)
+                    lane.handle_toolhead_runout(sensor=sensor_name, gcmd=gcmd)
             elif (self.enable_runout
                   and self.enable_runout_in_bypass
                   and not self.afc.in_toolchange
@@ -523,7 +609,7 @@ class AFCExtruder:
                 #   5. The toolhead is active on the shuttle (prevents docked/parked toolheads from pausing in multi-tool setups).
                 #   6. The printer is actively printing.
                 msg = f"Toolhead runout detected by {sensor_name} sensor in bypass/manual mode."
-                self.afc.error.AFC_error(msg)
+                self.afc.error.AFC_error(msg, gcmd=gcmd)
 
     def handle_start_runout( self, eventtime):
         """
@@ -536,10 +622,12 @@ class AFCExtruder:
 
         :param eventtime: Event time from the button press
         """
-        self._handle_toolhead_sensor_runout(self.fila_tool_start.runout_helper.filament_present, "tool_start")
-        self.fila_tool_start.runout_helper.min_event_systime = self.reactor.monotonic() + self.fila_tool_start.runout_helper.event_delay
+        runout_helper = self.fila_tool_start.runout_helper
+        self._handle_toolhead_sensor_runout(runout_helper.filament_present, "tool_start",
+                                            gcmd="callback")
+        runout_helper.min_event_systime = (self.reactor.monotonic() + runout_helper.event_delay)
 
-    def note_tool_start_callback(self, state, force=False):
+    def note_tool_start_callback(self, state, force=False, gcmd: AFCGcmd="callback"):
         """
         Method for overriding runout_helper.note_filament_present for passed in filament_motion_sensor
         object. Currently this is only needed for to allow AFC to work with Snapmakers U1 toolhead
@@ -550,9 +638,9 @@ class AFCExtruder:
                       through to original note_filament_present method.
         """
         self.orig_note_filament_present(state, force)
-        self.tool_start_callback(0, state)
+        self.tool_start_callback(0, state, gcmd=gcmd)
 
-    def tool_start_callback(self, eventtime, state):
+    def tool_start_callback(self, eventtime, state, *, gcmd: AFCGcmd="callback"):
         """
         Callback for the tool_start (pre-extruder) filament sensor.
         Updates the sensor state and triggers runout handling if filament is missing.
@@ -587,10 +675,10 @@ class AFCExtruder:
                             # extruder at once.
                             if (not self.load_active
                                 and not getattr(self.tc_lane, 'custom_load_cmd', None)):
-                                self.load_unload_sequence(self.tool_stn)
+                                self.load_unload_sequence(self.tool_stn, gcmd=gcmd)
                         else:
-                            self.tc_lane.set_tool_unloaded()
-                            self.tc_lane.set_unloaded()
+                            self.tc_lane.set_tool_unloaded(gcmd=gcmd)
+                            self.tc_lane.set_unloaded(gcmd=gcmd)
 
                     elif (self.tc_lane._afc_prep_done
                           and actively_printing):
@@ -603,6 +691,86 @@ class AFCExtruder:
 
         self.tool_start_state = state
 
+    def _set_standalone_lane_states(self, enabled: bool, gcmd: AFCGcmd) -> None:
+        """
+        Sync the standalone toolchanger lane's tool-loaded state with the extruder.
+
+        Marks the lane tool-loaded when enabled, or tool-unloaded when not. For a
+        virtual tool_start sensor, disabling also clears the lane back to fully
+        unloaded since there is no hardware sensor left holding it "prepped".
+
+        :param enabled: True to mark the lane loaded, False to mark it unloaded.
+        :param gcmd: command context the lane updates are run through, if any
+        """
+        lane = self.tc_lane
+        if lane is None: return
+        if enabled:
+            lane.set_loaded(gcmd=gcmd)
+            lane.set_tool_loaded(gcmd=gcmd)
+            if not self.on_shuttle():
+                lane.unit_obj.lane_tool_loaded_idle(lane, gcmd=gcmd)
+        else:
+            lane.set_tool_unloaded(gcmd=gcmd)
+            if self.tool_start == "virtual":
+                lane.set_unloaded(gcmd=gcmd)
+
+    def _apply_virtual_tool_start_state(self, enabled: bool) -> None:
+        """
+        Shared bookkeeping for the virtual tool_start sensor state.
+
+        Keeps the sensor flags (`sensor_enabled`/`filament_present`), `tool_start_state`
+        and the standalone lane's loaded state in sync. Filament presence is assigned
+        directly instead of going through `note_filament_present` so toggling the switch
+        is purely bookkeeping and can never fire a runout.
+
+        :param enabled: New filament-present state for the virtual sensor.
+        """
+        if self.tool_start != "virtual": return
+
+        enabled = bool(enabled)
+        helper = self.fila_tool_start.runout_helper
+        helper.sensor_enabled = enabled
+        helper.filament_present = enabled
+        self.tool_start_state = enabled
+
+    def _virtual_tool_start_toggle(self, enabled: bool, gcmd: AFCGcmd) -> None:
+        """
+        Callback for the virtual tool_start sensor's GUI switch (SET_FILAMENT_SENSOR
+        ENABLE=). The switch state is the filament-present state; no hardware is read.
+        For a standalone extruder this routes through the normal tool_start_callback
+        auto load/unload chain (which owns persisting any resulting state change),
+        same as a real hardware sensor triggering.
+
+        :param enabled: New ENABLE value from SET_FILAMENT_SENSOR.
+        """
+        self.note_tool_start_callback(enabled, gcmd=gcmd)
+        self._apply_virtual_tool_start_state(enabled)
+        self.logger.info(f"Virtual toolhead sensor for {self.name} "
+                         f"{'enabled.' if enabled else 'disabled'}")
+        if self.afc.prep_done:
+            self.afc.save_vars()
+
+    def restore_virtual_tool_start(self, enabled: bool, gcmd: AFCGcmd) -> None:
+        """
+        Restore the virtual tool_start sensor state from the vars file during PREP,
+        same pattern as the virtual bypass restore.
+
+        :param enabled: Persisted filament-present state, defaults to False on a
+                        fresh install.
+        :param gcmd: command context the lane updates are run through, if any
+        """
+        enabled = bool(enabled)
+        if enabled == self.tool_start_state:
+            return
+
+        if self.tc_lane is None:
+            return
+
+        self._apply_virtual_tool_start_state(enabled)
+        self._set_standalone_lane_states(enabled, gcmd=gcmd)
+        self.tc_lane._load_state = self.tc_lane.prep_state = enabled
+        self.logger.info(f"Virtual toolhead sensor for {self.name} restored as "
+                         f"{'enabled, filament loaded' if enabled else 'disabled'}")
 
     def buffer_trailing_callback(self, eventtime, state):
         self.buffer_trailing = state
@@ -620,8 +788,10 @@ class AFCExtruder:
         """
 
         # TODO: Need to figure out correct runout for toolheads without units attached (toolchanger setups)
-        self._handle_toolhead_sensor_runout(self.fila_tool_end.runout_helper.filament_present, "tool_end")
-        self.fila_tool_end.runout_helper.min_event_systime = self.reactor.monotonic() + self.fila_tool_end.runout_helper.event_delay
+        runout_helper = self.fila_tool_end.runout_helper
+        self._handle_toolhead_sensor_runout(runout_helper.filament_present, "tool_end",
+                                            gcmd="callback")
+        runout_helper.min_event_systime = self.reactor.monotonic() + runout_helper.event_delay
 
     def tool_end_callback(self, eventtime, state):
         """
@@ -640,7 +810,7 @@ class AFCExtruder:
 
         return self.toolhead_extruder.get_heater()
 
-    def load_unload_sequence(self, distance: float) -> None:
+    def load_unload_sequence(self, distance: float, gcmd: AFCGcmd) -> None:
         """
         Starts unloading/loading sequence for extruders, currently only for toolheads without lanes
         attached to a toolhead
@@ -653,18 +823,37 @@ class AFCExtruder:
 
         This sequence has been setup so that this can happen during a print without causing TTC's
 
+        When `standalone_auto_load_unload` is disabled, the hotend is not heated and no filament is
+        moved; only the lane/extruder variables are updated to reflect the requested
+        load/unload state, as if the sequence had completed.
+
         :param distance: distance to load filament, this is set to `self.current_move_distance` so
                          that distance is saved and used in move_extruder function once extruder is
                          up to temperature
+        :param gcmd: command context the lane updates are run through, if any. Only used for the
+            immediate (standalone_auto_load_unload disabled) path, since the temperature-wait path
+            finishes asynchronously on a reactor timer after this function returns.
         """
         info_str = "Loading" if distance > 0 else "Unloading"
+        loaded = bool(distance > 0)
+
+        if not self.standalone_auto_load_unload:
+            self.tc_lane.status = AFCLaneState.TOOLED if loaded else AFCLaneState.NONE
+            self.tc_lane.need_purge = False
+            self._set_standalone_lane_states(loaded, gcmd=gcmd)
+            self._apply_virtual_tool_start_state(loaded)
+            self.logger.info(
+                f"{info_str} {self.name} skipped: standalone_auto_load_unload is disabled, "
+                "hotend heating and filament move were not performed")
+            return
+
         self.logger.info(f"{info_str} {self.name}")
         self.load_active = True
         self.current_move_distance = distance
         # TODO: maybe make this so this same function can be called normally when lanes are assigned
         # to extruders...
         if distance > 0:
-            self.tc_lane.unit_obj.lane_loading(self.tc_lane)
+            self.tc_lane.unit_obj.lane_loading(self.tc_lane, gcmd=gcmd)
             self.tc_lane.status = AFCLaneState.TOOL_LOADING
         else:
             self.tc_lane.status = AFCLaneState.TOOL_UNLOADING
@@ -770,14 +959,15 @@ class AFCExtruder:
                 info_str = "loading to" if self.current_move_distance > 0 else "unloading from"
                 self.logger.info(f"{self.th_extruder_name} temp within range, {info_str} nozzle")
                 self.move_extruder(self.current_move_distance)
-                if self.current_move_distance > 0:
-                    self.tc_lane.set_loaded()
-                    self.tc_lane.set_tool_loaded()
-                else:
-                    self.tc_lane.set_tool_unloaded()
+                loaded = bool(self.current_move_distance > 0)
+
+                self._set_standalone_lane_states(loaded, gcmd="callback")
+                self._apply_virtual_tool_start_state(loaded)
+                if self.tool_start == "virtual":
+                    self.tc_lane._load_state = self.tc_lane.prep_state = loaded
             else:
                 self.load_active = False
-                self.tc_lane.set_unloaded()
+                self.tc_lane.set_unloaded(gcmd="callback")
                 self.afc.save_vars()
                 self.logger.error(
                     f"Filament is no longer detected at tool start sensor for {self.name}.\n"
@@ -930,7 +1120,7 @@ class AFCExtruder:
         else:
             return False
 
-    def prep_on_shuttle_check(self, lane: AFCLane) -> str:
+    def prep_on_shuttle_check(self, lane: AFCLane, gcmd: AFCGcmd) -> str:
         """
         This helper method should only be called during PREP as it's a helper to check
         if toolhead is on the shuttle or not and will set toolhead leds correctly.
@@ -939,18 +1129,49 @@ class AFCExtruder:
         current lane name.
 
         :param lane: AFCLane for current extruder to easily set leds though its unit object
+        :param gcmd: command context the led macros are run through, if any
         :return str: Message string if lane is loaded to toolhead or in toolhead and on shuttle
         """
         msg = ""
         on_shuttle = ""
         if (self.tool_obj
             and self.tc_unit_name):
-            lane.unit_obj.lane_tool_loaded_idle(lane)
+            lane.unit_obj.lane_tool_loaded_idle(lane, gcmd=gcmd)
             if self.on_shuttle():
                 on_shuttle = " and toolhead on shuttle"
-                lane.unit_obj.lane_tool_loaded(lane)
+                lane.unit_obj.lane_tool_loaded(lane, gcmd=gcmd)
         msg += f"<span class=primary--text> in ToolHead{on_shuttle}</span>"
         return msg
+
+    def clear_stale_sensor_state(self, lane: AFCLane) -> None:
+        """
+        Clear stale tool_start_state / filament_present / FPS latch so
+        calibration reads real-time sensor values.
+
+        :param lane: AFCLane whose buffer latch state to clear.
+        """
+        if self.fila_tool_start is not None:
+            self.fila_tool_start.runout_helper.filament_present = False
+        self.tool_start_state = False
+        buffer_obj = getattr(lane, 'buffer_obj', None)
+        if (buffer_obj is not None
+            and hasattr(buffer_obj, 'clear_advance_latch')):
+            buffer_obj.clear_advance_latch()
+        self.reactor.pause(self.reactor.monotonic() + 0.5)
+
+    @property
+    def has_toolhead_sensor(self) -> bool:
+        """
+        True when there is a real toolhead sensor to confirm/home against,
+        either a pin_tool_start switch/buffer-ramming setup or a U1-style
+        motion sensor (u1_filament_sensor_name). False for a virtual sensor
+        (no hardware to confirm against) or no toolhead sensor configured.
+
+        :return bool: True if a real toolhead sensor is configured.
+        """
+        if self.tool_start == "virtual":
+            return False
+        return bool(self.tool_start) or self.fila_tool_start is not None
 
     def is_standalone(self):
         """
@@ -1080,6 +1301,7 @@ class AFCExtruder:
         self.response['is_standalone'] = self.is_standalone()
         self.response['next_pickup'] = self.next_pickup
         self.response['status'] = self.status
+        self.response['extruder_name'] = self.th_extruder_name
 
         return self.response
 

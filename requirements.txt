@@ -4,3 +4,5 @@ mypy==1.5.1
 pytest==9.0.2
 pytest-cov==7.0.0
 pytest-sugar==1.1.1
+Jinja2==3.1.6
+rich==15.0.0; python_version >= "3.9"

@@ -41,7 +41,7 @@ def _make_stepper(name="lane1", extruder_name="extruder"):
     stepper.extruder_obj = MagicMock()
     stepper.extruder_obj.th_extruder_name = stepper.extruder_obj.name = extruder_name
     stepper.afc_extruder_name = extruder_name
-    stepper._synced_to_extruder = False
+    stepper._synced_to_extruder = None
     stepper._print_current_set = False
 
     # Extruder stepper mock
@@ -136,33 +136,33 @@ class TestSetCurrent:
     def test_no_script_when_tmc_print_current_is_none(self):
         s = _make_stepper()
         s.tmc_print_current = None
-        s._set_current(1.0)
-        s.gcode.run_script_from_command.assert_not_called()
+        s._set_current(1.0, gcmd=MagicMock())
+        s.afc.gcode.run_script_from_command.assert_not_called()
 
     def test_no_script_when_current_arg_is_none(self):
         s = _make_stepper()
         s.tmc_print_current = 0.8
-        s._set_current(None)
-        s.gcode.run_script_from_command.assert_not_called()
+        s._set_current(None, gcmd=MagicMock())
+        s.afc.gcode.run_script_from_command.assert_not_called()
 
     def test_runs_script_when_both_set(self):
         s = _make_stepper()
         s.tmc_print_current = 0.8
-        s._set_current(0.6)
-        s.gcode.run_script_from_command.assert_called_once()
+        s._set_current(0.6, gcmd=MagicMock())
+        s.afc.gcode.run_script_from_command.assert_called_once()
 
     def test_script_contains_stepper_name(self):
         s = _make_stepper(name="lane1")
         s.tmc_print_current = 0.8
-        s._set_current(0.6)
-        script = s.gcode.run_script_from_command.call_args[0][0]
+        s._set_current(0.6, gcmd=MagicMock())
+        script = s.afc.gcode.run_script_from_command.call_args[0][0]
         assert "lane1" in script
 
     def test_script_contains_current_value(self):
         s = _make_stepper()
         s.tmc_print_current = 0.8
-        s._set_current(0.6)
-        script = s.gcode.run_script_from_command.call_args[0][0]
+        s._set_current(0.6, gcmd=MagicMock())
+        script = s.afc.gcode.run_script_from_command.call_args[0][0]
         assert "0.6" in script
 
 
@@ -175,17 +175,18 @@ class TestCurrentHelpers:
         s.tmc_load_current = 1.2
         s._print_current_set = True
         s._set_current = MagicMock()
-        s.set_load_current()
-        s._set_current.assert_called_once_with(1.2)
+        gcmd = MagicMock()
+        s.set_load_current(gcmd=gcmd)
+        s._set_current.assert_called_once_with(1.2, gcmd=gcmd)
         assert not s._print_current_set
-    
+
     def test_set_load_current_print_current_not_set(self):
         s = _make_stepper()
         s.tmc_print_current = 0.8
         s.tmc_load_current = 1.2
         s._print_current_set = False
         s._set_current = MagicMock()
-        s.set_load_current()
+        s.set_load_current(gcmd=MagicMock())
         s._set_current.assert_not_called()
 
     def test_set_load_current_print_current_not_set_called_twice(self):
@@ -194,9 +195,10 @@ class TestCurrentHelpers:
         s.tmc_load_current = 1.2
         s._print_current_set = True
         s._set_current = MagicMock()
-        s.set_load_current()
-        s.set_load_current()
-        s._set_current.assert_called_once_with(1.2)
+        gcmd = MagicMock()
+        s.set_load_current(gcmd=gcmd)
+        s.set_load_current(gcmd=gcmd)
+        s._set_current.assert_called_once_with(1.2, gcmd=gcmd)
         assert not s._print_current_set
 
     def test_set_print_current_calls_set_current_with_print_value(self):
@@ -204,8 +206,9 @@ class TestCurrentHelpers:
         s.tmc_print_current = 0.5
         s.tmc_load_current = 1.0
         s._set_current = MagicMock()
-        s.set_print_current()
-        s._set_current.assert_called_once_with(0.5)
+        gcmd = MagicMock()
+        s.set_print_current(gcmd=gcmd)
+        s._set_current.assert_called_once_with(0.5, gcmd=gcmd)
         assert s._print_current_set
 
     def test_set_print_current_calls_set_current_with_print_value_called_twice(self):
@@ -213,9 +216,10 @@ class TestCurrentHelpers:
         s.tmc_print_current = 0.5
         s.tmc_load_current = 1.0
         s._set_current = MagicMock()
-        s.set_print_current()
-        s.set_print_current()
-        s._set_current.assert_called_once_with(0.5)
+        gcmd = MagicMock()
+        s.set_print_current(gcmd=gcmd)
+        s.set_print_current(gcmd=gcmd)
+        s._set_current.assert_called_once_with(0.5, gcmd=gcmd)
         assert s._print_current_set
 
     def test_set_print_current_call_already_enabled(self):
@@ -224,7 +228,7 @@ class TestCurrentHelpers:
         s.tmc_print_current = 0.5
         s.tmc_load_current = 1.0
         s._set_current = MagicMock()
-        s.set_print_current()
+        s.set_print_current(gcmd=MagicMock())
         s._set_current.assert_not_called()
 
 
@@ -248,6 +252,25 @@ class TestUpdateRotationDistance:
         s.base_rotation_dist = 8.0
         s.update_rotation_distance(4.0)
         s.extruder_stepper.stepper.set_rotation_distance.assert_called_once_with(2.0)
+
+
+# ── get_current_rotation_distance ────────────────────────────────────────────
+
+class TestGetCurrentRotationDistance:
+    def test_returns_steppers_currently_set_rotation_distance(self):
+        s = _make_stepper()
+        s.extruder_stepper.stepper.get_rotation_distance.return_value = (3.21, 16)
+        assert s.get_current_rotation_distance() == 3.21
+
+
+# ── set_current_rotation_distance ────────────────────────────────────────────
+
+class TestSetCurrentRotationDistance:
+    def test_sets_rotation_distance_directly_without_base_multiplier_math(self):
+        s = _make_stepper()
+        s.base_rotation_dist = 8.0
+        s.set_current_rotation_distance(5.55)
+        s.extruder_stepper.stepper.set_rotation_distance.assert_called_once_with(5.55)
 
 
 # ── get_kinematics / get_steppers / calc_position ────────────────────────────
@@ -334,98 +357,135 @@ class TestSyncUnsync:
         s = _make_stepper(extruder_name="extruder")
         s._set_current = MagicMock()
         s.set_print_current = MagicMock()
-        s.sync_to_extruder(update_current=False)
+        s.sync_to_extruder(update_current=False, gcmd=MagicMock())
         s.extruder_stepper.sync_to_extruder.assert_called_once_with("extruder")
 
     def test_sync_calls_extruder_stepper_sync_already_synced(self):
         s = _make_stepper(extruder_name="extruder")
-        s._synced_to_extruder = True
+        s._synced_to_extruder = "extruder"
         s._set_current = MagicMock()
         s.set_print_current = MagicMock()
-        s.sync_to_extruder(update_current=True)
+        s.sync_to_extruder(update_current=True, gcmd=MagicMock())
         s.extruder_stepper.sync_to_extruder.assert_not_called()
         s.set_print_current.assert_called_once()
+
+    def test_sync_resyncs_when_already_synced_to_a_different_extruder(self):
+        """GH #775: the guard must track which extruder it's synced to, not
+        just whether it's synced -- a stale sync to a different extruder
+        must trigger a real resync, not be skipped like the already-correct
+        case above."""
+        s = _make_stepper(extruder_name="extruder")
+        s._synced_to_extruder = "extruder1"
+        s._set_current = MagicMock()
+        s.set_print_current = MagicMock()
+        s.sync_to_extruder(update_current=True, gcmd=MagicMock())
+        s.extruder_stepper.sync_to_extruder.assert_called_once_with("extruder")
+        assert s._synced_to_extruder == "extruder"
 
     def test_sync_calls_extruder_stepper_sync_called_twice(self):
         s = _make_stepper(extruder_name="extruder")
         s._set_current = MagicMock()
         s.set_print_current = MagicMock()
-        s.sync_to_extruder(update_current=False)
-        s.sync_to_extruder(update_current=False)
+        s.sync_to_extruder(update_current=False, gcmd=MagicMock())
+        s.sync_to_extruder(update_current=False, gcmd=MagicMock())
         s.extruder_stepper.sync_to_extruder.assert_called_once_with("extruder")
         assert s._synced_to_extruder
 
     def test_sync_calls_set_print_current_when_update_current(self):
         s = _make_stepper(extruder_name="extruder")
         s.set_print_current = MagicMock()
-        s.sync_to_extruder(update_current=True)
+        s.sync_to_extruder(update_current=True, gcmd=MagicMock())
         s.set_print_current.assert_called_once()
 
     def test_sync_calls_set_print_current_when_update_current_called_twice(self):
         s = _make_stepper(extruder_name="extruder")
         s.set_print_current = MagicMock()
-        s.sync_to_extruder(update_current=True)
-        s.sync_to_extruder(update_current=True)
+        s.sync_to_extruder(update_current=True, gcmd=MagicMock())
+        s.sync_to_extruder(update_current=True, gcmd=MagicMock())
         s.extruder_stepper.sync_to_extruder.assert_called_once_with("extruder")
 
     def test_sync_calls_set_print_current_when_update_current_synced_set(self):
         s = _make_stepper(extruder_name="extruder")
-        s._synced_to_extruder = True
+        s._synced_to_extruder = "extruder"
         s.set_print_current = MagicMock()
-        s.sync_to_extruder(update_current=True)
+        s.sync_to_extruder(update_current=True, gcmd=MagicMock())
         s.extruder_stepper.sync_to_extruder.assert_not_called()
         s.set_print_current.assert_called_once()
 
     def test_sync_skips_set_print_current_when_update_current_false(self):
         s = _make_stepper(extruder_name="extruder")
         s.set_print_current = MagicMock()
-        s.sync_to_extruder(update_current=False)
+        s.sync_to_extruder(update_current=False, gcmd=MagicMock())
         s.set_print_current.assert_not_called()
 
     def test_sync_uses_override_extruder_name(self):
         s = _make_stepper(extruder_name="extruder")
         s.set_print_current = MagicMock()
-        s.sync_to_extruder(update_current=False, th_extruder_name="extruder2")
+        s.sync_to_extruder(update_current=False, th_extruder_name="extruder2", gcmd=MagicMock())
         s.extruder_stepper.sync_to_extruder.assert_called_once_with("extruder2")
-        assert s._synced_to_extruder
+        assert s._synced_to_extruder == "extruder2"
+
+    def test_sync_override_resyncs_when_already_synced_to_a_different_name(self):
+        """Same resync requirement as the default-name case, but through the
+        explicit th_extruder_name override path."""
+        s = _make_stepper(extruder_name="extruder")
+        s._synced_to_extruder = "extruder1"
+        s.set_print_current = MagicMock()
+        s.sync_to_extruder(update_current=False, th_extruder_name="extruder2", gcmd=MagicMock())
+        s.extruder_stepper.sync_to_extruder.assert_called_once_with("extruder2")
+        assert s._synced_to_extruder == "extruder2"
 
     def test_unsync_calls_sync_with_none(self):
         s = _make_stepper()
         s.set_load_current = MagicMock()
-        s._synced_to_extruder = True
-        s.unsync_to_extruder(update_current=False)
+        s._synced_to_extruder = "extruder"
+        s.unsync_to_extruder(update_current=False, gcmd=MagicMock())
         s.extruder_stepper.sync_to_extruder.assert_called_once_with(None)
-        assert not s._synced_to_extruder
+        assert s._synced_to_extruder is None
 
     def test_unsync_calls_set_load_current_when_update_current(self):
         s = _make_stepper()
         s.set_load_current = MagicMock()
-        s.unsync_to_extruder(update_current=True)
+        s.unsync_to_extruder(update_current=True, gcmd=MagicMock())
         s.set_load_current.assert_called_once()
 
     def test_unsync_skips_set_load_current_when_update_current_false(self):
         s = _make_stepper()
         s.set_load_current = MagicMock()
-        s.unsync_to_extruder(update_current=False)
+        s.unsync_to_extruder(update_current=False, gcmd=MagicMock())
         s.set_load_current.assert_not_called()
 
     def test_unsync_synced_twice(self):
         s = _make_stepper()
-        s._synced_to_extruder = True
+        s._synced_to_extruder = "extruder"
         s.set_load_current = MagicMock()
-        s.unsync_to_extruder(update_current=False)
-        s.unsync_to_extruder(update_current=False)
+        s.unsync_to_extruder(update_current=False, gcmd=MagicMock())
+        s.unsync_to_extruder(update_current=False, gcmd=MagicMock())
         s.extruder_stepper.sync_to_extruder.assert_called_once_with(None)
-        assert not s._synced_to_extruder
+        assert s._synced_to_extruder is None
 
     def test_unsync_unsynced_twice(self):
         s = _make_stepper()
-        s._synced_to_extruder = False
+        s._synced_to_extruder = None
         s.set_load_current = MagicMock()
-        s.unsync_to_extruder(update_current=False)
-        s.unsync_to_extruder(update_current=False)
+        s.unsync_to_extruder(update_current=False, gcmd=MagicMock())
+        s.unsync_to_extruder(update_current=False, gcmd=MagicMock())
         s.extruder_stepper.sync_to_extruder.assert_not_called()
         assert not s._synced_to_extruder
+
+    def test_sync_passes_gcmd_to_set_print_current(self):
+        s = _make_stepper(extruder_name="extruder")
+        s.set_print_current = MagicMock()
+        gcmd = MagicMock()
+        s.sync_to_extruder(update_current=True, gcmd=gcmd)
+        s.set_print_current.assert_called_once_with(gcmd=gcmd)
+
+    def test_unsync_passes_gcmd_to_set_load_current(self):
+        s = _make_stepper()
+        s.set_load_current = MagicMock()
+        gcmd = MagicMock()
+        s.unsync_to_extruder(update_current=True, gcmd=gcmd)
+        s.set_load_current.assert_called_once_with(gcmd=gcmd)
 
 # ── TrapqAppendWrapper  ───────────────────────────────────────────────────
  
@@ -646,9 +706,10 @@ from extras.AFC_lane import AFCLane
 
 
 class TestHandleReadyFpsEndstops:
-    def test_registers_fps_endstops_when_buffer_is_fps_psf(self):
+    def test_registers_fps_tool_start_when_extruder_uses_buffer(self):
         s = _make_stepper()
         s._add_endstop = MagicMock()
+        s.extruder_obj.tool_start = "buffer"
         s.buffer_obj = MagicMock()
         s.buffer_obj.type = "FPS_PSF"
         s.buffer_obj.fps_endstop = "SENTINEL_ADVANCE_ENDSTOP"
@@ -668,6 +729,26 @@ class TestHandleReadyFpsEndstops:
         # not created from a pin
         assert all(call.args[1] is None for call in s._add_endstop.call_args_list)
 
+    def test_preserves_hardware_tool_start_when_extruder_uses_a_pin(self):
+        s = _make_stepper()
+        s._add_endstop = MagicMock()
+        s.extruder_obj.tool_start = "^ME36CAN:PB12"
+        s.buffer_obj = MagicMock()
+        s.buffer_obj.type = "FPS_PSF"
+        s.buffer_obj.fps_endstop = "SENTINEL_ADVANCE_ENDSTOP"
+        s.buffer_obj.fps_trailing_endstop = "SENTINEL_TRAILING_ENDSTOP"
+
+        with patch.object(AFCLane, "_handle_ready", return_value=None):
+            s._handle_ready()
+
+        registered = {call.args[0]: (call.args[2], call.kwargs["mcu_endstop"])
+                      for call in s._add_endstop.call_args_list}
+        assert "tool_start" not in registered
+        assert registered == {
+            "buffer_advance": ("lane1_buffer_adv", "SENTINEL_ADVANCE_ENDSTOP"),
+            "buffer_trailing": ("lane1_buffer_trailing", "SENTINEL_TRAILING_ENDSTOP"),
+        }
+
     def test_skips_fps_endstops_when_buffer_is_switched(self):
         s = _make_stepper()
         s._add_endstop = MagicMock()
@@ -678,6 +759,28 @@ class TestHandleReadyFpsEndstops:
             s._handle_ready()
 
         s._add_endstop.assert_not_called()
+
+    def test_registers_fps_endstops_when_buffer_is_comp(self):
+        """type=COMP builds the same AFCFPSBuffer class as FPS_PSF (see
+        AFC_buffer.py's load_config_prefix) and is treated the same way here
+        via FPS_PSF_TYPES, so it must register these endstops too."""
+        s = _make_stepper()
+        s._add_endstop = MagicMock()
+        s.buffer_obj = MagicMock()
+        s.buffer_obj.type = "COMP"
+        s.buffer_obj.fps_endstop = "SENTINEL_ADVANCE_ENDSTOP"
+        s.buffer_obj.fps_trailing_endstop = "SENTINEL_TRAILING_ENDSTOP"
+
+        with patch.object(AFCLane, "_handle_ready", return_value=None):
+            s._handle_ready()
+
+        registered = {call.args[0]: (call.args[2], call.kwargs.get("mcu_endstop"))
+                     for call in s._add_endstop.call_args_list}
+        assert "tool_start" not in registered
+        assert registered == {
+            "buffer_advance": ("lane1_buffer_adv", "SENTINEL_ADVANCE_ENDSTOP"),
+            "buffer_trailing": ("lane1_buffer_trailing", "SENTINEL_TRAILING_ENDSTOP"),
+        }
 
     def test_skips_fps_endstops_when_no_buffer_obj(self):
         s = _make_stepper()
@@ -790,6 +893,26 @@ class TestInitEndstopsFpsPfsBuffer:
         with pytest.raises(Exception):
             s._init_endstops()
 
+    def test_comp_type_missing_advance_pin_skips_without_error(self):
+        """COMP shares AFCFPSBuffer with FPS_PSF (see AFC_buffer.py's
+        load_config_prefix) and is now in FPS_PSF_TYPES, so it must skip
+        the missing-advance_pin error the same way a true FPS_PSF buffer
+        does, rather than raising like "switched" does."""
+        s = self._make_endstop_stepper({
+            ("AFC_extruder", "extruder", "pin_tool_start"): "buffer",
+            ("AFC_extruder", "extruder", "buffer"): "Comp_1",
+            ("AFC_buffer", "Comp_1", "advance_pin"): None,
+            ("AFC_buffer", "Comp_1", "trailing_pin"): None,
+            ("AFC_buffer", "Comp_1", "type"): "COMP",
+        })
+        s.buffer_name = "Comp_1"
+
+        s._init_endstops()  # should not raise
+
+        tool_start_calls = [c for c in s._add_endstop.call_args_list
+                            if c.args[0] == "tool_start"]
+        assert tool_start_calls == []
+
     def test_switched_buffer_with_advance_pin_registers_tool_start(self):
         """Regression check: normal switched-buffer path is unaffected by the
         is_fps_psf_buffer addition."""
@@ -808,6 +931,138 @@ class TestInitEndstopsFpsPfsBuffer:
                             if c.args[0] == "tool_start"]
         assert len(tool_start_calls) == 1
         assert tool_start_calls[0].args[1] == "PC6"
+
+
+class TestInitEndstopsVirtualToolStart:
+    """Exercises the `tool_start_pin.lower() == "virtual"` branch inside
+    _init_endstops(): a virtual tool_start sensor has no hardware pin, so no
+    tool_start endstop should be registered for it."""
+
+    def _make_endstop_stepper(self, section_values, name="lane1"):
+        return TestInitEndstopsFpsPfsBuffer()._make_endstop_stepper(section_values, name)
+
+    def test_virtual_tool_start_skips_endstop_registration(self):
+        s = self._make_endstop_stepper({
+            ("AFC_extruder", "extruder", "pin_tool_start"): "virtual",
+        })
+
+        s._init_endstops()  # should not raise
+
+        tool_start_calls = [c for c in s._add_endstop.call_args_list
+                            if c.args[0] == "tool_start"]
+        assert tool_start_calls == []
+
+    def test_virtual_tool_start_case_insensitive(self):
+        """Covers `.lower()` -- config value casing shouldn't matter."""
+        s = self._make_endstop_stepper({
+            ("AFC_extruder", "extruder", "pin_tool_start"): "VIRTUAL",
+        })
+
+        s._init_endstops()
+
+        tool_start_calls = [c for c in s._add_endstop.call_args_list
+                            if c.args[0] == "tool_start"]
+        assert tool_start_calls == []
+
+    def test_none_tool_start_pin_does_not_match_virtual_branch(self):
+        """Covers the `tool_start_pin is not None` guard's False branch: a
+        missing pin_tool_start must not raise from the virtual-check itself
+        (AttributeError on NoneType.lower) and instead fall through to the
+        `elif tool_start_pin != 'buffer'` branch."""
+        s = self._make_endstop_stepper({
+            ("AFC_extruder", "extruder", "pin_tool_start"): None,
+        })
+
+        s._init_endstops()  # should not raise on None.lower()
+
+        tool_start_calls = [c for c in s._add_endstop.call_args_list
+                            if c.args[0] == "tool_start"]
+        assert len(tool_start_calls) == 1
+        assert tool_start_calls[0].args[1] is None
+
+    def test_real_pin_still_registers_tool_start_endstop(self):
+        """Regression check: a normal hardware pin is unaffected by the
+        virtual-sensor addition."""
+        s = self._make_endstop_stepper({
+            ("AFC_extruder", "extruder", "pin_tool_start"): "^PD3",
+        })
+
+        s._init_endstops()
+
+        tool_start_calls = [c for c in s._add_endstop.call_args_list
+                            if c.args[0] == "tool_start"]
+        assert len(tool_start_calls) == 1
+        assert tool_start_calls[0].args[1] == "^PD3"
+
+
+class TestInitEndstopsU1ToolStart:
+    """Exercises the U1-style motion sensor branch inside _init_endstops():
+    pin_tool_start is unset (u1_filament_sensor_name used instead), so the
+    extruder's software PollingEndstopWrapper is homed against instead of a
+    pin-based endstop."""
+
+    def _make_endstop_stepper(self, section_values, tool_start_endstop=None, name="lane1"):
+        s = TestInitEndstopsFpsPfsBuffer()._make_endstop_stepper(section_values, name)
+        s.extruder_obj = MagicMock()
+        s.extruder_obj.tool_start_endstop = tool_start_endstop
+        s.extruder_obj.get_tool_start_endstop_for_lane = MagicMock(
+            return_value=tool_start_endstop)
+        return s
+
+    def test_u1_sensor_registers_the_polling_endstop(self):
+        """Covers that _init_endstops asks for a per-lane clone (keyed on
+        this stepper's own name) instead of homing against the extruder's
+        shared tool_start_endstop directly."""
+        per_lane_endstop = MagicMock()
+        s = self._make_endstop_stepper({
+            ("AFC_extruder", "extruder", "pin_tool_start"): None,
+        }, tool_start_endstop=MagicMock())
+        s.extruder_obj.get_tool_start_endstop_for_lane = MagicMock(
+            return_value=per_lane_endstop)
+
+        s._init_endstops()
+
+        s.extruder_obj.get_tool_start_endstop_for_lane.assert_called_once_with("lane1")
+        tool_start_calls = [c for c in s._add_endstop.call_args_list
+                            if c.args[0] == "tool_start"]
+        assert len(tool_start_calls) == 1
+        assert tool_start_calls[0].args[1] is None
+        assert tool_start_calls[0].kwargs.get("mcu_endstop") is per_lane_endstop
+
+    def test_no_extruder_obj_falls_back_to_generic_none_pin_branch(self):
+        """Covers the double-getattr guard: when extruder_obj isn't set yet
+        (e.g. a stepper built outside normal lifecycle ordering), this must
+        not raise and should fall through like any other None pin."""
+        s = TestInitEndstopsFpsPfsBuffer()._make_endstop_stepper({
+            ("AFC_extruder", "extruder", "pin_tool_start"): None,
+        })
+        assert not hasattr(s, "extruder_obj")
+
+        s._init_endstops()  # should not raise
+
+        tool_start_calls = [c for c in s._add_endstop.call_args_list
+                            if c.args[0] == "tool_start"]
+        assert len(tool_start_calls) == 1
+        assert tool_start_calls[0].kwargs.get("mcu_endstop") is None
+
+    def test_real_pin_takes_priority_over_u1_endstop(self):
+        """A lane with both a real pin_tool_start AND a leftover
+        tool_start_endstop (shouldn't normally happen -- AFCExtruder only
+        builds one or the other) uses the pin, matching _init_endstops'
+        branch order."""
+        endstop = MagicMock()
+        s = self._make_endstop_stepper({
+            ("AFC_extruder", "extruder", "pin_tool_start"): "^PD3",
+        }, tool_start_endstop=endstop)
+
+        s._init_endstops()
+
+        tool_start_calls = [c for c in s._add_endstop.call_args_list
+                            if c.args[0] == "tool_start"]
+        assert len(tool_start_calls) == 1
+        assert tool_start_calls[0].args[1] == "^PD3"
+        assert tool_start_calls[0].kwargs.get("mcu_endstop") is None
+        s.extruder_obj.get_tool_start_endstop_for_lane.assert_not_called()
 
 
 class TestAddEndstopMcuEndstopParam:
@@ -901,6 +1156,39 @@ class TestAddEndstopMcuEndstopParam:
             ("debug", "lane1 adding endstop hub:hub:PC5"),
         ]
 
+    def test_pulldown_pin_strips_prefix_for_allow_multi_use_pin(self):
+        s = self._make_add_endstop_stepper()
+        pin_based_endstop = MagicMock(name="pin_based_endstop")
+        s._ppins.setup_pin.return_value = pin_based_endstop
+
+        s._add_endstop("hub", "~PC5", "hub")
+
+        s._ppins.allow_multi_use_pin.assert_called_once_with("PC5")
+        s._ppins.parse_pin.assert_called_once_with("~PC5", True, True)
+        s._ppins.setup_pin.assert_called_once_with("endstop", "~PC5")
+        s._qes.register_endstop.assert_called_once_with(pin_based_endstop, "hub")
+        assert s._endstops["hub"] == (pin_based_endstop, "hub")
+        assert s.logger.messages == [
+            ("debug", "lane1 adding endstop hub:hub:~PC5"),
+        ]
+
+    def test_tool_end_pulldown_and_invert_pin_registers_endstop(self):
+        s = self._make_add_endstop_stepper()
+        pin_based_endstop = MagicMock(name="pin_based_endstop")
+        s._ppins.setup_pin.return_value = pin_based_endstop
+
+        s._add_endstop("tool_end", "!~PA15", "tool_end")
+
+        s._ppins.allow_multi_use_pin.assert_called_once_with("PA15")
+        s._ppins.parse_pin.assert_called_once_with("!~PA15", True, True)
+        s._ppins.setup_pin.assert_called_once_with("endstop", "!~PA15")
+        s._qes.register_endstop.assert_called_once_with(pin_based_endstop, "tool_end")
+        pin_based_endstop.add_stepper.assert_called_once_with(s.extruder_stepper.stepper)
+        assert s._endstops["tool_end"] == (pin_based_endstop, "tool_end")
+        assert s.logger.messages == [
+            ("debug", "lane1 adding endstop tool_end:tool_end:!~PA15"),
+        ]
+
     def test_pin_and_mcu_endstop_both_provided_pin_wins(self):
         """Proves `pin is None` is required for the mcu_endstop bypass, not
         just `mcu_endstop is not None` alone: when both are supplied, the
@@ -971,3 +1259,90 @@ class TestAddEndstopMcuEndstopParam:
             ("info", "Error when registering stepper lane1"),
             ("debug", "lane1 adding endstop buffer_advance:buffer_adv:None"),
         ]
+
+
+class TestDoHomingMove:
+    """Covers do_homing_move's manual_home kwargs construction: the
+    probe_pos/gcmd feature-detection flags set on self.afc by
+    AFC._detect_manual_home_signature are independent of each other, so
+    each is exercised true/false on its own and together. gcmd support was
+    added to make AFC work with Kalico PR #1052, which made manual_home's
+    gcmd parameter required.
+    """
+
+    def _make_homing_stepper(self, movepos=10.0, endstop_name="load"):
+        s = _make_stepper()
+        endstop_mock = MagicMock(name="endstop")
+        s._endstops = {endstop_name: (endstop_mock, endstop_name)}
+        s.extruder_stepper.stepper.get_mcu_position = MagicMock(return_value=1000)
+        s.extruder_stepper.stepper.get_step_dist = MagicMock(return_value=0.01)
+        phoming = MagicMock(name="phoming")
+        s.printer._objects["homing"] = phoming
+        s.gcode.create_gcode_command = MagicMock(return_value=MagicMock(name="gcmd"))
+        return s, endstop_mock, phoming
+
+    def _expected_log_messages(self, name="lane1", endstop_spec="load",
+                               movepos=10.0, speed=5.0, accel=100.0):
+        return [
+            ("debug", f"[AFC_stepper:{name}] Homing start endstop={endstop_spec} "
+                      f"movepos={movepos} speed={speed} accel={accel}"),
+            ("debug", f"Homed lane {name} to ENDSTOP={endstop_spec} trigger after "
+                      f"0.000mm (steps=0 dt=0.000s)"),
+        ]
+
+    def test_neither_flag_passes_no_extra_kwargs(self):
+        s, endstop_mock, phoming = self._make_homing_stepper()
+        s.afc.manual_home_has_probe_pos_param = False
+        s.afc.manual_home_requires_gcmd = False
+
+        homed, dist = s.do_homing_move(10.0, 5.0, 100.0, "load", assist_active=False)
+
+        assert homed is True
+        assert dist == 0.0
+        phoming.manual_home.assert_called_once_with(
+            toolhead=s, endstops=[(endstop_mock, "load")], pos=[10.0, 0., 0., 0.], speed=5.0,
+            triggered=True, check_triggered=True)
+        s.gcode.create_gcode_command.assert_not_called()
+        assert s.logger.messages == self._expected_log_messages()
+
+    def test_probe_pos_flag_alone_adds_only_probe_pos(self):
+        s, endstop_mock, phoming = self._make_homing_stepper()
+        s.afc.manual_home_has_probe_pos_param = True
+        s.afc.manual_home_requires_gcmd = False
+
+        homed, dist = s.do_homing_move(10.0, 5.0, 100.0, "load", assist_active=False)
+
+        assert homed is True
+        phoming.manual_home.assert_called_once_with(
+            toolhead=s, endstops=[(endstop_mock, "load")], pos=[10.0, 0., 0., 0.], speed=5.0,
+            triggered=True, check_triggered=True, probe_pos=False)
+        s.gcode.create_gcode_command.assert_not_called()
+
+    def test_gcmd_flag_alone_adds_only_synthesized_gcmd(self):
+        s, endstop_mock, phoming = self._make_homing_stepper()
+        s.afc.manual_home_has_probe_pos_param = False
+        s.afc.manual_home_requires_gcmd = True
+        sentinel_gcmd = MagicMock(name="sentinel_gcmd")
+        s.gcode.create_gcode_command = MagicMock(return_value=sentinel_gcmd)
+
+        homed, dist = s.do_homing_move(10.0, 5.0, 100.0, "load", assist_active=False)
+
+        assert homed is True
+        phoming.manual_home.assert_called_once_with(
+            toolhead=s, endstops=[(endstop_mock, "load")], pos=[10.0, 0., 0., 0.], speed=5.0,
+            triggered=True, check_triggered=True, gcmd=sentinel_gcmd)
+        s.gcode.create_gcode_command.assert_called_once_with("", "", {})
+
+    def test_both_flags_add_both_probe_pos_and_gcmd(self):
+        s, endstop_mock, phoming = self._make_homing_stepper()
+        s.afc.manual_home_has_probe_pos_param = True
+        s.afc.manual_home_requires_gcmd = True
+        sentinel_gcmd = MagicMock(name="sentinel_gcmd")
+        s.gcode.create_gcode_command = MagicMock(return_value=sentinel_gcmd)
+
+        homed, dist = s.do_homing_move(10.0, 5.0, 100.0, "load", assist_active=False)
+
+        assert homed is True
+        phoming.manual_home.assert_called_once_with(
+            toolhead=s, endstops=[(endstop_mock, "load")], pos=[10.0, 0., 0., 0.], speed=5.0,
+            triggered=True, check_triggered=True, probe_pos=False, gcmd=sentinel_gcmd)

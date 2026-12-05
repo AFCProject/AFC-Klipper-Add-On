@@ -17,18 +17,19 @@ import inspect
 
 from configparser import Error as error
 
-from typing import TYPE_CHECKING, Optional, Callable, Union
+from typing import TYPE_CHECKING, Dict, Optional, Union
 
 if TYPE_CHECKING:
     from extras.AFC import afc
     from extras.AFC_lane import AFCLane
     from extras.AFC_stepper import AFCExtruderStepper
     from gcode import GCodeCommand
+    from extras.AFC_utils import AFCGcmd
     from configfile import ConfigWrapper
-    from reactor import SelectReactor as Reactor, ReactorCompletion
-    from mcu import MCU, MCU_adc
+    from mcu import MCU_adc
 
-try: from extras.AFC_utils import add_filament_switch, VirtualFilamentSensor
+try: from extras.AFC_utils import (add_filament_switch, VirtualFilamentSensor,
+                                  PollingEndstopWrapper, get_led_color)
 except: raise error("Error when trying to import AFC_utils.add_filament_switch\n{trace}".format(trace=traceback.format_exc()))
 
 TRAILING_STATE_NAME = "Trailing"
@@ -36,6 +37,8 @@ ADVANCING_STATE_NAME = "Advancing"
 NEUTRAL_STATE_NAME = "Neutral"
 CHECK_RUNOUT_TIMEOUT = 0.5
 FPS_ENDSTOP_POLL_TIME = 0.01  # 10ms poll interval for software endstop
+
+FPS_PSF_TYPES = ["FPS_PSF", "COMP"]
 
 class AFCBuffer:
     def __init__(self, config):
@@ -75,10 +78,10 @@ class AFCBuffer:
         # LED SETTINGS
         self.led                    = False
         self.led_index              = config.get('led_index', None)
-        self.led_advancing          = config.get('led_buffer_advancing', self.afc.led_buffer_advancing)
-        self.led_trailing           = config.get('led_buffer_trailing', self.afc.led_buffer_trailing)
-        self.led_neutral            = config.get('led_buffer_neutral', self.afc.led_buffer_neutral)
-        self.led_buffer_disabled    = config.get('led_buffer_disable', self.afc.led_buffer_disabled)
+        self.led_advancing          = get_led_color(config, 'led_buffer_advancing', self.afc.led_buffer_advancing)
+        self.led_trailing           = get_led_color(config, 'led_buffer_trailing', self.afc.led_buffer_trailing)
+        self.led_neutral            = get_led_color(config, 'led_buffer_neutral', self.afc.led_buffer_neutral)
+        self.led_buffer_disabled    = get_led_color(config, 'led_buffer_disable', self.afc.led_buffer_disabled)
 
         if self.led_index is not None:
             self.led = True
@@ -282,18 +285,19 @@ class AFCBuffer:
             and self.filament_error_pos is not None):
             if extruder_pos > self.filament_error_pos:
                 msg = "AFC filament fault detected! Take necessary action."
-                self.pause_on_error(msg, True)
+                self.pause_on_error(msg, True, gcmd="callback")
                 # Update error position after triggering to prevent repeated triggers
                 self.update_filament_error_pos()
 
         return eventtime + CHECK_RUNOUT_TIMEOUT
 
-    def pause_on_error(self, msg, pause=False):
+    def pause_on_error(self, msg: str, pause: bool=False, *, gcmd: AFCGcmd) -> None:
         """
         Pause the print with an error message if fault is detected, prevents duplicate triggers.
 
         :param msg: Error message to display
         :param pause: Boolean, if True triggers pause with error message
+        :param gcmd: command context the pause is run through
         """
         eventtime = self.reactor.monotonic()
         if (eventtime < self.min_event_systime
@@ -305,18 +309,30 @@ class AFCBuffer:
                 msg += '\nCLOG DETECTED'
             if self.last_state == ADVANCING_STATE_NAME:
                 msg += '\nAFC NOT FEEDING'
-            self.afc.error.AFC_error( msg, True )
+            self.afc.error.AFC_error( msg, True, gcmd=gcmd)
 
-    def enable_buffer(self, lane: AFCLane):
+    def enable_buffer(self, lane: AFCLane) -> None:
         """
-        Enable the buffer and set appropriate multiplier based on current state.
+        Enable the buffer and set the multiplier from the switch states.
+
+        A pressed switch decides the direction, since no callback will fire for a switch that
+        is already pressed. Only with neither pressed is the last applied direction kept: the
+        buffer is then free to reach a switch, and that callback corrects it.
+
+        :param lane: Lane to enable the buffer for
         """
         self.current_lane = lane
         if self.led:
             self.afc.function.afc_led(self.led_buffer_disabled, self.led_index)
         self.enable = True
         multiplier = 1.0
-        if self.last_state == TRAILING_STATE_NAME:
+        if self.advance_state:
+            slow_down = True
+        elif self.trailing_state:
+            slow_down = False
+        else:
+            slow_down = self.last_state == TRAILING_STATE_NAME
+        if slow_down:
             multiplier = self.multiplier_low
             if self.fault_detection_enabled():
                 multiplier = (multiplier * 2) / 5
@@ -515,7 +531,8 @@ class AFCBuffer:
         SET_BUFFER_MULTIPLIER BUFFER=TN MULTIPLIER=HIGH FACTOR=1.2
         ```
         """
-        if self.current_lane is not None and self.enable:
+        if (self.current_lane is not None
+            and self.enable):
             chg_multiplier = gcmd.get('MULTIPLIER', None)
             if chg_multiplier is None:
                 self.logger.info("Multiplier must be provided, HIGH or LOW")
@@ -525,18 +542,33 @@ class AFCBuffer:
             if chg_factor <= 0:
                 self.logger.info("FACTOR must be greater than 0")
                 return
-            if chg_multiplier == "HIGH" and chg_factor > 1:
+            if (chg_multiplier == "HIGH"
+                and chg_factor >= 1):
                 self.multiplier_high = chg_factor
-                if self.type == "switched": self.set_multiplier(chg_factor)
+                # Only apply live if already advancing, otherwise the next trigger picks it up
+                if (self.type == "switched"
+                    and self.last_state == ADVANCING_STATE_NAME):
+                    if (self.fault_detection_enabled()
+                        and self.trailing_state):
+                        self.set_multiplier(chg_factor * 1.5)
+                    else:
+                        self.set_multiplier(chg_factor)
                 self.logger.info("multiplier_high set to {}".format(chg_factor))
                 self.logger.info('multiplier_high: {} MUST be updated under buffer config for value to be saved'.format(chg_factor))
-            elif chg_multiplier == "LOW" and chg_factor < 1:
+            elif (chg_multiplier == "LOW"
+                  and chg_factor <= 1):
                 self.multiplier_low = chg_factor
-                if self.type == "switched": self.set_multiplier(chg_factor)
+                # Only apply live if already trailing, otherwise the next trigger picks it up
+                if (self.type == "switched"
+                    and self.last_state == TRAILING_STATE_NAME):
+                    if self.fault_detection_enabled() and self.advance_state:
+                        self.set_multiplier((chg_factor * 2) / 5)
+                    else:
+                        self.set_multiplier(chg_factor)
                 self.logger.info("multiplier_low set to {}".format(chg_factor))
                 self.logger.info('multiplier_low: {} MUST be updated under buffer config for value to be saved'.format(chg_factor))
             else:
-                self.logger.info('multiplier_high must be greater than 1, multiplier_low must be less than 1')
+                self.logger.info('multiplier_high must be greater than or equal to 1, multiplier_low must be less than or equal to 1')
 
     cmd_LANE_ROT_FACTOR_help = "change rotation distance by factor specified"
     def cmd_SET_ROTATION_FACTOR(self, gcmd):
@@ -579,7 +611,7 @@ class AFCBuffer:
 
     cmd_QUERY_BUFFER_help = "Report Buffer sensor state"
     cmd_QUERY_BUFFER_options = {"BUFFER": {"type": "string", "default": "Turtle_1"}}
-    def cmd_QUERY_BUFFER(self, gcmd):
+    def cmd_QUERY_BUFFER(self, gcmd: GCodeCommand) -> None:
         """
         Reports the current state of the buffer sensor and, if applicable, the rotation
         distance of the current AFC stepper motor.
@@ -589,6 +621,7 @@ class AFCBuffer:
         - If the `turtleneck` feature is enabled and a tool is loaded, the rotation
           distance of the current AFC stepper motor is reported, along with the
           current state of the buffer sensor.
+        - If the loaded lane has no extruder stepper, the rotation distance is omitted.
         - If the `turtleneck` feature is not enabled, only the buffer state is reported.
         - Both the buffer state and, if applicable, the stepper motor's rotation
           distance are sent back as G-code responses.
@@ -609,18 +642,20 @@ class AFCBuffer:
         }
 
         buffer_status = self.buffer_status()
-        state_info = "{}{}".format(buffer_status, state_mapping.get(buffer_status, ''))
+        state_info = f"{buffer_status}{state_mapping.get(buffer_status, '')}"
 
         if self.enable:
-            if self.current_lane is not None:
-                stepper = self.current_lane.extruder_stepper.stepper
-                rotation_dist = stepper.get_rotation_distance()[0]
-                state_info += ("\n{} Rotation distance: {:.4f}".format(self.current_lane.name,
-                                                                       rotation_dist))
+            lane = self.current_lane
+            if (lane is not None
+                and lane.extruder_stepper is not None
+                and lane.extruder_stepper.stepper is not None):
+                rotation_dist = lane.extruder_stepper.stepper.get_rotation_distance()[0]
+                state_info += f"\n{lane.name} Rotation distance: {rotation_dist:.4f}"
             if self.error_sensitivity > 0:
-                state_info += "\nFault detection enabled, sensitivity {}".format(self.error_sensitivity)
+                state_info += (f"\nFault detection enabled, "
+                               f"sensitivity {self.error_sensitivity}")
 
-        self.logger.info("{} : {}".format(self.name, state_info))
+        self.logger.info(f"{self.name} : {state_info}")
 
     def cmd_ENABLE_BUFFER(self, gcmd: GCodeCommand):
         """
@@ -703,123 +738,6 @@ class AFCBuffer:
 
         return self.response
 
-class FPSEndstopWrapper:
-    """
-    Software endstop that triggers based on FPS reading threshold.
-
-    Implements the MCU endstop interface so klipper's homing/drip_move system
-    can use the FPS analog reading as a buffer endstop — just like a turtleneck
-    switch, but triggered at a configurable threshold.
-
-    For advance endstop: triggers when smoothed_fps >= high_point (buffer compressed)
-    For trailing endstop: triggers when smoothed_fps <= low_point (buffer stretched)
-    """
-
-    def __init__(self, fps_buffer: AFCFPSBuffer, trigger_func: Callable[[], bool]) -> None:
-        """
-        Initialize the software endstop wrapper.
-
-        :param fps_buffer: Owning :class:`AFCFPSBuffer` providing the ADC/reactor.
-        :param trigger_func: Callable returning True when the FPS threshold for
-                             this endstop is reached.
-        """
-        self._fps_buffer: AFCFPSBuffer = fps_buffer
-        self._reactor: Reactor = fps_buffer.reactor
-        self._trigger_func: Callable[[], bool] = trigger_func
-        self._steppers: list = []
-        self._trigger_time: float = 0.
-        self._completion: Optional[ReactorCompletion] = None
-        self._poll_timer: Optional[object] = None
-
-    def get_mcu(self) -> MCU:
-        """
-        Return the MCU that owns the FPS ADC pin.
-
-        :return: The MCU object backing the FPS ADC.
-        """
-        return self._fps_buffer.adc.get_mcu()
-
-    def add_stepper(self, stepper) -> None:
-        """
-        Register a stepper as homed by this endstop.
-
-        :param stepper: Stepper object to associate with the endstop.
-        """
-        if stepper in self._steppers:
-            return
-        self._steppers.append(stepper)
-
-    def get_steppers(self) -> list:
-        """
-        Return the steppers registered on this endstop.
-
-        :return: A new list of the associated stepper objects.
-        """
-        return list(self._steppers)
-
-    def home_start(self, print_time: float, sample_time: float, sample_count: int,
-                   rest_time: float, triggered: bool = True) -> ReactorCompletion:
-        """
-        Begin a homing move, polling the FPS reading for the trigger condition.
-
-        If the trigger condition is already met, completes immediately;
-        otherwise starts a reactor timer that polls until it is.
-
-        :param print_time: Print time at which homing starts (unused).
-        :param sample_time: Endstop sample time (unused).
-        :param sample_count: Endstop sample count (unused).
-        :param rest_time: Endstop rest time (unused).
-        :param triggered: Trigger state to home toward; defaults to True.
-        :return: A reactor completion that resolves when triggered.
-        """
-        self._trigger_time = 0.
-        self._completion = self._reactor.completion()
-        # Check if already triggered before starting poll timer
-        if self._trigger_func() == triggered:
-            mcu = self.get_mcu()
-            self._trigger_time = mcu.estimated_print_time(
-                self._reactor.monotonic())
-            self._completion.complete(True)
-        else:
-            self._poll_timer = self._reactor.register_timer(
-                self._poll_fps, self._reactor.NOW)
-        return self._completion
-
-    def _poll_fps(self, eventtime: float) -> float:
-        """
-        Reactor timer callback that checks the FPS trigger condition.
-
-        :param eventtime: Reactor event time of the poll.
-        :return: `reactor.NEVER` once triggered, otherwise the next poll time.
-        """
-        if self._trigger_func():
-            mcu = self.get_mcu()
-            self._trigger_time = mcu.estimated_print_time(eventtime)
-            self._completion.complete(True)
-            return self._reactor.NEVER
-        return eventtime + FPS_ENDSTOP_POLL_TIME
-
-    def home_wait(self, home_end_time: float) -> float:
-        """
-        Finish a homing move, stopping the poll timer.
-
-        :param home_end_time: Latest print time the move may run to (unused).
-        :return: The print time at which the endstop triggered, or 0 if not.
-        """
-        if self._poll_timer is not None:
-            self._reactor.unregister_timer(self._poll_timer)
-            self._poll_timer = None
-        return self._trigger_time
-
-    def query_endstop(self, print_time: float) -> int:
-        """
-        Report the instantaneous triggered state of the endstop.
-
-        :param print_time: Print time of the query (unused).
-        :return: 1 when the FPS trigger condition is met, otherwise 0.
-        """
-        return 1 if self._trigger_func() else 0
-
 # Works with any analog filament-position sensor reporting a 0.0-1.0 signal,
 # including:
 # - The native OpenAMS FPS (Filament Pressure Sensor)
@@ -872,6 +790,12 @@ class AFCFPSBuffer(AFCBuffer):
         self.sample_time: float = config.getfloat('sample_time', 0.005)
         self.report_time: float = config.getfloat('report_time', 0.100)
         self.reversed: bool = config.getboolean('reversed', False)
+        self.adc_min_val: float = config.getfloat('adc_min_val', 0.0)
+        self.adc_max_val: float = config.getfloat('adc_max_val', 1.0)
+        if self.adc_max_val <= self.adc_min_val:
+            error_str = (f"adc_max_val ({self.adc_max_val}) must be greater than "
+                        f"adc_min_val ({self.adc_min_val}) in section '{config.get_name()}'")
+            raise config.error(error_str)
 
         # Setup ADC sampling — handle both Klipper and Kalico APIs
         if hasattr(self.adc, "setup_minmax"): # Kalico has this
@@ -898,6 +822,7 @@ class AFCFPSBuffer(AFCBuffer):
         # are accepted alongside set_point/low_point/high_point. If both
         # are specified, the primary name takes precedence.
         self.fps_value: float = 0.0
+        self.raw_value: float = 0.0
         _sp_default = config.getfloat('neutral_point', 0.5, minval=0.1, maxval=0.9)
         self.set_point: float = config.getfloat('set_point', _sp_default, minval=0.1, maxval=0.9)
         _lp_default = config.getfloat('max_tension', 0.1, minval=0.0, maxval=0.5)
@@ -996,15 +921,53 @@ class AFCFPSBuffer(AFCBuffer):
 
         # Software endstop wrappers so homing can use FPS thresholds like
         # turtleneck switches (advance triggers at high_point, trailing at low_point).
-        self.fps_endstop: FPSEndstopWrapper = FPSEndstopWrapper(
-            self, lambda: self.buffer_triggered)
-        self.fps_trailing_endstop: FPSEndstopWrapper = FPSEndstopWrapper(
-            self, lambda: self.buffer_trailing_triggered)
+        self.fps_endstop: PollingEndstopWrapper = PollingEndstopWrapper(
+            self.reactor, self.adc.get_mcu, lambda: self.buffer_triggered,
+            poll_time=FPS_ENDSTOP_POLL_TIME)
+        self.fps_trailing_endstop: PollingEndstopWrapper = PollingEndstopWrapper(
+            self.reactor, self.adc.get_mcu, lambda: self.buffer_trailing_triggered,
+            poll_time=FPS_ENDSTOP_POLL_TIME)
+        self._lane_fps_endstops: Dict[str, PollingEndstopWrapper] = {}
+        self._lane_fps_trailing_endstops: Dict[str, PollingEndstopWrapper] = {}
 
         # Register macros
         self.gcode.register_mux_command("AFC_SET_FPS_SET_POINT", "BUFFER", self.name,
                                         self.cmd_AFC_SET_FPS_SET_POINT,
                                         desc=self.cmd_AFC_SET_FPS_SET_POINT_help)
+
+    def get_fps_endstop_for_lane(self, lane_name: str) -> PollingEndstopWrapper:
+        """
+        Return a per-lane PollingEndstopWrapper that polls this buffer's advance
+        (high_point) threshold, creating and registering one on first use. Lanes
+        sharing this buffer must each call this instead of adding their stepper
+        directly to `fps_endstop`, so one lane's homing move doesn't pull in
+        other lanes' steppers via a shared stepper list.
+
+        :param lane_name: Name of the lane requesting its own endstop.
+        :return PollingEndstopWrapper: Per-lane endstop for the advance threshold.
+        """
+        if lane_name not in self._lane_fps_endstops:
+            query_endstops = self.printer.lookup_object('query_endstops')
+            endstop_name = f"{lane_name}_buffer"
+            self._lane_fps_endstops[lane_name] = self.fps_endstop.for_stepper(
+                endstop_name, query_endstops)
+        return self._lane_fps_endstops[lane_name]
+
+    def get_fps_trailing_endstop_for_lane(self, lane_name: str) -> PollingEndstopWrapper:
+        """
+        Return a per-lane PollingEndstopWrapper that polls this buffer's trailing
+        (low_point) threshold, creating and registering one on first use. See
+        `get_fps_endstop_for_lane` for why lanes must not share one directly.
+
+        :param lane_name: Name of the lane requesting its own endstop.
+        :return PollingEndstopWrapper: Per-lane endstop for the trailing threshold.
+        """
+        if lane_name not in self._lane_fps_trailing_endstops:
+            query_endstops = self.printer.lookup_object('query_endstops')
+            endstop_name = f"{lane_name}_buffer_trailing"
+            self._lane_fps_trailing_endstops[lane_name] = self.fps_trailing_endstop.for_stepper(
+                endstop_name, query_endstops)
+        return self._lane_fps_trailing_endstops[lane_name]
 
     def _check_deadband(self, set_point: float, deadband: float) -> str:
         """
@@ -1072,6 +1035,9 @@ class AFCFPSBuffer(AFCBuffer):
         elif read_value is None:
             read_value = read_time
             read_time = self.reactor.monotonic()
+        self.raw_value = read_value
+        read_value = (read_value - self.adc_min_val) / (self.adc_max_val - self.adc_min_val)
+        read_value = max(0.0, min(1.0, read_value))
 
         if self.reversed:
             read_value = 1.0 - read_value
@@ -1479,7 +1445,7 @@ class AFCFPSBuffer(AFCBuffer):
                 return eventtime + CHECK_RUNOUT_TIMEOUT
             if extruder_pos > self.filament_error_pos:
                 msg = "AFC FPS buffer filament fault detected! Take necessary action."
-                self.pause_on_error(msg, True)
+                self.pause_on_error(msg, True, gcmd="callback")
                 self.update_filament_error_pos()
 
         return eventtime + CHECK_RUNOUT_TIMEOUT
@@ -1510,9 +1476,10 @@ class AFCFPSBuffer(AFCBuffer):
 
         buffer_status = self.buffer_status()
         state_info = "{}{}".format(buffer_status, state_mapping.get(buffer_status, ''))
-        state_info += "\n{} raw: {:.3f}  smoothed: {:.3f}  set_point: {:.2f}".format(
-            self.type, self.fps_value, self.smoothed_fps, self.set_point
-        )
+        state_info += f"\n{self.type} raw: {self.raw_value:.3f}"
+        if self.reversed:
+            state_info += f" raw flipped: {self.fps_value:.3f}"
+        state_info += f" smoothed: {self.smoothed_fps:.3f} set_point: {self.set_point:.2f}"
 
         if self.enable and self.current_lane is not None:
             if self.current_lane.extruder_stepper is not None:
@@ -1575,6 +1542,7 @@ class AFCFPSBuffer(AFCBuffer):
 
         response = super().get_status(eventtime)
 
+        response['raw_value'] = self.raw_value
         response['fps_value'] = round(self.fps_value, 3)
         response['smoothed_fps'] = round(self.smoothed_fps, 3)
         response['set_point'] = self.set_point
@@ -1586,8 +1554,8 @@ def load_config_prefix(config):
     if buffer_type == "switched":
         return AFCBuffer(config)
 
-    if buffer_type == "FPS_PSF":
+    if (buffer_type in FPS_PSF_TYPES):
         return AFCFPSBuffer(config)
 
-    msg = f"{buffer_type} not valid, only switched(turtleneck style) or FPS_PSF are valid options"
+    msg = f"{buffer_type} not valid, only switched(turtleneck style), FPS_PSF or COMP are valid options"
     raise error(msg)

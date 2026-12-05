@@ -1,0 +1,106 @@
+=== FILES ===
+--- AFC_CustomName2.cfg ---
+# When using different hardware use config below as template
+# Adapt pins in config file
+[include mcu/ERB_2.0_CustomName2.cfg]
+
+[mcu CustomName2]
+#comment one out and add serial or uuid of the board nightowl
+#serial:
+#canbus_uuid:
+
+[temperature_sensor CustomName2-ERB]
+sensor_type: temperature_mcu
+sensor_mcu: CustomName2
+
+[AFC_NightOwl CustomName2]
+hub: CustomName2_Hub
+extruder: extruder
+# buffer: <buffer_name>  # Set by the install script when a buffer is selected
+
+[AFC_stepper lane1]
+unit: CustomName2:1
+extruder: extruder
+step_pin: CustomName2:LANE1_STEP
+dir_pin: CustomName2:LANE1_DIR
+enable_pin: !CustomName2:LANE1_EN
+microsteps: 16
+rotation_distance: 4.65
+dist_hub: 45.0
+park_dist: 10
+load: ^CustomName2:LANE1_TRIG
+prep: ^CustomName2:LANE1_EXT
+
+[tmc2209 AFC_stepper lane1]
+uart_pin: CustomName2:LANE1_UART
+uart_address: 0
+run_current: 0.8
+sense_resistor: 0.110
+
+[AFC_stepper lane2]
+unit: CustomName2:2
+extruder: extruder
+step_pin: CustomName2:LANE2_STEP
+dir_pin: !CustomName2:LANE2_DIR
+enable_pin: !CustomName2:LANE2_EN
+microsteps: 16
+rotation_distance: 4.65
+dist_hub: 45.0
+park_dist: 10
+load: ^CustomName2:LANE2_TRIG
+prep: ^CustomName2:LANE2_EXT
+
+[tmc2209 AFC_stepper lane2]
+uart_pin: CustomName2:LANE2_UART
+uart_address: 0
+run_current: 0.8
+sense_resistor: 0.110
+
+[AFC_hub CustomName2_Hub]
+afc_bowden_length: 1690.032
+move_dis: 50                # Distance to move the filament within the hub in mm.
+cut: False                  # Hub has Cutter
+#--=================================================================================--#
+######### Hub Cut #####################################################################
+#--=================================================================================--#
+cut_cmd: AFC                #CMD to use
+cut_dist: 200               # How much filament to cut off (in mm).
+cut_clear: 120              # How far the filament should retract back from the hub (in mm).
+cut_min_length: 300.0
+cut_servo_pass_angle: 10    # Servo angle to align the Bowden tube with the hole for loading the toolhead.
+cut_servo_clip_angle: 180   # Servo angle for cutting the filament.
+cut_servo_prep_angle: 80    # Servo angle to prepare the filament for cutting (aligning the exit hole).
+switch_pin: ^CustomName2:NT_HUB--- end AFC_CustomName2.cfg ---
+--- AFC_Turtle_1.cfg ---
+placeholder
+--- end AFC_Turtle_1.cfg ---
+--- mcu/ERB_2.0_CustomName2.cfg ---
+[board_pins CustomName2]
+#fysetc erb2.0
+mcu: CustomName2 # Assuming using an external / extra mcu dedicated to MMU
+aliases:
+    LANE1_UART=gpio17,
+    LANE1_STEP=gpio16,
+    LANE1_DIR=gpio15,
+    LANE1_EN=gpio14,
+    LANE1_DIAG=gpio19,
+    LANE1_ENDSTOP=gpio24,
+    LANE2_UART=gpio11,
+    LANE2_STEP=gpio10,
+    LANE2_DIR=gpio9,
+    LANE2_EN=gpio8,
+    LANE2_DIAG=gpio13,
+    MMU_SERVO=gpio23,
+    MMU_ENCODER=gpio22,
+    MMU_GATE_SENSOR=,
+    MMU_NEOPIXEL=gpio21,
+    LANE1_TRIG=gpio3,
+    LANE2_TRIG=gpio5,
+    LANE1_EXT=gpio4,
+    LANE2_EXT=gpio6,
+    NT_HUB=gpio12,
+    TN_ADV=gpio2,
+    TN_TRL=gpio18,
+    # The following pins are all ADC pins on the ERB 2.0 board for the PSF sensor
+    # gpio26, gpio 27, gpio28, gpio29
+    PSF=gpio26--- end mcu/ERB_2.0_CustomName2.cfg ---

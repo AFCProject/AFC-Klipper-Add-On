@@ -8,7 +8,7 @@ from __future__ import annotations
 import traceback
 
 from configparser import Error as config_error
-from typing import TYPE_CHECKING, Dict
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 try: from extras.AFC_utils import ERROR_STR
 except: raise config_error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
@@ -20,24 +20,37 @@ try: from extras.AFC_unit import SENSORLESS_UNITS
 except: raise config_error(ERROR_STR.format(import_lib="AFC_unit", trace=traceback.format_exc()))
 
 if TYPE_CHECKING:
+    from configfile import ConfigWrapper
+    from extras.AFC_utils import AFCGcmd
+    from klippy import Printer
+    from extras.AFC import afc
     from extras.AFC_lane import AFCLane
+    from extras.AFC_unit import afcUnit
 
 class afc_hub:
-    def __init__(self, config):
-        self.printer    = config.get_printer()
+    def __init__(self, config: ConfigWrapper) -> None:
+        """
+        Parse hub configuration and register for klippy:connect/klippy:ready.
+        Registers a filament switch sensor for physical hubs; virtual hubs
+        skip that and instead derive their state from their lanes' load
+        sensors (see the state property).
+
+        :param config: Klipper config wrapper for the AFC_hub section
+        """
+        self.printer: Printer = config.get_printer()
         self.printer.register_event_handler("klippy:connect", self.handle_connect)
         self.printer.register_event_handler("klippy:ready", self.handle_ready)
-        self.afc        = self.printer.load_object(config, 'AFC')
+        self.afc: afc   = self.printer.load_object(config, 'AFC')
         self.reactor    = self.printer.get_reactor()
 
-        self.fullname   = config.get_name()
-        self.name       = self.fullname.split()[-1]
+        self.fullname: str = config.get_name()
+        self.name: str     = self.fullname.split()[-1]
 
-        self.unit = None
+        self.unit: Optional[afcUnit] = None
         self.lanes: Dict[str, AFCLane] = {}
         self._state: bool = False
 
-        self.switch_pin = config.get('switch_pin', None)
+        self.switch_pin: Optional[str] = config.get('switch_pin', None)
         # HUB Cut variables
         # Next two variables are used in AFC
         self.hub_clear_move_dis     = config.getfloat("hub_clear_move_dis", 65)     # How far to move filament so that it's not block the hub exit
@@ -65,7 +78,8 @@ class afc_hub:
         self.enable_runout          = config.getboolean("enable_hub_runout",        self.afc.enable_hub_runout)
         self.use_dist_hub           = config.getboolean("use_dist_hub", False)      # Value to indicate that lanes dist_hub variable should be used instead of afc_bowden_length value. Set true when setting hub up as a virtual hub
 
-        if self.switch_pin.lower() != "virtual":
+        if (self.switch_pin
+            and self.switch_pin.lower() != "virtual"):
             buttons = self.printer.load_object(config, "buttons")
             self.fila, self.debounce_button = add_filament_switch(f"{self.name}_Hub", self.switch_pin,
                                                                   self.printer, self.enable_sensors_in_gui,
@@ -76,10 +90,15 @@ class afc_hub:
         # Adding self to AFC hubs
         self.afc.hubs[self.name]=self
 
-    def __str__(self):
+    def __str__(self) -> str:
+        """
+        String representation of the hub, used e.g. in error messages.
+
+        :return type: hub name
+        """
         return self.name
 
-    def is_virtual_pin(self):
+    def is_virtual_pin(self) -> bool:
         """
         Helper method that returns true when switch_pin variable is set to "virtual", meaning
         that all load switches in a unit is the hub switch. So if one load switch it triggered
@@ -87,9 +106,9 @@ class afc_hub:
 
         :return boolean: Returns True when switch_pin variable equals virtual
         """
-        return self.switch_pin.lower() == "virtual"
+        return self.switch_pin.lower() == "virtual" if self.switch_pin else False
 
-    def handle_runout(self, eventtime):
+    def handle_runout(self, eventtime: float) -> None:
         """
         Callback function for hub runout, this is different than `switch_pin_callback` function as this function
         can be delayed and is called from filament_switch_sensor class when it detects a runout event.
@@ -104,10 +123,10 @@ class afc_hub:
         current_lane_name = getattr(self.afc, 'current', None)
         if current_lane_name and current_lane_name in self.lanes:
             lane = self.lanes[current_lane_name]
-            lane.handle_hub_runout(sensor=self.name)
+            lane.handle_hub_runout(gcmd="callback", sensor=self.name)
         self.fila.runout_helper.min_event_systime = self.reactor.monotonic() + self.fila.runout_helper.event_delay
 
-    def handle_connect(self):
+    def handle_connect(self) -> None:
         """
         Handle the connection event.
         This function is called when the printer connects. It looks up AFC info
@@ -118,7 +137,7 @@ class afc_hub:
 
         self.printer.send_event("afc_hub:register_macros", self)
 
-    def handle_ready(self):
+    def handle_ready(self) -> None:
         """
         Handle the klippy:ready event. Verifies that lanes using a virtual hub sensor have a
         load sensor configured, raising a config error if any sensorless lanes are missing one.
@@ -138,7 +157,7 @@ class afc_hub:
                 raise config_error(msg)
 
     @property
-    def state(self):
+    def state(self) -> bool:
         """
         Returns current state of switch. If using virtual sensor returns True if any lanes load
         sensor is triggered.
@@ -148,50 +167,80 @@ class afc_hub:
             state = any(lane.raw_load_state for lane in self.lanes.values())
         return state
 
-    def switch_pin_callback(self, eventtime, state):
-        self._state = state
+    def switch_pin_callback(self, eventtime: float, state: int) -> None:
+        """
+        Callback for the hub's physical switch pin/button, registered via
+        buttons.register_buttons. Updates the raw sensor state; virtual hubs
+        never register this callback since they have no pin of their own.
 
-    def hub_cut(self, cur_lane):
+        :param eventtime: reactor time the sensor state changed
+        :param state: 1 if the hub switch is now triggered, 0 otherwise
+        """
+        self._state = bool(state)
+
+    def hub_cut(self, cur_lane: AFCLane, gcmd: AFCGcmd) -> None:
+        """
+        Run the hub's filament-cutting sequence: feed the lane until the hub
+        sensor triggers, jog back and forth to find the trigger point
+        precisely, feed cut_dist past it, then cycle the cutting servo
+        through its prep/clip angles (and a second confirm pass if
+        cut_confirm is set) before returning to the pass-through angle and
+        retracting the lane by cut_clear.
+
+        :param cur_lane: lane object being fed into the hub for the cut
+        :param gcmd: command context to run the servo moves through, if any
+        """
         servo_string = 'SET_SERVO SERVO={servo} ANGLE={{angle}}'.format(servo=self.cut_servo_name)
 
         # Prep the servo for cutting.
-        self.gcode.run_script_from_command(servo_string.format(angle=self.cut_servo_prep_angle))
+        self.afc.run_script(servo_string.format(angle=self.cut_servo_prep_angle), gcmd=gcmd)
         # Load the lane until the hub is triggered.
         while not self.state:
-            cur_lane.move(self.move_dis, cur_lane.short_moves_speed, cur_lane.short_moves_accel)
+            cur_lane.move(self.move_dis, cur_lane.short_moves_speed, cur_lane.short_moves_accel,
+                          gcmd=gcmd)
 
         # To have an accurate reference position for `hub_cut_dist`, move back and forth in smaller steps
         # to find the point where the hub just triggers.
         while self.state:
-            cur_lane.move(-10, cur_lane.short_moves_speed, cur_lane.short_moves_accel, self.assisted_retract)
+            cur_lane.move(-10, cur_lane.short_moves_speed, cur_lane.short_moves_accel,
+                          self.assisted_retract, gcmd=gcmd)
         while not self.state:
-            cur_lane.move(2, cur_lane.short_moves_speed, cur_lane.short_moves_accel)
+            cur_lane.move(2, cur_lane.short_moves_speed, cur_lane.short_moves_accel, gcmd=gcmd)
 
         # Feed the `hub_cut_dist` amount.
-        cur_lane.move(self.cut_dist, cur_lane.short_moves_speed, cur_lane.short_moves_accel)
+        cur_lane.move(self.cut_dist, cur_lane.short_moves_speed, cur_lane.short_moves_accel,
+                      gcmd=gcmd)
         # Have a snooze
         self.reactor.pause(self.reactor.monotonic() + 0.5)
 
 
         # Choppy Chop
-        self.gcode.run_script_from_command(servo_string.format(angle=self.cut_servo_clip_angle))
+        self.afc.run_script(servo_string.format(angle=self.cut_servo_clip_angle), gcmd=gcmd)
         if self.cut_confirm:
             self.reactor.pause(self.reactor.monotonic() + 0.5)
             # ReChop, To be doubly choppy sure.
-            self.gcode.run_script_from_command(servo_string.format(angle=self.cut_servo_prep_angle))
+            self.afc.run_script(servo_string.format(angle=self.cut_servo_prep_angle), gcmd=gcmd)
 
             self.reactor.pause(self.reactor.monotonic() + 1)
-            self.gcode.run_script_from_command(servo_string.format(angle=self.cut_servo_clip_angle))
+            self.afc.run_script(servo_string.format(angle=self.cut_servo_clip_angle), gcmd=gcmd)
         # Longer Snooze
         self.reactor.pause(self.reactor.monotonic() + 1)
         # Align bowden tube (reset)
-        self.gcode.run_script_from_command(servo_string.format(angle=self.cut_servo_pass_angle))
+        self.afc.run_script(servo_string.format(angle=self.cut_servo_pass_angle), gcmd=gcmd)
 
         # Retract lane by `hub_cut_clear`.
-        cur_lane.move(-self.cut_clear, cur_lane.short_moves_speed, cur_lane.short_moves_accel, self.assisted_retract)
+        cur_lane.move(-self.cut_clear, cur_lane.short_moves_speed, cur_lane.short_moves_accel,
+                      self.assisted_retract, gcmd=gcmd)
 
-    def get_status(self, eventtime=None):
-        self.response = {}
+    def get_status(self, eventtime: Optional[float]=None) -> Dict[str, Any]:
+        """
+        Build the status dict reported for this hub over Klipper's webhooks
+        API.
+
+        :param eventtime: reactor time of the status request, unused
+        :return type: hub state and its cut/bowden-length settings
+        """
+        self.response: Dict[str, Any] = {}
         self.response['state'] = bool(self.state)
         self.response['cut'] = self.cut
         self.response['cut_cmd'] = self.cut_cmd
@@ -206,5 +255,11 @@ class afc_hub:
 
         return self.response
 
-def load_config_prefix(config):
+def load_config_prefix(config: ConfigWrapper) -> afc_hub:
+    """
+    Klipper config entry point for AFC_hub <name> sections.
+
+    :param config: Klipper config wrapper for the AFC_hub <name> section
+    :return type: afc_hub instance to register with the printer
+    """
     return afc_hub(config)

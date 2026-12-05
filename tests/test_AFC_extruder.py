@@ -17,7 +17,9 @@ import sys
 import types
 
 from extras.AFC_extruder import AFCExtruderStats, AFCExtruder
+from extras.AFC_utils import PollingEndstopWrapper
 from extras.AFC import State
+from tests.conftest import MockGCodeCommand
 from tests.test_AFC_lane import _make_afc_lane, AFCLaneState
 # ── Helpers ─────────────────────────────────────────────────────────
 
@@ -69,6 +71,7 @@ def _make_stats(extruder_name="extruder", cut_threshold=200, cut_since_changed=0
     stats.tc_tool_load = _make_var(0)
     stats.tool_selected = _make_var(0)
     stats.tool_unselected = _make_var(0)
+    stats._stats_ready = True
 
     return stats
 
@@ -141,6 +144,14 @@ class TestCheckCutThreshold:
         raw_msgs = [m for lvl, m in stats.logger.messages if lvl == "raw"]
         assert len(raw_msgs) == 0
 
+    def test_no_message_when_stats_not_ready(self):
+        """Fields are unset until handle_moonraker_stats runs; must not touch them."""
+        stats = _make_stats(cut_threshold=200, cut_since_changed=250)
+        stats._stats_ready = False
+        stats.check_cut_threshold()
+        assert stats.threshold_error_sent is False
+        assert stats.logger.messages == []
+
 
 # ── increase_cut_total ────────────────────────────────────────────────────────
 
@@ -163,6 +174,15 @@ class TestIncreaseCutTotal:
         stats.increase_cut_total()
         stats.check_cut_threshold.assert_called_once()
 
+    def test_does_nothing_when_stats_not_ready(self):
+        stats = _make_stats()
+        stats.check_cut_threshold = MagicMock()
+        stats._stats_ready = False
+        stats.increase_cut_total()
+        stats.cut_total.increase_count.assert_not_called()
+        stats.cut_total_since_changed.increase_count.assert_not_called()
+        stats.check_cut_threshold.assert_not_called()
+
 
 # ── increase_toolcount_change ──────────────────────────────────────────────────
 
@@ -176,6 +196,13 @@ class TestIncreaseToolcountChange:
         stats = _make_stats()
         stats.increase_toolcount_change()
         stats.obj.afc.afc_stats.increase_toolchange_wo_error.assert_called_once()
+
+    def test_does_nothing_when_stats_not_ready(self):
+        stats = _make_stats()
+        stats._stats_ready = False
+        stats.increase_toolcount_change()
+        stats.tc_total.increase_count.assert_not_called()
+        stats.obj.afc.afc_stats.increase_toolchange_wo_error.assert_not_called()
 
 
 # ── reset_stats ────────────────────────────────────────────────────────────────
@@ -205,6 +232,16 @@ class TestResetStats:
         stats = _make_stats()
         stats.reset_stats()
         stats.tool_unselected.reset_count.assert_called_once()
+
+    def test_does_nothing_when_stats_not_ready(self):
+        stats = _make_stats()
+        stats._stats_ready = False
+        stats.reset_stats()
+        stats.tc_total.reset_count.assert_not_called()
+        stats.tc_tool_unload.reset_count.assert_not_called()
+        stats.tc_tool_load.reset_count.assert_not_called()
+        stats.tool_selected.reset_count.assert_not_called()
+        stats.tool_unselected.reset_count.assert_not_called()
 
 
 # ── AFCExtruder helpers ────────────────────────────────────────────────────────
@@ -288,6 +325,321 @@ def _make_afc_extruder_as_standalone(name="extruder", extruder_values=None, afc_
     return ext
 
 # ── AFCExtruder.__str__ ────────────────────────────────────────────────────────
+
+# -- pin_tool_start: virtual -----------------------------------------------------
+
+class TestVirtualToolStart:
+    def _make_virtual_extruder(self):
+        # A virtual tool_start sensor means there is no physical AFC feeder at this
+        # toolhead -- the GUI switch is the whole state, so standalone_auto_load_unload
+        # is disabled: the state-toggle path completes synchronously instead of trying
+        # to heat/move filament that no hardware will ever act on.
+        return _make_afc_extruder_as_standalone(
+            "extruder", extruder_values={"pin_tool_start": "virtual",
+                                         "standalone_auto_load_unload": False})
+
+    def _make_standalone_virtual(self):
+        """Virtual-sensor extruder wired like a standalone toolchanger lane."""
+        ext = self._make_virtual_extruder()
+        ext.lanes.update({"extruder": ext})
+        ext.tc_unit_name = "AFC_Toolchanger tc"
+        ext.tc_lane = _make_afc_lane()
+        ext.tc_lane.extruder_obj = ext
+        # PREP has already run and no print is active, so tool_start_callback's auto
+        # load/unload logic engages instead of being a no-op for the sensor-toggle
+        # tests below. afc.function is a bare MagicMock here (a real afc's function
+        # section isn't loaded by MockPrinter), so is_printing() must be pinned down
+        # -- otherwise it returns a truthy Mock and actively_printing short-circuits
+        # the load/unload path for every one of these tests.
+        ext.tc_lane._afc_prep_done = True
+        ext.afc.function.is_printing.return_value = False
+        ext.handle_ready()
+        assert ext.no_lanes is True
+        return ext
+
+    def test_virtual_tool_start_starts_unloaded_and_disabled(self):
+        ext = self._make_virtual_extruder()
+        assert ext.tool_start_state is False
+        assert ext.fila_tool_start is not None
+        helper = ext.fila_tool_start.runout_helper
+        assert helper.filament_present is False
+        assert helper.sensor_enabled is False
+
+    def test_virtual_tool_start_registers_no_debounce_button(self):
+        ext = self._make_virtual_extruder()
+        assert getattr(ext, "debounce_button_start", None) is None
+
+    def test_virtual_tool_start_wires_enable_callback(self):
+        ext = self._make_virtual_extruder()
+        assert ext.fila_tool_start.enable_cb == ext._virtual_tool_start_toggle
+
+    def test_standalone_ready_keeps_lane_unloaded_with_virtual_sensor(self):
+        ext = self._make_standalone_virtual()
+        assert ext.tc_lane._load_state is False
+        assert ext.tc_lane.prep_state is False
+
+    def test_set_filament_sensor_enable_loads_lane(self):
+        ext = self._make_standalone_virtual()
+        ext.afc.prep_done = True
+        ext.afc.save_vars = MagicMock()
+
+        ext.fila_tool_start.cmd_SET_FILAMENT_SENSOR(MockGCodeCommand(params={"ENABLE": 1}))
+
+        assert ext.tool_start_state is True
+        helper = ext.fila_tool_start.runout_helper
+        assert helper.sensor_enabled is True
+        assert helper.filament_present is True
+        assert ext.tc_lane._load_state is True
+        assert ext.tc_lane.prep_state is True
+        assert ext.tc_lane.extruder_obj.lane_loaded == ext.tc_lane.name
+        # Saved twice: once by tool_start_callback's own auto-load-triggered save,
+        # once more by _virtual_tool_start_toggle's own `if self.afc.prep_done` save.
+        assert ext.afc.save_vars.call_count == 2
+
+    def test_set_filament_sensor_disable_unloads_lane(self):
+        ext = self._make_standalone_virtual()
+        ext.restore_virtual_tool_start(True, gcmd="callback")
+
+        ext.fila_tool_start.cmd_SET_FILAMENT_SENSOR(MockGCodeCommand(params={"ENABLE": 0}))
+
+        assert ext.tool_start_state is False
+        helper = ext.fila_tool_start.runout_helper
+        assert helper.sensor_enabled is False
+        assert helper.filament_present is False
+        assert ext.tc_lane._load_state is False
+        assert ext.tc_lane.prep_state is False
+
+    def test_toggle_same_state_is_noop_for_tool_start_callback(self):
+        """tool_start_callback itself is a no-op when the sensor state doesn't
+        change (no auto load/unload triggered), but _virtual_tool_start_toggle
+        still persists once on its own since afc.prep_done is True here."""
+        ext = self._make_standalone_virtual()
+        ext.afc.prep_done = True
+        ext.afc.save_vars = MagicMock()
+
+        ext.fila_tool_start.cmd_SET_FILAMENT_SENSOR(MockGCodeCommand(params={"ENABLE": 0}))
+
+        assert ext.tool_start_state is False
+        ext.afc.save_vars.assert_called_once()
+
+    def test_toggle_skips_save_vars_before_lane_prep_done(self):
+        """tool_start_callback (reached via the toggle) gates its whole
+        auto load/unload chain -- save_vars included -- on the lane's own
+        _afc_prep_done, not the global afc.prep_done. Before that lane's
+        prep has completed, toggling the switch is pure bookkeeping."""
+        ext = self._make_standalone_virtual()
+        ext.tc_lane._afc_prep_done = False
+        ext.afc.save_vars = MagicMock()
+
+        ext.fila_tool_start.cmd_SET_FILAMENT_SENSOR(MockGCodeCommand(params={"ENABLE": 1}))
+
+        assert ext.tool_start_state is True
+        ext.afc.save_vars.assert_not_called()
+
+    def test_restore_from_vars_enables_sensor_and_lane(self):
+        ext = self._make_standalone_virtual()
+
+        ext.restore_virtual_tool_start(True, gcmd="callback")
+
+        assert ext.tool_start_state is True
+        assert ext.fila_tool_start.runout_helper.filament_present is True
+        assert ext.fila_tool_start.runout_helper.sensor_enabled is True
+        assert ext.tc_lane._load_state is True
+        assert ext.tc_lane.prep_state is True
+
+    def test_restore_defaults_to_disabled_noop(self):
+        ext = self._make_standalone_virtual()
+
+        ext.restore_virtual_tool_start(False, gcmd="callback")
+
+        assert ext.tool_start_state is False
+        assert ext.tc_lane._load_state is False
+
+    def test_temp_check_cb_load_completes_and_syncs_virtual_sensor(self):
+        ext = self._make_standalone_virtual()
+        # A load is in progress: the switch was already toggled on (tool_start_state
+        # True), and temp_check_cb is now firing once the hotend reaches temp.
+        ext.tool_start_state = True
+        heater = MagicMock()
+        heater.get_temp.return_value = (200.0, 200.0)
+        ext.get_heater = MagicMock(return_value=heater)
+        ext.move_extruder = MagicMock()
+        ext.current_move_distance = 72.0
+
+        ret = ext.temp_check_cb(0.0)
+
+        assert ret == ext.reactor.NEVER
+        ext.move_extruder.assert_called_once_with(72.0)
+        assert ext.tool_start_state is True
+        assert ext.fila_tool_start.runout_helper.filament_present is True
+        assert ext.tc_lane._load_state is True
+
+    def test_temp_check_cb_unload_clears_virtual_sensor(self):
+        ext = self._make_standalone_virtual()
+        ext.restore_virtual_tool_start(True, gcmd="callback")
+        heater = MagicMock()
+        heater.get_temp.return_value = (200.0, 200.0)
+        ext.get_heater = MagicMock(return_value=heater)
+        ext.move_extruder = MagicMock()
+        ext.current_move_distance = -100.0
+
+        ext.temp_check_cb(0.0)
+
+        assert ext.tool_start_state is False
+        assert ext.fila_tool_start.runout_helper.filament_present is False
+        assert ext.tc_lane._load_state is False
+
+
+# -- u1_filament_sensor_name: a U1-style motion sensor -------------------------
+
+class TestU1ToolStartEndstop:
+    def _make_u1_extruder(self):
+        return _make_afc_extruder_as_standalone(
+            extruder_values={"u1_filament_sensor_name": "e0_filament"})
+
+    def test_builds_a_polling_endstop(self):
+        ext = self._make_u1_extruder()
+        assert ext.tool_start is None
+        assert isinstance(ext.tool_start_endstop, PollingEndstopWrapper)
+
+    def test_endstop_trigger_reads_runout_buttun_state(self):
+        ext = self._make_u1_extruder()
+        ext.fila_tool_start.runout_buttun_state = True
+        assert ext.tool_start_endstop._trigger_func() is True
+        ext.fila_tool_start.runout_buttun_state = False
+        assert ext.tool_start_endstop._trigger_func() is False
+
+    def test_endstop_get_mcu_uses_printers_mcu(self):
+        ext = self._make_u1_extruder()
+        mcu = ext.printer.lookup_object('mcu')
+        assert ext.tool_start_endstop.get_mcu() is mcu
+
+    def test_no_endstop_when_no_tool_start_configured(self):
+        ext = _make_afc_extruder_as_standalone()
+        assert ext.tool_start is None
+        assert ext.fila_tool_start is None
+        assert ext.tool_start_endstop is None
+
+    def test_no_endstop_for_plain_switch_pin(self):
+        ext = _make_afc_extruder_as_standalone(
+            extruder_values={"pin_tool_start": "PD3"})
+        assert ext.tool_start_endstop is None
+
+    def _make_u1_extruder_with_query_endstops(self, query_endstops):
+        from extras import AFC
+        from tests.conftest import MockPrinter, MockConfig
+
+        afc_config = MockConfig("AFC", MockPrinter())
+        afc = AFC.load_config(afc_config)
+        printer = MockPrinter(afc=afc)
+        printer.objects["query_endstops"] = query_endstops
+        config = MockConfig(
+            "AFC_extruder extruder", printer,
+            {"u1_filament_sensor_name": "e0_filament"})
+        return AFCExtruder(config)
+
+    def test_registers_with_query_endstops(self):
+        query_endstops = MagicMock()
+
+        ext = self._make_u1_extruder_with_query_endstops(query_endstops)
+
+        query_endstops.register_endstop.assert_called_once_with(
+            ext.tool_start_endstop, "extruder_tool_start")
+
+    def test_registration_failure_raises_wrapped_error(self):
+        query_endstops = MagicMock()
+        query_endstops.register_endstop.side_effect = RuntimeError("boom")
+
+        with pytest.raises(Exception):
+            self._make_u1_extruder_with_query_endstops(query_endstops)
+
+
+class TestGetToolStartEndstopForLane:
+    """Covers get_tool_start_endstop_for_lane, the fix for lanes sharing one
+    extruder's U1 sensor piling every lane's stepper onto one shared
+    PollingEndstopWrapper: each lane name must get its own clone."""
+
+    def _make_extruder_with_endstop(self, query_endstops=None):
+        ext = _make_afc_extruder()
+        ext.tool_start_endstop = PollingEndstopWrapper(
+            ext.reactor, lambda: MagicMock(), lambda: False)
+        ext._lane_tool_start_endstops = {}
+        ext.printer.objects["query_endstops"] = query_endstops or MagicMock()
+        return ext
+
+    def test_returns_none_when_extruder_has_no_u1_endstop(self):
+        ext = _make_afc_extruder()
+        ext.tool_start_endstop = None
+        ext._lane_tool_start_endstops = {}
+
+        assert ext.get_tool_start_endstop_for_lane("lane1") is None
+
+    def test_creates_and_registers_a_per_lane_clone(self):
+        query_endstops = MagicMock()
+        ext = self._make_extruder_with_endstop(query_endstops)
+
+        result = ext.get_tool_start_endstop_for_lane("lane1")
+
+        assert isinstance(result, PollingEndstopWrapper)
+        assert result is not ext.tool_start_endstop
+        query_endstops.register_endstop.assert_called_once_with(result, "lane1_tool_start")
+
+    def test_caches_the_clone_per_lane_name(self):
+        query_endstops = MagicMock()
+        ext = self._make_extruder_with_endstop(query_endstops)
+
+        first = ext.get_tool_start_endstop_for_lane("lane1")
+        second = ext.get_tool_start_endstop_for_lane("lane1")
+
+        assert first is second
+        query_endstops.register_endstop.assert_called_once_with(first, "lane1_tool_start")
+
+    def test_different_lanes_get_distinct_clones_with_isolated_steppers(self):
+        """The actual bug this fixes: two lanes sharing one extruder's U1
+        sensor must not end up with each other's stepper in get_steppers()."""
+        ext = self._make_extruder_with_endstop()
+
+        lane1_endstop = ext.get_tool_start_endstop_for_lane("lane1")
+        lane2_endstop = ext.get_tool_start_endstop_for_lane("lane2")
+        lane1_stepper = MagicMock()
+        lane1_endstop.add_stepper(lane1_stepper)
+
+        assert lane1_endstop is not lane2_endstop
+        assert lane1_endstop.get_steppers() == [lane1_stepper]
+        assert lane2_endstop.get_steppers() == []
+
+
+class TestHasToolheadSensor:
+    def test_plain_switch_pin_is_true(self):
+        ext = _make_afc_extruder()
+        ext.tool_start = "PD3"
+        ext.fila_tool_start = None
+        assert ext.has_toolhead_sensor is True
+
+    def test_buffer_is_true(self):
+        ext = _make_afc_extruder()
+        ext.tool_start = "buffer"
+        ext.fila_tool_start = None
+        assert ext.has_toolhead_sensor is True
+
+    def test_virtual_is_false(self):
+        ext = _make_afc_extruder()
+        ext.tool_start = "virtual"
+        ext.fila_tool_start = MagicMock()  # virtual mode also sets this
+        assert ext.has_toolhead_sensor is False
+
+    def test_u1_sensor_is_true(self):
+        ext = _make_afc_extruder()
+        ext.tool_start = None
+        ext.fila_tool_start = MagicMock()
+        assert ext.has_toolhead_sensor is True
+
+    def test_nothing_configured_is_false(self):
+        ext = _make_afc_extruder()
+        ext.tool_start = None
+        ext.fila_tool_start = None
+        assert ext.has_toolhead_sensor is False
+
 
 class TestAFCExtruderStr:
     def test_str_returns_name(self):
@@ -392,7 +744,7 @@ class TestHandleToolheadSensorRunout:
         lane = MagicMock()
         ext.lanes = {"lane1": lane}
         ext.lane_loaded = "lane1"
-        ext._handle_toolhead_sensor_runout(True, "tool_start")
+        ext._handle_toolhead_sensor_runout(True, "tool_start", gcmd="callback")
         lane.handle_toolhead_runout.assert_not_called()
 
     def test_no_runout_when_no_lane_loaded(self):
@@ -400,7 +752,7 @@ class TestHandleToolheadSensorRunout:
         lane = MagicMock()
         ext.lanes = {"lane1": lane}
         ext.lane_loaded = None
-        ext._handle_toolhead_sensor_runout(False, "tool_start")
+        ext._handle_toolhead_sensor_runout(False, "tool_start", gcmd="callback")
         lane.handle_toolhead_runout.assert_not_called()
 
     def test_bypass_runout_does_not_pause_when_disabled_by_default(self):
@@ -408,7 +760,7 @@ class TestHandleToolheadSensorRunout:
         ext.lane_loaded = None
         ext.enable_runout_in_bypass = False
         ext.afc.function.is_printing.return_value = True
-        ext._handle_toolhead_sensor_runout(False, "tool_start")
+        ext._handle_toolhead_sensor_runout(False, "tool_start", gcmd="callback")
         ext.afc.error.AFC_error.assert_not_called()
 
     def test_bypass_runout_pauses_when_enabled(self):
@@ -416,9 +768,10 @@ class TestHandleToolheadSensorRunout:
         ext.lane_loaded = None
         ext.enable_runout_in_bypass = True
         ext.afc.function.is_printing.return_value = True
-        ext._handle_toolhead_sensor_runout(False, "tool_start")
+        ext._handle_toolhead_sensor_runout(False, "tool_start", gcmd="callback")
         ext.afc.error.AFC_error.assert_called_once_with(
-            "Toolhead runout detected by tool_start sensor in bypass/manual mode."
+            "Toolhead runout detected by tool_start sensor in bypass/manual mode.",
+            gcmd="callback"
         )
 
     def test_bypass_runout_does_not_pause_during_toolchange(self):
@@ -427,7 +780,7 @@ class TestHandleToolheadSensorRunout:
         ext.enable_runout_in_bypass = True
         ext.afc.in_toolchange = True
         ext.afc.function.is_printing.return_value = True
-        ext._handle_toolhead_sensor_runout(False, "tool_start")
+        ext._handle_toolhead_sensor_runout(False, "tool_start", gcmd="callback")
         ext.afc.error.AFC_error.assert_not_called()
 
     def test_bypass_runout_does_not_pause_during_error_state(self):
@@ -436,7 +789,7 @@ class TestHandleToolheadSensorRunout:
         ext.enable_runout_in_bypass = True
         ext.afc.error_state = True
         ext.afc.function.is_printing.return_value = True
-        ext._handle_toolhead_sensor_runout(False, "tool_start")
+        ext._handle_toolhead_sensor_runout(False, "tool_start", gcmd="callback")
         ext.afc.error.AFC_error.assert_not_called()
 
     def test_bypass_runout_does_not_pause_when_not_on_shuttle(self):
@@ -445,14 +798,14 @@ class TestHandleToolheadSensorRunout:
         ext.enable_runout_in_bypass = True
         ext.on_shuttle = MagicMock(return_value=False)
         ext.afc.function.is_printing.return_value = True
-        ext._handle_toolhead_sensor_runout(False, "tool_start")
+        ext._handle_toolhead_sensor_runout(False, "tool_start", gcmd="callback")
         ext.afc.error.AFC_error.assert_not_called()
 
     def test_no_runout_when_lane_not_in_lanes_dict(self):
         ext = _make_afc_extruder()
         ext.lanes = {}
         ext.lane_loaded = "lane1"
-        ext._handle_toolhead_sensor_runout(False, "tool_start")
+        ext._handle_toolhead_sensor_runout(False, "tool_start", gcmd="callback")
         # no KeyError, just silently skips
 
     def test_runout_calls_lane_handle_toolhead_runout(self):
@@ -460,23 +813,23 @@ class TestHandleToolheadSensorRunout:
         lane = MagicMock()
         ext.lanes = {"lane1": lane}
         ext.lane_loaded = "lane1"
-        ext._handle_toolhead_sensor_runout(False, "tool_start")
-        lane.handle_toolhead_runout.assert_called_once_with(sensor="tool_start")
+        ext._handle_toolhead_sensor_runout(False, "tool_start", gcmd="callback")
+        lane.handle_toolhead_runout.assert_called_once_with(sensor="tool_start", gcmd="callback")
 
     def test_runout_passes_sensor_name(self):
         ext = _make_afc_extruder()
         lane = MagicMock()
         ext.lanes = {"lane1": lane}
         ext.lane_loaded = "lane1"
-        ext._handle_toolhead_sensor_runout(False, "tool_end")
-        lane.handle_toolhead_runout.assert_called_once_with(sensor="tool_end")
+        ext._handle_toolhead_sensor_runout(False, "tool_end", gcmd="callback")
+        lane.handle_toolhead_runout.assert_called_once_with(sensor="tool_end", gcmd="callback")
     
     def test_runout_no_handle_toolhead_runout_attr(self):
         ext = _make_afc_extruder()
         lane = MagicMock(spec=[])
         ext.lanes = {"lane1": lane}
         ext.lane_loaded = "lane1"
-        ext._handle_toolhead_sensor_runout(False, "tool_end")
+        ext._handle_toolhead_sensor_runout(False, "tool_end", gcmd="callback")
         assert not hasattr(lane, "handle_toolhead_runout")
 
 
@@ -544,7 +897,8 @@ class TestHandleStartRunout:
         ext.fila_tool_start.runout_helper.filament_present = False
         ext.fila_tool_start.runout_helper.event_delay = 0.5
         ext.handle_start_runout(100.0)
-        ext._handle_toolhead_sensor_runout.assert_called_once_with(False, "tool_start")
+        ext._handle_toolhead_sensor_runout.assert_called_once_with(
+            False, "tool_start", gcmd="callback")
 
 
 # ── handle_end_runout ──────────────────────────────────────────────────────────
@@ -566,7 +920,8 @@ class TestHandleEndRunout:
         ext.fila_tool_end.runout_helper.filament_present = True
         ext.fila_tool_end.runout_helper.event_delay = 0.5
         ext.handle_end_runout(100.0)
-        ext._handle_toolhead_sensor_runout.assert_called_once_with(True, "tool_end")
+        ext._handle_toolhead_sensor_runout.assert_called_once_with(
+            True, "tool_end", gcmd="callback")
 
 
 # ── _update_tool_stn ──────────────────────────────────────────────────────────
@@ -646,13 +1001,18 @@ class TestUpdateToolAfterExtr:
 class TestCmdUpdateToolheadSensors:
     def _make_gcmd(self, tool_stn=None, tool_stn_unload=None, tool_after=None,
                    ext=None):
-        gcmd = MagicMock()
-        gcmd.get_float.side_effect = lambda key, default: {
-            "TOOL_STN": tool_stn if tool_stn is not None else (ext.tool_stn if ext else default),
-            "TOOL_STN_UNLOAD": tool_stn_unload if tool_stn_unload is not None else (ext.tool_stn_unload if ext else default),
-            "TOOL_AFTER_EXTRUDER": tool_after if tool_after is not None else (ext.tool_sensor_after_extruder if ext else default),
-        }[key]
-        return gcmd
+        """Values left as None fall through to cmd_UPDATE_TOOLHEAD_SENSORS's
+        own default (gcmd.get_float(..., self.tool_stn) etc.), so there's no
+        need to duplicate that fallback here -- ext is unused now but kept
+        as a parameter so existing call sites don't need to change."""
+        params = {}
+        if tool_stn is not None:
+            params["TOOL_STN"] = tool_stn
+        if tool_stn_unload is not None:
+            params["TOOL_STN_UNLOAD"] = tool_stn_unload
+        if tool_after is not None:
+            params["TOOL_AFTER_EXTRUDER"] = tool_after
+        return MockGCodeCommand(params=params)
 
     def test_changed_tool_stn_calls_update(self):
         ext = _make_afc_extruder()
@@ -783,6 +1143,14 @@ class TestGetStatus:
         ext.no_lanes = False
         result = ext.get_status()
         assert result["is_standalone"] is False
+
+    def test_contains_extruder_name(self):
+        """extruder_name exposes th_extruder_name (the real toolhead extruder),
+        which can differ from the AFC_extruder section's own name -- GH #784."""
+        ext = _make_afc_extruder()
+        ext.th_extruder_name = "extruder1"
+        result = ext.get_status()
+        assert result["extruder_name"] == "extruder1"
 
 # ── on_shuttle ────────────────────────────────────────────────────────────────
 # Sentinel value that mirrors the real DETECT_PRESENT constant
@@ -1156,7 +1524,7 @@ class TestToolStartCallback_StateChanged_WithToolchanger:
         ext = self._make_tc_ext(printer_ready=True, prep_done=True,
                                 state=True, load_active=False)
         ext.tool_start_callback(100.0, True)
-        ext.load_unload_sequence.assert_called_once_with(ext.tool_stn)
+        ext.load_unload_sequence.assert_called_once_with(ext.tool_stn, gcmd="callback")
 
     def test_load_sequence_not_called_when_load_already_active(self):
         ext = self._make_tc_ext(printer_ready=True, prep_done=True,
@@ -1347,17 +1715,17 @@ class TestPrepOnShuttleCheck:
     def test_in_toolhead(self):
         ext = _make_afc_extruder()
         lane = MagicMock()
-        msg = ext.prep_on_shuttle_check(lane)
+        msg = ext.prep_on_shuttle_check(lane, gcmd=MagicMock())
 
         assert "<span class=primary--text> in ToolHead</span>" in msg
         lane.unit_obj.lane_tool_loaded.assert_not_called()
         lane.unit_obj.lane_tool_loaded_idle.assert_not_called()
-    
+
     def test_in_toolhead_tool_obj(self):
         ext = _make_afc_extruder()
         ext.tool_obj = MagicMock()
         lane = MagicMock()
-        msg = ext.prep_on_shuttle_check(lane)
+        msg = ext.prep_on_shuttle_check(lane, gcmd=MagicMock())
 
         lane.unit_obj.lane_tool_loaded.assert_not_called()
         lane.unit_obj.lane_tool_loaded_idle.assert_not_called()
@@ -1366,32 +1734,66 @@ class TestPrepOnShuttleCheck:
         ext = _make_afc_extruder()
         ext.tc_unit_name = MagicMock()
         lane = MagicMock()
-        msg = ext.prep_on_shuttle_check(lane)
+        msg = ext.prep_on_shuttle_check(lane, gcmd=MagicMock())
 
         lane.unit_obj.lane_tool_loaded.assert_not_called()
         lane.unit_obj.lane_tool_loaded_idle.assert_not_called()
-    
+
     def test_in_toolhead_tc_unit_name_tool_obj_not_on_shuttle(self):
         ext = _make_afc_extruder()
         ext.tc_unit_name = MagicMock()
         ext.tool_obj = MagicMock()
         lane = MagicMock()
-        msg = ext.prep_on_shuttle_check(lane)
+        gcmd = MagicMock()
+        msg = ext.prep_on_shuttle_check(lane, gcmd=gcmd)
 
         lane.unit_obj.lane_tool_loaded.assert_not_called()
-        lane.unit_obj.lane_tool_loaded_idle.assert_called_once_with(lane)
-    
+        lane.unit_obj.lane_tool_loaded_idle.assert_called_once_with(lane, gcmd=gcmd)
+
     def test_in_toolhead_tc_unit_name_tool_obj_on_shuttle(self):
         ext = _make_afc_extruder()
         ext.tc_unit_name = MagicMock()
         ext.tool_obj = MagicMock()
         ext.tool_obj.detect_state = "mounted"
         lane = MagicMock()
-        msg = ext.prep_on_shuttle_check(lane)
+        gcmd = MagicMock()
+        msg = ext.prep_on_shuttle_check(lane, gcmd=gcmd)
 
-        lane.unit_obj.lane_tool_loaded.assert_called_once_with(lane)
-        lane.unit_obj.lane_tool_loaded_idle.assert_called_once_with(lane)
+        lane.unit_obj.lane_tool_loaded.assert_called_once_with(lane, gcmd=gcmd)
+        lane.unit_obj.lane_tool_loaded_idle.assert_called_once_with(lane, gcmd=gcmd)
         assert "<span class=primary--text> in ToolHead and toolhead on shuttle</span>" in msg
+
+
+class TestClearStaleSensorState:
+    def test_clears_sensor_and_buffer_latch(self):
+        ext = _make_afc_extruder()
+        ext.fila_tool_start = types.SimpleNamespace(
+            runout_helper=types.SimpleNamespace(filament_present=True))
+        ext.tool_start_state = True
+        ext.reactor.pause = MagicMock()
+        lane = MagicMock()
+        lane.buffer_obj = types.SimpleNamespace(clear_advance_latch=MagicMock())
+
+        ext.clear_stale_sensor_state(lane)
+
+        assert ext.fila_tool_start.runout_helper.filament_present is False
+        assert ext.tool_start_state is False
+        lane.buffer_obj.clear_advance_latch.assert_called_once()
+        ext.reactor.pause.assert_called_once_with(ext.reactor.monotonic() + 0.5)
+
+    def test_handles_missing_objects(self):
+        ext = _make_afc_extruder()
+        ext.fila_tool_start = None
+        ext.reactor.pause = MagicMock()
+        lane = MagicMock()
+        # A buffer with no advance latch.
+        lane.buffer_obj = types.SimpleNamespace()
+
+        ext.clear_stale_sensor_state(lane)
+
+        assert ext.tool_start_state is False
+        ext.reactor.pause.assert_called_once()
+
 
 class TestExtruderMoveCB:
     def _make_afc_extruder_for_move_cb(self, extruder_values={}, afc_values={}):
@@ -1497,3 +1899,365 @@ class TestExtruderMoveCB:
         assert AFCLaneState.TOOLED == ext.tc_lane.status
         assert not ext.tc_lane.need_purge
         assert 0 == ext.current_move_distance
+
+
+# ── load_unload_sequence ───────────────────────────────────────────────────────
+
+class TestLoadUnloadSequence:
+    def _make(self, standalone_auto_load_unload=True, extruder_values=None):
+        values = {"toolchanger_unit": "Tools",
+                  "standalone_auto_load_unload": standalone_auto_load_unload}
+        values.update(extruder_values or {})
+        ext = _make_afc_extruder_as_standalone(extruder_values=values)
+        ext.afc.capture_toolhead_temp = MagicMock(return_value="captured")
+        ext.afc._check_extruder_temp = MagicMock()
+        ext.afc.save_vars = MagicMock()
+        ext.reactor.update_timer = MagicMock()
+        ext.tc_lane = _make_afc_lane(fullname="AFC_stepper extruder")
+        ext.tc_lane.unit_obj = MagicMock()
+        ext._set_standalone_lane_states = MagicMock()
+        ext._apply_virtual_tool_start_state = MagicMock()
+        return ext
+
+    def test_enabled_starts_heating(self):
+        ext = self._make(standalone_auto_load_unload=True)
+        ext.load_unload_sequence(100, gcmd="callback")
+        ext.afc._check_extruder_temp.assert_called_once_with(ext.tc_lane, no_wait=True)
+        ext.afc.capture_toolhead_temp.assert_called_once_with(extruder=ext, async_capture=True)
+        ext.reactor.update_timer.assert_called_once()
+
+    def test_enabled_sets_load_active_and_move_distance(self):
+        ext = self._make(standalone_auto_load_unload=True)
+        ext.load_unload_sequence(100, gcmd="callback")
+        assert ext.load_active is True
+        assert ext.current_move_distance == 100
+
+    def test_enabled_loading_sets_tool_loading_status_and_led(self):
+        ext = self._make(standalone_auto_load_unload=True)
+        ext.load_unload_sequence(100, gcmd="callback")
+        assert ext.tc_lane.status == AFCLaneState.TOOL_LOADING
+        ext.tc_lane.unit_obj.lane_loading.assert_called_once_with(ext.tc_lane, gcmd="callback")
+
+    def test_enabled_unloading_sets_tool_unloading_status(self):
+        ext = self._make(standalone_auto_load_unload=True)
+        ext.load_unload_sequence(-100, gcmd="callback")
+        assert ext.tc_lane.status == AFCLaneState.TOOL_UNLOADING
+        ext.tc_lane.unit_obj.lane_loading.assert_not_called()
+
+    def test_enabled_does_not_touch_bookkeeping_helpers(self):
+        """The skip-path bookkeeping (final status/need_purge/lane-state helpers)
+        is only for the disabled branch -- the enabled path leaves that to the
+        temp/move callbacks instead."""
+        ext = self._make(standalone_auto_load_unload=True)
+        ext.load_unload_sequence(100, gcmd="callback")
+        ext._set_standalone_lane_states.assert_not_called()
+        ext._apply_virtual_tool_start_state.assert_not_called()
+        ext.afc.save_vars.assert_not_called()
+
+    def test_disabled_does_not_start_heating_or_timer(self):
+        ext = self._make(standalone_auto_load_unload=False)
+        ext.load_unload_sequence(100, gcmd="callback")
+        ext.afc._check_extruder_temp.assert_not_called()
+        ext.afc.capture_toolhead_temp.assert_not_called()
+        ext.reactor.update_timer.assert_not_called()
+
+    def test_disabled_does_not_set_load_active_or_move_distance(self):
+        ext = self._make(standalone_auto_load_unload=False)
+        ext.load_unload_sequence(100, gcmd="callback")
+        assert ext.load_active is False
+        assert ext.current_move_distance == 0
+
+    def test_disabled_loading_sets_final_tooled_status(self):
+        ext = self._make(standalone_auto_load_unload=False)
+        ext.load_unload_sequence(100, gcmd="callback")
+        assert ext.tc_lane.status == AFCLaneState.TOOLED
+        ext.tc_lane.unit_obj.lane_loading.assert_not_called()
+        ext._set_standalone_lane_states.assert_called_once_with(True, gcmd="callback")
+        ext._apply_virtual_tool_start_state.assert_called_once_with(True)
+
+    def test_disabled_unloading_sets_final_none_status(self):
+        ext = self._make(standalone_auto_load_unload=False)
+        ext.load_unload_sequence(-100, gcmd="callback")
+        assert ext.tc_lane.status == AFCLaneState.NONE
+        ext._set_standalone_lane_states.assert_called_once_with(False, gcmd="callback")
+        ext._apply_virtual_tool_start_state.assert_called_once_with(False)
+
+    def test_disabled_clears_need_purge(self):
+        ext = self._make(standalone_auto_load_unload=False)
+        ext.tc_lane.need_purge = True
+        ext.load_unload_sequence(100, gcmd="callback")
+        assert ext.tc_lane.need_purge is False
+
+    def test_disabled_does_not_save_vars(self):
+        """Persisting is the caller's job (tool_start_callback / AFC.LANE_EJECT),
+        same as the enabled/heating path which only saves later via
+        extruder_move_cb -- load_unload_sequence itself never saves synchronously
+        for either branch."""
+        ext = self._make(standalone_auto_load_unload=False)
+        ext.load_unload_sequence(100, gcmd="callback")
+        ext.afc.save_vars.assert_not_called()
+
+    def test_disabled_logs_skip_message(self):
+        ext = self._make(standalone_auto_load_unload=False)
+        ext.load_unload_sequence(100, gcmd="callback")
+        info_msgs = [m for lvl, m in ext.logger.messages if lvl == "info"]
+        assert any("standalone_auto_load_unload is disabled" in m for m in info_msgs)
+        assert any("hotend heating and filament move were not performed" in m for m in info_msgs)
+
+    def test_default_config_value_is_enabled(self):
+        """standalone_auto_load_unload defaults to True (mirroring afc.standalone_auto_load_unload)
+        when not set in either the extruder or AFC config sections."""
+        ext = self._make(standalone_auto_load_unload=True)
+        assert ext.standalone_auto_load_unload is True
+
+    def test_falls_back_to_afc_level_default(self):
+        """Regression test: the config default expression must reference
+        afc.standalone_auto_load_unload (not the nonexistent afc.standalone_auto_load),
+        or constructing the extruder raises AttributeError."""
+        ext = _make_afc_extruder_as_standalone(
+            extruder_values={"toolchanger_unit": "Tools"},
+            afc_values={"standalone_auto_load_unload": False})
+        assert ext.standalone_auto_load_unload is False
+
+
+# ── _set_standalone_lane_states ─────────────────────────────────────────────────
+
+class TestSetStandaloneLaneStates:
+    def _make(self, tool_start=None):
+        ext = _make_afc_extruder()
+        ext.tool_start = tool_start
+        ext.tc_lane = MagicMock()
+        return ext
+
+    def test_none_lane_returns_without_error(self):
+        ext = self._make()
+        ext.tc_lane = None
+        ext._set_standalone_lane_states(True, gcmd=MagicMock())  # must not raise
+
+    def test_enabled_calls_set_tool_loaded_and_set_loaded(self):
+        ext = self._make()
+        gcmd = MagicMock()
+        ext._set_standalone_lane_states(True, gcmd=gcmd)
+        ext.tc_lane.set_tool_loaded.assert_called_once_with(gcmd=gcmd)
+        ext.tc_lane.set_loaded.assert_called_once_with(gcmd=gcmd)
+
+    def test_enabled_does_not_call_unload_helpers(self):
+        ext = self._make()
+        ext._set_standalone_lane_states(True, gcmd=MagicMock())
+        ext.tc_lane.set_tool_unloaded.assert_not_called()
+        ext.tc_lane.set_unloaded.assert_not_called()
+
+    def test_enabled_not_on_shuttle_calls_lane_tool_loaded_idle(self):
+        """Covers the `not self.on_shuttle()` guard's True branch."""
+        ext = self._make()
+        ext.on_shuttle = MagicMock(return_value=False)
+        gcmd = MagicMock()
+        ext._set_standalone_lane_states(True, gcmd=gcmd)
+        ext.tc_lane.unit_obj.lane_tool_loaded_idle.assert_called_once_with(
+            ext.tc_lane, gcmd=gcmd)
+
+    def test_enabled_on_shuttle_skips_lane_tool_loaded_idle(self):
+        """Covers the `not self.on_shuttle()` guard's False branch."""
+        ext = self._make()
+        ext.on_shuttle = MagicMock(return_value=True)
+        ext._set_standalone_lane_states(True, gcmd=MagicMock())
+        ext.tc_lane.unit_obj.lane_tool_loaded_idle.assert_not_called()
+
+    def test_disabled_does_not_call_lane_tool_loaded_idle(self):
+        """The on_shuttle/idle-led check only runs on the enabled path."""
+        ext = self._make(tool_start="virtual")
+        ext.on_shuttle = MagicMock(return_value=False)
+        ext._set_standalone_lane_states(False, gcmd=MagicMock())
+        ext.tc_lane.unit_obj.lane_tool_loaded_idle.assert_not_called()
+
+    def test_disabled_real_sensor_calls_set_tool_unloaded_only(self):
+        """Covers the `self.tool_start == "virtual"` guard's False branch."""
+        ext = self._make(tool_start="^PD3")
+        gcmd = MagicMock()
+        ext._set_standalone_lane_states(False, gcmd=gcmd)
+        ext.tc_lane.set_tool_unloaded.assert_called_once_with(gcmd=gcmd)
+        ext.tc_lane.set_unloaded.assert_not_called()
+
+    def test_disabled_virtual_sensor_also_calls_set_unloaded(self):
+        """Covers the `self.tool_start == "virtual"` guard's True branch."""
+        ext = self._make(tool_start="virtual")
+        gcmd = MagicMock()
+        ext._set_standalone_lane_states(False, gcmd=gcmd)
+        ext.tc_lane.set_tool_unloaded.assert_called_once_with(gcmd=gcmd)
+        ext.tc_lane.set_unloaded.assert_called_once_with(gcmd=gcmd)
+
+    def test_disabled_does_not_call_load_helpers(self):
+        ext = self._make(tool_start="virtual")
+        ext._set_standalone_lane_states(False, gcmd=MagicMock())
+        ext.tc_lane.set_tool_loaded.assert_not_called()
+        ext.tc_lane.set_loaded.assert_not_called()
+
+
+# ── _apply_virtual_tool_start_state ──────────────────────────────────────────────
+
+class TestApplyVirtualToolStartState:
+    def _make(self, tool_start="virtual"):
+        ext = _make_afc_extruder()
+        ext.tool_start = tool_start
+        ext.fila_tool_start = MagicMock()
+        ext.tool_start_state = None
+        return ext
+
+    def test_non_virtual_sensor_is_noop(self):
+        """Covers the `self.tool_start != "virtual"` guard's True branch."""
+        ext = self._make(tool_start="^PD3")
+        ext._apply_virtual_tool_start_state(True)
+        assert ext.tool_start_state is None
+        assert ext.fila_tool_start.mock_calls == []
+
+    def test_virtual_enabled_sets_sensor_flags_true(self):
+        ext = self._make()
+        ext._apply_virtual_tool_start_state(True)
+        assert ext.fila_tool_start.runout_helper.sensor_enabled is True
+        assert ext.fila_tool_start.runout_helper.filament_present is True
+
+    def test_virtual_enabled_sets_tool_start_state_true(self):
+        ext = self._make()
+        ext._apply_virtual_tool_start_state(True)
+        assert ext.tool_start_state is True
+
+    def test_virtual_disabled_sets_sensor_flags_false(self):
+        ext = self._make()
+        ext._apply_virtual_tool_start_state(False)
+        assert ext.fila_tool_start.runout_helper.sensor_enabled is False
+        assert ext.fila_tool_start.runout_helper.filament_present is False
+
+    def test_virtual_disabled_sets_tool_start_state_false(self):
+        ext = self._make()
+        ext._apply_virtual_tool_start_state(False)
+        assert ext.tool_start_state is False
+
+    def test_non_bool_truthy_value_coerced_to_true(self):
+        """Covers `enabled = bool(enabled)` -- a truthy non-bool must behave like True."""
+        ext = self._make()
+        ext._apply_virtual_tool_start_state(1)
+        assert ext.tool_start_state is True
+        assert ext.fila_tool_start.runout_helper.sensor_enabled is True
+
+
+# ── _virtual_tool_start_toggle ────────────────────────────────────────────────
+
+class TestVirtualToolStartToggle:
+    def _make(self, prep_done=False):
+        ext = _make_afc_extruder()
+        ext.name = "extruder"
+        ext.note_tool_start_callback = MagicMock()
+        ext._apply_virtual_tool_start_state = MagicMock()
+        ext.afc.prep_done = prep_done
+        ext.afc.save_vars = MagicMock()
+        return ext
+
+    def test_calls_note_tool_start_callback(self):
+        ext = self._make()
+        gcmd = MockGCodeCommand()
+        ext._virtual_tool_start_toggle(True, gcmd=gcmd)
+        ext.note_tool_start_callback.assert_called_once_with(True, gcmd=gcmd)
+
+    def test_calls_apply_virtual_tool_start_state(self):
+        ext = self._make()
+        ext._virtual_tool_start_toggle(False, gcmd=MockGCodeCommand())
+        ext._apply_virtual_tool_start_state.assert_called_once_with(False)
+
+    def test_logs_enabled_message(self):
+        """Covers the `'enabled.' if enabled else 'disabled'` ternary's True side."""
+        ext = self._make()
+        ext._virtual_tool_start_toggle(True, gcmd=MockGCodeCommand())
+        assert ext.logger.messages == [
+            ("info", "Virtual toolhead sensor for extruder enabled.")]
+
+    def test_logs_disabled_message(self):
+        """Covers the `'enabled.' if enabled else 'disabled'` ternary's False side."""
+        ext = self._make()
+        ext._virtual_tool_start_toggle(False, gcmd=MockGCodeCommand())
+        assert ext.logger.messages == [
+            ("info", "Virtual toolhead sensor for extruder disabled")]
+
+    def test_saves_vars_when_prep_done(self):
+        """Covers the `if self.afc.prep_done` guard's True branch."""
+        ext = self._make(prep_done=True)
+        ext._virtual_tool_start_toggle(True, gcmd=MockGCodeCommand())
+        ext.afc.save_vars.assert_called_once_with()
+
+    def test_skips_save_vars_when_prep_not_done(self):
+        """Covers the `if self.afc.prep_done` guard's False branch."""
+        ext = self._make(prep_done=False)
+        ext._virtual_tool_start_toggle(True, gcmd=MockGCodeCommand())
+        ext.afc.save_vars.assert_not_called()
+
+
+# ── restore_virtual_tool_start ────────────────────────────────────────────────
+
+class TestRestoreVirtualToolStart:
+    def _make(self, tool_start_state=False):
+        ext = _make_afc_extruder()
+        ext.name = "extruder"
+        ext.tool_start_state = tool_start_state
+        ext.tc_lane = MagicMock()
+        ext._apply_virtual_tool_start_state = MagicMock()
+        ext._set_standalone_lane_states = MagicMock()
+        return ext
+
+    def test_noop_when_state_already_matches(self):
+        """Covers the `enabled == self.tool_start_state` guard's True branch."""
+        ext = self._make(tool_start_state=True)
+        ext.restore_virtual_tool_start(True, gcmd=MagicMock())
+        ext._apply_virtual_tool_start_state.assert_not_called()
+        ext._set_standalone_lane_states.assert_not_called()
+        assert ext.logger.messages == []
+
+    def test_noop_when_tc_lane_is_none(self):
+        """Covers the `self.tc_lane is None` guard's True branch."""
+        ext = self._make(tool_start_state=False)
+        ext.tc_lane = None
+        ext.restore_virtual_tool_start(True, gcmd=MagicMock())
+        ext._apply_virtual_tool_start_state.assert_not_called()
+        assert ext.logger.messages == []
+
+    def test_applies_virtual_tool_start_state(self):
+        ext = self._make(tool_start_state=False)
+        ext.restore_virtual_tool_start(True, gcmd=MagicMock())
+        ext._apply_virtual_tool_start_state.assert_called_once_with(True)
+
+    def test_sets_standalone_lane_states(self):
+        ext = self._make(tool_start_state=False)
+        gcmd = MagicMock()
+        ext.restore_virtual_tool_start(True, gcmd=gcmd)
+        ext._set_standalone_lane_states.assert_called_once_with(True, gcmd=gcmd)
+
+    def test_enabled_sets_load_state_and_prep_state_true(self):
+        ext = self._make(tool_start_state=False)
+        ext.restore_virtual_tool_start(True, gcmd=MagicMock())
+        assert ext.tc_lane._load_state is True
+        assert ext.tc_lane.prep_state is True
+
+    def test_disabled_sets_load_state_and_prep_state_false(self):
+        ext = self._make(tool_start_state=True)
+        ext.restore_virtual_tool_start(False, gcmd=MagicMock())
+        assert ext.tc_lane._load_state is False
+        assert ext.tc_lane.prep_state is False
+
+    def test_logs_enabled_message(self):
+        """Covers the restore-message ternary's True side."""
+        ext = self._make(tool_start_state=False)
+        ext.restore_virtual_tool_start(True, gcmd=MagicMock())
+        assert ext.logger.messages == [
+            ("info", "Virtual toolhead sensor for extruder restored as enabled, filament loaded")]
+
+    def test_logs_disabled_message(self):
+        """Covers the restore-message ternary's False side."""
+        ext = self._make(tool_start_state=True)
+        ext.restore_virtual_tool_start(False, gcmd=MagicMock())
+        assert ext.logger.messages == [
+            ("info", "Virtual toolhead sensor for extruder restored as disabled")]
+
+    def test_non_bool_truthy_value_coerced_to_true(self):
+        """Covers `enabled = bool(enabled)` -- a truthy non-bool must behave like True."""
+        ext = self._make(tool_start_state=False)
+        ext.restore_virtual_tool_start(1, gcmd=MagicMock())
+        assert ext.tc_lane._load_state is True
+        ext._apply_virtual_tool_start_state.assert_called_once_with(True)

@@ -5,6 +5,390 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12-03-2026]
+### Added
+- Creality CFS box temperature and humidity: shown in `AFC_CFS_STATUS` and unit status, and
+  available as a `[temperature_sensor]` with `sensor_type: aht2x` and `cfs_unit`, so Fluidd and
+  Mainsail show both.
+## [12-01-2026]
+### Fixed
+- ACE 2 PREP no longer marks a lane staged at the hub just because its slot reads `ready`. Only a V1 unit
+  preloads a fresh spool to the hub itself; on the ACE 2 a spool that was inserted but never staged came up with
+  `load` true, and a tool load from it fed only the bowden length.
+- An ACE lane whose spool was pulled back out while AFC was still staging it after the insert, or while the unit was busy
+  with its own insert cycle, stayed `Loaded` over an empty slot until restart. The next settled poll that reads the
+  slot empty now runs the normal removal for that lane.
+- An ACE lane left `Loaded` (not staged, not in the toolhead) over a slot that has read empty on every settled poll
+  for 30 seconds is now unloaded. The window restarts on any `ready` read and on a reconnect, so the empty reads
+  the ACE gives after a power-up or USB reset do not unload anything.
+- `LANE_UNLOAD` and `AFC_ACE_LANE_RESET` on an ACE lane that is neither staged nor in the toolhead, over an empty
+  slot, now unload the lane without moving. They used to unwind the full eject length against an empty slot, and
+  `AFC_ACE_LANE_RESET` left the lane `Loaded`.
+### Added
+- `variable_part_cooling_only_cool_poop` in `_AFC_POOP_VARS`. When True with `part_cooling_fan`,
+  Poop keeps the fan off while extruding and runs it only during `purge_cool_time`.
+
+## [11-28-2026]
+### Fixed
+- Park and Poop skip the safe-Y approach (`safe_loc_y`) when already at the target XY and
+  X and Y are homed. Poop still exits to `safe_loc_y` after purging.
+- ACE no longer breaks filament during tip forming and is more reactive to forwards/backwards moves during tip forming and toolhead cutting.
+
+### Added
+- Moving back afc bowden length + `hub_clear_move_dis` to make sure hub is really cleared when not using a sensor
+- ACE lane calibration for a lane with a hub sensor failed once load_to_hub staged it right after prep. Calibrating that lane (or "All lanes") now ejects the selected lane(s), prompts to fully remove and reinsert filament, then runs calibration once Continue is pressed.
+- `AFC_TOOL_STN_CALIBRATION` now starts measuring where the load stops after the `tool_end` sensor triggers when the lane's full load steps to it (standard load path with `pin_tool_end`), matching where that load starts `tool_stn`. It previously started at the `tool_start` sensor, so the saved `tool_stn` was too long by the `tool_end` load steps. (#935)
+- `AFC_TOOL_STN_CALIBRATION` now keeps the buffer off from the gear load until calibration ends, as a full load does until its `tool_stn` move is done. With the buffer on, its multiplier changed how far the lane pushed the tip before the extruder gears gripped it, so the measured `tool_stn` depended on the buffer's state (with `pin_tool_end`, the load could stop a step early; with `pin_tool_start` only, the first jog moves would overshoot). (#935)
+- A Spoolman spool rejected for its remaining weight no longer erases a `FILAMENT_ID` set with
+  `SET_FILAMENT_INFO` while its lookup was pending.
+- Clearing or ejecting a lane drops its pending Spoolman lookup, so the lookup cannot put the old
+  spool and its `filament_id` back on the lane.
+
+### Added
+- Ability to turn on having AFC display a prompt to allow the user to select which lane goes with the correct T(n) macro when more than 4 of its T(n) mappings changed and user started print from printers screen or Snapmaker orca. Enabled with `u1_outside_map_enable: True` in AFC.cfg 
+
+## [11-27-2026]
+### Added
+- Installer now support EMU-C boards.
+
+### Updated
+- `AFC_ACE_FEED_ASSIST` macro now does not require `ENABLE` and instead return the status of if the assist is active or not.
+
+### Fixed
+- When `UNSET_LANE_LOADED` is ran, ACE assist is now properly turned off.
+
+## [11-26-2026]
+### Added
+- Added Creality CFS to the installer. Additional CFS units join the first box's chain: the installer
+  writes their config with the shared hub, the next free `box_addr` and lane numbers, and a `box_uid`
+  placeholder, and asks for the first box's uid if it has none.
+
+## [11-25-2026]
+### Fixed
+- Buffers getting enabled when a lane is loaded and toolhead is docked during PREP
+
+### Added
+- Resetting steppers rotation distance when performing calibration to make sure correct rotation distance is being used while calibrating.
+- Lanes keep a multi-color filament's colors and how they run. `SET_COLOR` takes
+  `COLORS=<color>,<color>,...` and `COLOR_MODE=gradient|coaxial`, and a Spoolman spool's
+  `multi_color_hexes` and `multi_color_direction` set them. `lane_data` gains `colors` (every
+  color as `#RRGGBB`) and `color_mode` (`solid`, `gradient` or `coaxial`), and the lane's
+  status gains `color_mode`. Both are saved across restarts. `SET_COLOR COLOR=` alone returns
+  the lane to one color.
+
+## [11-24-2026]
+### Added
+- Lanes carry a slicer `filament_id`, set with `SET_FILAMENT_INFO LANE=<lane> FILAMENT_ID=<id>`, saved
+  across restarts, cleared with the spool's other values and published in `lane_data` and the lane's
+  status. OrcaSlicer matches a lane's `filament_id` to pick the exact filament preset before falling
+  back to the generic preset for its material.
+
+### Changed
+- `AFC_ACE_CALIBRATE_HUB` stores the measured lane to hub sensor distance less the hub's
+  `hub_clear_move_dis` as `dist_hub`, so a staged ACE lane parks short of a hub sensor that sits
+  past the point where the tubes merge. Recalibrate ACE lanes with a hub sensor after updating.
+
+### Fixed
+- Fixed a switched buffer and toolhead detection resulting in a bad multiplier when jam detection is enabled; resulting in false clog state. (#928)
+- A print whose file Moonraker doesn't have, such as the virtual job Kalico's `PRINT_PA_TOWER`
+  runs, no longer reports "Error getting data from moonraker" to the console at print start. The
+  404 is logged as a debug message and the print continues with no toolchange count, as before.
+  Other Moonraker failures are still reported as errors.
+- Fixed ACE loads leaving the filament tip short of the extruder gears when the toolhead sensor
+  sits above them: the unit now keeps feeding `load_gear_push` mm (default 20) past the sensor,
+  at `tool_load_speed` alongside the extruder's `tool_stn` advance, and starts feed assist
+  after that push..
+- Fixed ACE feed assist staying off after a `LANE_MOVE` on the loaded lane: the unit ends assist on
+  a slot it moves, so AFC now stops it before the move and restarts it after.
+
+## [11-23-2026]
+### Fixed
+- Anycubic ACE lanes can be loaded with a physical hub sensor (`switch_pin` on the
+  `[AFC_hub]`). ACE lanes have no load sensor, so a staged lane now counts as loaded on any
+  hub type, not only a virtual one.
+- `AFC_ACE_CALIBRATE` stores `afc_bowden_length` as the distance from where a lane parks to
+  the toolhead sensor. It no longer adds `dist_hub` to a staged lane's measurement, and it
+  subtracts `dist_hub` from an unstaged lane's. Re-run it if you shortened
+  `afc_bowden_length` by hand to make loads work.
+- ACE lane calibration only offers lanes that are prepped and not staged, and
+  `AFC_ACE_CALIBRATE_HUB` refuses a staged lane.
+- A restart where the ACE does not answer `get_status` in time no longer re-stages a lane
+  that was saved as staged or loaded.
+
+## [11-22-2026]
+### Updated
+- Updated Park.cfg, Poop.cfg and Brush.cfg macros to support interacting with the Creality K1 CFS Upgrade Kit Poop Chute
+
+### Added
+- Added support for loading only to gear when doing tool_stn calibration for units that use the `unit_load_lane` path, fixes issue #876.
+
+### Fixes
+- When running tool_stn calibration, now only showing lanes that are loaded instead of all possible lanes for the selected extruder.
+
+## [11-21-2026]
+### Added
+- Filtering of message that get logged to AFC_ACE_serial.log, before it was very chatty and would constantly log to file. Logging that has been suppressed can be turned back on by adding `debug: True` into your unit config.
+
+### Fixed
+- Fixed buffer not getting enabled when `SET_LANE_LOADED` macro is used.
+- Fixed Snapmaker U1/Snorca power-loss-resume potentially targeting the wrong toolhead or temperature after the lane mapping was changed from the printer's screen mid-print. AFC now pushes its T(n) mapping into snapmaker's print_task_config `extruder_map_table` during PREP and after a successful `SET_MAP` change, and resyncs AFC's own mapping from that table at the start of every print. (#824)
+
+## [11-15-2026]
+### Added
+- Added support for Creality CFS (Creality Filament System) units with `[AFC_CFS]`: up to four boxes on one
+  RS-485 chain sharing the 4-in-1 buffer as their hub, loads and unloads driven by the box through
+  `unit_load_lane`/`unit_unload_lane`, RFID tag reading and an optional cutter switch. Example config in
+  `templates/AFC_CFS_1.cfg`.
+
+## [11-14-2026]
+### Added
+- Added a Compensator buffer, with support in the installer and an `adc_min_val`/`adc_max_val` pair so PSF-type buffers whose ADC values don't span the full 0.0-1.0 range are scaled to the correct FPS value.
+- Added the ability to use ADC pins as buttons(multiple buttons on a single ADC pin) for AFC_button configs.
+- Added the ability to run button calibration when AFC_button is setup to use ADC buttons.
+
+### Changed
+- `QUERY_BUFFER` now reports the raw, prescaled ADC value for PSF-type buffers.
+
+### Fixed
+- Fixed filament sensor debounce raising a `TypeError` for Snapmaker's and Kalico's `force`/`immediate` calling conventions.
+- Fixed a signature-probing fallback that could invoke a filament sensor callback a second time when it failed for an unrelated reason.
+
+## [11-13-2026]
+### Updated
+- Updated the way `run_script_by_command` was being called to work correctly with Kalico's PR 1052 changes and also work correctly with older Klipper versions.
+
+### Fixed
+- Fixed Cut.cfg's rip-length sync using the AFC_extruder section name instead of the
+  real toolhead extruder name for `SYNC_EXTRUDER_MOTION`'s `MOTION_QUEUE`, which broke
+  for custom `extruder_name` mappings (e.g. `e1` mapped to `extruder1`). (#784)
+- Fixed `sync_to_extruder`'s guard only tracking whether a lane was synced, not which
+  extruder it was synced to, so a resync to a different extruder could be silently
+  skipped. (#775)
+- Fixed a `TypeError` during a toolchange when the newly selected extruder had no lane
+  loaded, by guarding TOOL_UNLOAD's unload block against a missing current lane. (#773)
+- Fixed an `UnboundLocalError` in CHANGE_TOOL when adjusting extruder temperature on a
+  lane that hadn't completed prep. (#781)
+- Fixed PREP passing an incorrect selection-direction flag to `select_lane`, which is
+  meant for lane loads, not prep. (#778)
+
+### Changed
+- `select_lane` now has the same parameters (`sel_dir`, `disable_selector`) across all
+  unit types, instead of each unit accepting a different, inconsistent set. (#778)
+
+## [11-09-2026]
+### Fixed
+- fix Cut.cfg macro to honor the safe_move_first when heading to safe park location
+
+## [11-08-2026]
+### Changed
+- The `afc-debug.sh` script now runs completely on python and no longer requires any 3rd party dependencies.
+- `afc-debug.sh` now saves a zip archive of the logs if the upload to termbin.com fails, instead of discarding them.
+
+### Added
+- `afc-debug.sh` now redacts secrets (API keys, passwords, tokens, credentials in URLs) and public IP addresses before uploading or zipping. Private and reserved addresses such as `192.168.x.x` and `10.x.x.x` are kept. Use `--no-redact` to disable.
+
+### Fixed
+- Fixed lane homing raising a `TypeError` on Kalico builds past PR #1052, which made `manual_home`'s `gcmd` parameter required.
+
+## [11-07-2026]
+### Fixed
+- Fixed unload retries getting stuck on OAMS units by stopping the unit's motor via the bay error-LED state and retracting the extruder repeatedly to help free the jam between attempts.
+- Fixed a stuck OAMS unit continuing to drive filament after all unload retries were exhausted, by force-aborting and stopping the unit's motor on final give-up.
+- Fixed the OAMS unload operation's fixed 40-second timeout always reporting "MCU unresponsive" even when filament was simply jammed, by replacing it with encoder-stall detection plus a separate overall timeout backstop.
+- Fixed OpenAMS engagement verification sometimes reporting a false failure (and false jam) by reading the "before" encoder count after the FPS-settle pause instead of before it.
+- Fixed OpenAMS clog detection sometimes falsely triggering during tip-forming/cutting by stopping the clog monitor before that step during unload.
+- Fixed the OpenAMS follower being left stopped and fighting the extruder before unload begins, by running it in reverse so filament pulled back during cut/park/tip-forming is taken up into the buffer.
+- Fixed chattery OpenAMS f1s/hub-HES sensor readings being able to fire spurious runout/insert or load-state events, by debouncing both signals.
+
+### Added
+- Added a new `OAMS_SET_LED_ERROR` gcode command to manually set or clear a bay's error LED; setting the error state also stops the unit's motor for that bay, and clearing it does not restart the motor.
+- Added `engagement_min_fps_drop` and `engagement_min_clicks` config options so OpenAMS engagement verification can be tuned per setup.
+- Added extended `get_status()` fields exposing live OpenAMS state (connection, spool, sensors, action, clog/stuck detection) for macros and dashboards.
+
+## [11-06-2026]
+### Fixed
+- Fixed unload so that ACE units are no longer fighting toolhead extruder when unloading
+- Fixed ACE bowden calibration adding an unneeded 100mm pad to the measured unload distance
+- Fixed ACE 2 turning its factory per-slot identify back on after every reset by resetting it
+  on every connect and reconnect
+### Added
+- Added retries to ACE unload for a buffer that won't collapse to trailing and for a toolhead
+  sensor that doesn't clear, matching the stepper-based unload's existing retry behavior
+- Added ACE 2 rollback assist during the unload cut/tip-form so the unit reels in filament the
+  extruder pushes back instead of fighting it
+- Added `skip_factory_autostage`, `stage_initial_dist` and `eject_buffer` settings for ACE 2
+  staging, migrated from the legacy `AFC_ACE2_rfid` section when present
+
+## [11-04-2026]
+### Added
+- Added a `SET_FILAMENT_INFO` macro to optionally set filament vendor and name when not using spoolman. 
+
+## [11-02-2026]
+### Fixed
+- Fixed a bug where a lane without an extruder stepper could error out if the `QUERY_BUFFER` macro was run. 
+- An error will be thrown at startup if the led configuration is invalid, instead of erroring during a print.
+
+## [11-01-2026]
+### Added
+- Added ability to choose extruder when first installing AFC and when adding additional units on a multi-toolhead system
+
+## [10-31-2026]
+### Fixed
+- Fixed Bowden calibration not detecting an already extended buffer when `pin_tool_start` is set to buffer, which previously surfaced as an unrelated "failed to home filament back to hub" error. Fixes #742
+- Fixed TD-1 calibration silently ignoring a failed move to hub/load instead of failing the calibration. Fixes #799
+- Fixed CALIBRATE_AFC continuing on to Bowden/TD-1 calibration after an earlier LANE or Bowden step had already failed. Fixes #747
+- Fixed Bowden calibration reporting a failure when homing actually succeeded but the move distance was greater than the fault distance.
+- Fixed potential aht2x objects getting overridden in klippers heater factory. Now temperature_afc only registers aht2x once and then returns the correct temperature_ace/oams depending on type.
+
+## [10-25-2026]
+### Fixed
+- Brought in fix from suchmememanyskill which fixes issue 828 where AFC would throw an error during printing if lanes T(n) index was not found in the gcode file metadata.
+
+## [10-24-2026]
+### Added
+- Added support for ACE Pro(1/2) series filament changes, work originally done by J0eb0l
+- Changed FPSEndstopWrapper class to be PollingEndstopWrapper since this is common enough and can now be used for filament_motion_sensor homing like what is on U1's printer as toolhead sensor.
+
+## [10-16-2026]
+### Added
+- Added support for Isik Techs new OWLFC MCU board for NightOwl units
+- Added installer support for the TurtleNeck 2 - Remastered edition. 
+
+### Fixed
+- `OAMS_CURRENT_PID_SET` now sends its gains to a dedicated current-loop MCU command instead of the pressure/FPS PID command, so setting the current PID no longer overwrites the pressure PID (closes #772).
+- `OAMS_CALIBRATE_PTFE_LENGTH` no longer marks the unit as calibrating before validating that `SPOOL` was provided, so a missing `SPOOL` argument no longer leaves the unit stuck (closes #789).
+- OpenAMS gcode commands (`OAMS_CALIBRATE_PTFE_LENGTH`, `OAMS_CALIBRATE_HUB_HES`, etc.) now dispatch using the resolved OAMS controller's configured `oams_idx` instead of a number parsed from the `oams` name, fixing mismatches when the two don't line up (closes #790).
+- `AFC_OAMS` MCU command handles are now always initialized (`None` by default) and validated before use, so a failed `klippy:connect` lookup raises a clear error instead of an `AttributeError` later (closes #791).
+
+## [2026-10-05]
+### Fixed
+- Sensor and endstop pins using Klipper's `~` (pulldown) prefix, e.g. `pin_tool_end: ~PA15`, no longer halt Klipper at startup with `Invalid pin description '~PA15'`.
+
+## [09-27-2026]
+### Fixed
+- `SET_BUFFER_MULTIPLIER` macro no longer overwrites the active multiplier if it would put the system in an invalid state, instead waiting until the next switch trigger for the value to be applied (closes #870).
+
+## [09-26-2026]
+### Fixed
+- The factor parameter for the SET_BUFFER_MULTIPLIER now allows setting both the High and Low factors to 1.0 instead of strictly greater than or less than respectively.
+
+## [09-12-2026]
+### Fixed
+- The `install-afc.sh` script will now properly enumerate additional unit installs.
+- The `install-afc.sh` script will now prompt for buffer selection on additional units.
+### Added
+- New `pin_tool_start: virtual` option for `[AFC_extruder]` sections: creates a virtual toolhead sensor for standalone toolchanger toolheads that have no physical sensor (closes #810).
+- Added `standalone_auto_load_unload` variable to AFC and AFC_extruder configs so users can bypass the automated load for standalone lanes for both toolheads that have a sensor and virtual sensors. When this is disabled user will have to still manually load filament into the toolheads gears/hotend.
+
+## [09-10-2026]
+### Fixed
+- Disabled ooze prevention by default, this was originally meant for toolchangers. But with a recent klipperscreen update, klipperscreen now sends tool number(T) when setting temperature for single toolhead printers and AFC does not set temp because this was defaulted as enabled.
+
+## [09-04-2026]
+### Fixed
+- Fixed an issue where the `AFC_TEST_LANES` macro would potentially call the wrong PARK macro if a custom macro was
+  defined by the user.
+
+## [09-03-2026]
+### Fixed
+- Setting `remember_spool` to `False` will now actually set it to `False`.
+
+## [08-31-2026]
+### Fixed
+- `install-afc.sh` / `update-afc.sh` now resolve the add-on directory from the script's own
+  location (`SCRIPT_DIR`) instead of assuming `~/AFC-Klipper-Add-On`. 
+- The Moonraker `[update_manager afc-software]` block is now written with the actual add-on path
+  rather than a hardcoded `~/AFC-Klipper-Add-On`.
+- `install-afc.sh` no longer ignores the `-m` (Moonraker config path) flag.
+
+## [2026-08-24]
+### Added
+- Guided toolhead calibration macros for `tool_stn`, `tool_stn_unload`, and cutter retract length,
+  including a gear/sensor-to-nozzle `tool_stn` measurement flow, unload/reload testing, and
+  per-tool cutter variables for multi-extruder setups.
+
+## [2026-08-23]
+### Added:
+- Added thread for writing vars to file so that slow disks don't have a chance to block on writes which could cause timer too close errors.
+- Added thread for communicating with moonraker, converted most of the call to moonraker to be asynchronous so that AFC does not block klippers main reactor thread. Left some calls during start up sychronous and the calls for TD-1 when calibrating.
+
+### Fixed
+- AFC no longer crashes with `AttributeError: 'GCodeMove' object has no attribute 'absolute_extrude'` during tool changes on current Klipper master builds. Klipper renamed the `absolute_extrude` attribute to `allow_absolute_extrude` (v0.13.0-741 and newer); AFC now reads and restores whichever attribute name the host provides, so it keeps working on older and newer Klipper alike.
+
+## [2026-08-22]
+### Added
+- Lane and extruder status LEDs can now overlay a `SET_LED_EFFECT` animation on top of the usual
+  static color. Define a `led_effect <lane_or_extruder_name>_<state>` object and it's triggered
+  automatically when that lane/extruder reaches the matching state. Only that lane/extruder's
+  own effect is stopped on the next state change, and re-applying an unchanged state is now a
+  no-op. Nothing changes for lanes without a matching effect defined.
+- Added `templates/led_effects_examples.cfg` with example configs for the feature above.
+
+### Fixed
+- A few status LED updates (toolchanger tool-select, ViViD calibration, lane fault) now go through
+  the same lane LED methods as everything else, so they pick up effects/colors consistently too.
+
+## [2026-08-15]
+### Breaking Change
+- `RESET_AFC_MAPPING` has now been renamed to `AFC_RESET_MAPPING`
+
+### Added
+- Ability to map multiple T(n) macros to a single lane. New `AFC_ADD_MAPPING` and
+  `AFC_REMOVE_MAPPING` macros add/remove T(n) mappings on a lane, and `AFC_ENABLE_MULTIPLE_MAPPING`
+  turns the feature on (existing single-mapping behavior is unchanged until enabled).
+- Added `AFC_SWAP_MAPPING` macro to swap T(n) mappings between two lanes. Infinite spool runout now
+  uses this to move a lane's mappings to the runout lane automatically.
+- `lane_data` records now carry `vendor_name`, `name` and `initial_weight`, and a lane's status reports
+  `spool_vendor`. AFC already fetched all three during a Spoolman lookup but never published them, so
+  anything reading `lane_data` could see a lane's material but not its brand. A slicer can now match a
+  lane to a brand-specific filament preset instead of falling back to the generic preset for that
+  material type (#808).
+
+### Fixed
+- `AFC_RESET_MAPPING` now renumbers T(n) mappings sequentially instead of reusing old numbers, so
+  removing a unit no longer leaves gaps or stale high-numbered mappings behind. Newly assigned
+  commands are now also re-registered with Klipper.
+- `lane_data` sent to Moonraker is now keyed per T(n) mapping instead of per lane name, fixing
+  OrcaSlicer picking up duplicate or incorrect filament data when multiple T(n) macros map to
+  one lane.
+- Fixed T(n) macro renaming so a command manually assigned in the config is still renamed
+  correctly after it's moved to a different lane via a swap or multimapping.
+
+## [2026-08-13]
+### Fixed
+- `LANE_UNLOAD` now reports its refusals as warnings instead of console-only messages, so they reach
+  the message queue and show up in Mainsail/Fluidd and other clients. Previously, ejecting a lane that
+  was loaded in the toolhead logged to the console only, and a standalone extruder with no lane loaded
+  logged nothing at all - in both cases the command returned normally, so a UI could not tell a refused
+  eject from a completed one.
+
+## [2026-08-09]
+### Fixed
+- Fixed a "Timer too close" MCU shutdown that could occur when the PREP sensor releases while a
+  load cycle is still in progress on the same or another lane (Fixing Issue #826).
+
+## [2026-08-07]
+### Added
+- Ability to adjust HTLF selector after lane selection by adding `selector_cal_distance` variable in each lane.
+
+## [2026-08-06]
+### Added
+- Added a `_AFC_DISPLAY_STATUS` hook, called around `TOOL_LOAD`/`TOOL_UNLOAD` with `pushing`/`retraction`
+  state changes. Lets any display integration (e.g. a KNOMI screen) show a live animation during those
+  actions instead of a generic "printing" icon, by defining a `_AFC_DISPLAY_STATUS` gcode_macro. No-ops
+  completely if that macro isn't defined.
+- Added ability to keep track when errors happen during load/unloading processes.
+### Fixed
+- Issues with lanes printing out of order when running AFC_STATS, also updated formatting to be more consistent.
+
+## [2026-08-02]
+### Updated
+- The `BT_LANE_EJECT`, `BT_LANE_MOVE`, and `BT_CHANGE_TOOL` macros will now accept either a lane defined as `lane1` or
+  just a numeric indication of the lane such as `1`. 
+## [2026-07-26]
+### Fixed
+- Fixed issue 804 by exposing AFC_VERSION to `afc/status` and AFC object endpoints for moonraker
+
 ## [2026-08-23]
 ### Fixed
 - AFC no longer crashes with `AttributeError: 'GCodeMove' object has no attribute 'absolute_extrude'` during tool changes on current Klipper master builds. Klipper renamed the `absolute_extrude` attribute to `allow_absolute_extrude` (v0.13.0-741 and newer); AFC now reads and restores whichever attribute name the host provides, so it keeps working on older and newer Klipper alike.
