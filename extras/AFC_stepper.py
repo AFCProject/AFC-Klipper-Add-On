@@ -130,8 +130,13 @@ class AFCExtruderStepper(AFCLane):
         self.next_cmd_time = 0.
 
         ffi_main, ffi_lib = chelper.get_ffi()
-        self.stepper_kinematics = ffi_main.gc(
-            ffi_lib.cartesian_stepper_alloc(b'x'), ffi_lib.free)
+        # Klipper f7e0207c4 changed cartesian_stepper_alloc to take per-axis
+        # coefficients instead of a single axis char. (1., 0., 0.)
+        if len(ffi_main.typeof(ffi_lib.cartesian_stepper_alloc).args) == 3:
+            stepper_kinematics_ptr = ffi_lib.cartesian_stepper_alloc(1., 0., 0.)
+        else:
+            stepper_kinematics_ptr = ffi_lib.cartesian_stepper_alloc(b'x')
+        self.stepper_kinematics = ffi_main.gc(stepper_kinematics_ptr, ffi_lib.free)
 
         trapq_append_wrapper = TrapqAppendWrapper()
         if self.motion_queuing is not None:
