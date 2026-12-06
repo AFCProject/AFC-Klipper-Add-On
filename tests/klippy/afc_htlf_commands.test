@@ -28,5 +28,13 @@ AFC_STEPPER_HOME STEPPER=HTLF_Drive ENABLE=1 SPEED=100 ACCEL=100 STOP_ON_ENDSTOP
 AFC_STEPPER_HOME STEPPER=HTLF_Drive ENABLE=1 SPEED=100 ACCEL=100 STOP_ON_ENDSTOP=0 DIST=500 ENDSTOP=load SYNC=0
 
 AFC_RECOVER_LANE LANE=lane1
+
+# Select lane1 first, then switch to lane2 while lane1 is still selected --
+# exercises select_lane's "something else is already selected" branch, not
+# just a cold select on an idle selector.
+AFC_SELECT_LANE LANE=lane1
 AFC_SELECT_LANE LANE=lane2
+
+# AFC_UNSELECT_LANE is not called here: it's only registered for
+# vivid-family units, not HTLF.
 AFC_HOME_UNIT UNIT=HTLF_1

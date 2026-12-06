@@ -1,0 +1,33 @@
+# AFC spool/mapping commands integration test.
+#
+# Exercises SET_SPOOL_ID, SET_MAP, SET_RUNOUT, and the AFC_*_MAPPING family
+# against a real Klipper process -- these only had unit-test coverage
+# before.
+#
+# Prerequisites:
+#   - tests/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_with_lane.cfg
+
+AFC_CLEAR_MESSAGE
+
+# No spoolman configured, so this only exercises dispatch, not the lookup.
+SET_SPOOL_ID LANE=lane1 SPOOL_ID=12345
+
+SET_RUNOUT LANE=lane1 RUNOUT=NONE
+
+# PREP never ran, so tool_cmds starts empty; reset it to the config order
+# (T0 -> lane1) first, so SET_MAP below takes the "already mapped" path
+# instead of rejecting T0 as an invalid map command.
+AFC_RESET_MAPPING
+SET_MAP LANE=lane1 MAP=T0
+EXPECT_LOG T0 is already mapped to lane1
+
+AFC_ENABLE_MULTIPLE_MAPPING ENABLE=1
+AFC_ADD_MAPPING LANE=lane1 MAPPING=T5
+AFC_REMOVE_MAPPING MAPPING=T5
+AFC_ENABLE_MULTIPLE_MAPPING ENABLE=0
+
+AFC_RESET_MAPPING

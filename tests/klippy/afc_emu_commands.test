@@ -1,0 +1,57 @@
+# AFC_EMU integration test.
+#
+# Verifies AFC_EMU's virtual-hub overrides (prep_post_load/move_to_hub/
+# eject_lane) run without error against a real Klipper process.
+#
+# Prerequisites:
+#   - tests/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_emu_unit.cfg
+
+AFC_CLEAR_MESSAGE
+
+AFC_RECOVER_LANE LANE=lane1
+
+# --- Per-lane metadata commands ---
+SET_COLOR LANE=lane1 COLOR=FF0000
+SET_MATERIAL LANE=lane1 MATERIAL=PLA
+SET_WEIGHT LANE=lane1 WEIGHT=500
+
+# AFC_SELECT_LANE/AFC_UNSELECT_LANE are not called here: BoxTurtle-family
+# units have no selector, so neither command is registered at all.
+
+# --- Prep/load flow: exercises prep_post_load's virtual-hub branch ---
+# [AFC_prep] enable is off in this fixture, so PREP never ran to mark lane1
+# ready; the prep sensor callback below is a no-op without this.
+SET_ATTR OBJECT="AFC_stepper lane1" ATTR=_afc_prep_done VALUE=True
+
+# Fake filament reaching the load switch mid-move, so the prep sensor
+# callback's retry loop sees it and breaks out instead of retrying 40 times.
+SIMULATE_CALLBACK OBJECT="AFC_stepper lane1" METHOD=load_callback STATE=1 DEFER=0.05
+SIMULATE_CALLBACK OBJECT="AFC_stepper lane1" METHOD=prep_callback STATE=1
+ASSERT TEST="{ printer['AFC_stepper lane1'].loaded_to_hub }"
+
+# Fake filament clearing the load switch as it feeds into the hub, so the
+# virtual hub (state follows any lane's load switch) reports clear again.
+# load_state on a virtual-hub lane follows loaded_to_hub rather than the
+# switch, so the lane still reads as loaded here.
+SIMULATE_CALLBACK OBJECT="AFC_stepper lane1" METHOD=load_callback STATE=0
+
+# --- Calibration (exercises calibrate_lane, which EMU inherits unchanged
+# from afcBoxTurtle). Both of calibrate_lane's preconditions (hub clear,
+# lane loaded) are satisfied, so this runs a full calibration. ---
+CALIBRATE_AFC LANE=lane1
+EXPECT_LOG lane1 dist_hub: New:
+
+# --- Eject: exercises AFC_EMU's eject_lane/move_to_hub virtual-hub branch ---
+LANE_UNLOAD LANE=lane1
+ASSERT TEST="{ not printer['AFC_stepper lane1'].loaded_to_hub }"
+EXPECT_LOG LANE lane1 eject done
+
+# --- Homing / movement sanity checks ---
+AFC_STEPPER_HOME STEPPER=lane1 ENABLE=1 SPEED=100 ACCEL=100 STOP_ON_ENDSTOP=1 DIST=500 ENDSTOP=load SYNC=1
+
+# Non-homing move
+AFC_STEPPER_HOME STEPPER=lane1 ENABLE=1 SPEED=100 ACCEL=100 STOP_ON_ENDSTOP=0 DIST=500 ENDSTOP=load SYNC=0
