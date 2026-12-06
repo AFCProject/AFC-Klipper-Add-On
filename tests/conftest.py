@@ -6,6 +6,10 @@ here at the module level so that all test files can import AFC extras modules
 without a running Klipper instance.
 """
 
+# Opts in to the `pytester` fixture, used by test_klippy_conftest.py to run the
+# tests/klippy/ pytest plugin end to end against a fake klippy.py.
+pytest_plugins = ["pytester"]
+
 import configparser
 import inspect
 import logging
