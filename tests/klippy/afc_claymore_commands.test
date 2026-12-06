@@ -35,5 +35,8 @@ AFC_UNSELECT_LANE UNIT=Claymore_1 FORCE=0
 AFC_UNSELECT_LANE UNIT=Claymore_1 FORCE=1
 AFC_UNSELECT_LANE UNIT=Claymore_1 FORCE=1 MOVE_DIST=200
 
-# calibrate_lane delegates to afcBoxTurtle.calibrate_lane
-CALIBRATE_AFC BOWDEN=lane1
+# CALIBRATE_AFC's LANE= path gates on load_state/prep_state before ever
+# calling calibrate_lane. No load/prep sensor was simulated for lane1, so
+# this is a clean skip rather than a full calibration run.
+CALIBRATE_AFC LANE=lane1
+EXPECT_LOG lane1 not loaded skipping to next loaded lane

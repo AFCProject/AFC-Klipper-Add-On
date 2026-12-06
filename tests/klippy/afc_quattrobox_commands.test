@@ -15,8 +15,11 @@ AFC_CLEAR_MESSAGE
 
 # --- Per-lane metadata commands ---
 SET_COLOR LANE=lane1 COLOR=FF0000
+ASSERT TEST="{ printer['AFC_stepper lane1'].color == '#FF0000' }"
 SET_MATERIAL LANE=lane1 MATERIAL=PLA
+ASSERT TEST="{ printer['AFC_stepper lane1'].material == 'PLA' }"
 SET_WEIGHT LANE=lane1 WEIGHT=500
+ASSERT TEST="{ printer['AFC_stepper lane1'].weight == 500 }"
 
 # --- Homing / movement ---
 AFC_STEPPER_HOME STEPPER=lane1 ENABLE=1 SPEED=100 ACCEL=100 STOP_ON_ENDSTOP=1 DIST=500 ENDSTOP=load SYNC=1

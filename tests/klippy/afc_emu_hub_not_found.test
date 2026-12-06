@@ -8,4 +8,4 @@ DICTIONARY stm32h723.dict
 CONFIG afc_emu_hub_not_found.cfg
 
 # Test should fail because klipper should raise an error
-SHOULD_FAIL
+SHOULD_FAIL No config found for hub: missing_hub

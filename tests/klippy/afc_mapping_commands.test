@@ -18,8 +18,12 @@ SET_SPOOL_ID LANE=lane1 SPOOL_ID=12345
 
 SET_RUNOUT LANE=lane1 RUNOUT=NONE
 
-# lane1 is already mapped to T0, so this takes the "already mapped" path.
+# PREP never ran, so tool_cmds starts empty; reset it to the config order
+# (T0 -> lane1) first, so SET_MAP below takes the "already mapped" path
+# instead of rejecting T0 as an invalid map command.
+AFC_RESET_MAPPING
 SET_MAP LANE=lane1 MAP=T0
+EXPECT_LOG T0 is already mapped to lane1
 
 AFC_ENABLE_MULTIPLE_MAPPING ENABLE=1
 AFC_ADD_MAPPING LANE=lane1 MAPPING=T5

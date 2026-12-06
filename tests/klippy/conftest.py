@@ -6,7 +6,9 @@ from __future__ import annotations
 # Each .test file describes:
 #   DICTIONARY <fname>   - MCU dict file (looked up in DICTDIR / test/dict/)
 #   CONFIG    <fname>    - Klipper config file (relative to the .test file)
-#   SHOULD_FAIL          - mark the test as expected to fail (xfail)
+#   SHOULD_FAIL <text>   - assert klippy exits nonzero and <text> appears in
+#                          its output/log; an unexpected exit 0, or a nonzero
+#                          exit whose output is missing <text>, fails the test
 #   <anything else>      - treated as a GCode line to execute
 #
 # Usage:
@@ -55,7 +57,7 @@ class KlippyTest(pytest.File):
         return base.joinpath(fname).resolve()
 
     def collect(self):
-        should_fail = False
+        should_fail_text: str | None = None
         gcode: list[str] = []
         config_file = None
         dictionaries: list[str] = []
@@ -68,7 +70,7 @@ class KlippyTest(pytest.File):
                     continue
 
                 if parts[0] == "SHOULD_FAIL":
-                    should_fail = True
+                    should_fail_text = line.strip()[len("SHOULD_FAIL"):].strip()
 
                 elif parts[0] == "DICTIONARY":
                     dictionaries = [str(self._resolve(parts[1], root=DICT_DIR))]
@@ -99,7 +101,7 @@ class KlippyTest(pytest.File):
             gcode=gcode,
             config_file=config_file,
             dictionaries=dictionaries,
-            should_fail=should_fail,
+            should_fail_text=should_fail_text,
             klipper_path=KLIPPER_PATH,
             keepfiles=keepfiles,
             expect_log=expect_log,
@@ -113,7 +115,7 @@ class KlippyTestItem(pytest.Item):
         config_file,
         dictionaries,
         gcode,
-        should_fail=False,
+        should_fail_text=None,
         klipper_path,
         keepfiles=False,
         expect_log=(),
@@ -126,8 +128,7 @@ class KlippyTestItem(pytest.Item):
         self.klipper_path = klipper_path
         self.keepfiles = keepfiles
         self.expect_log = list(expect_log)
-        if should_fail:
-            self.add_marker(pytest.mark.xfail)
+        self.should_fail_text = should_fail_text
 
     def setup(self):
         # Build a descriptive directory name from the firmware, .test file, and config.
@@ -183,6 +184,22 @@ class KlippyTestItem(pytest.Item):
             stderr=subprocess.STDOUT,
             env=env,
         )
+
+        if self.should_fail_text is not None:
+            if result.returncode == 0:
+                error_str = "Expected klippy startup to fail, but it exited 0"
+                raise KlippyTestError(result.returncode, args, result.stdout + "\n" + error_str)
+            if self.should_fail_text:
+                log_text = result.stdout
+                if log_file.exists():
+                    log_text += log_file.read_text(errors="replace")
+                if self.afc_log_path.exists():
+                    log_text += self.afc_log_path.read_text(errors="replace")
+                if self.should_fail_text not in log_text:
+                    error_str = (f"SHOULD_FAIL text {self.should_fail_text!r} not found in "
+                                "stdout/klippy.log/AFC.log")
+                    raise KlippyTestError(result.returncode, args, result.stdout + "\n" + error_str)
+            return
 
         if result.returncode != 0:
             raise KlippyTestError(result.returncode, args, result.stdout)

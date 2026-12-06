@@ -33,5 +33,12 @@ ASSERT TEST="{ printer['AFC_extruder extruder'].lane_loaded == 'lane1' }"
 # already satisfied too.
 SIMULATE_CALLBACK OBJECT="AFC_extruder extruder" METHOD=tool_start_callback STATE=0
 
+# Fake the lane's load sensor clearing too, since this hub is direct_load and
+# TOOL_UNLOAD also ejects the lane: without this, eject_lane's retry loop
+# never sees the lane clear and logs "Failed to eject lane1" instead.
+SIMULATE_CALLBACK OBJECT="AFC_stepper lane1" METHOD=load_callback STATE=0
+
 TOOL_UNLOAD LANE=lane1
 ASSERT TEST="{ printer['AFC_extruder extruder'].lane_loaded == none }"
+ASSERT TEST="{ not printer['AFC_stepper lane1'].load }"
+EXPECT_LOG LANE lane1 eject done
