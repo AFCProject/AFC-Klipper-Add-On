@@ -28,10 +28,12 @@ ASSERT TEST="{ printer['AFC_extruder extruder'].lane_loaded == none }"
 
 CALIBRATE_AFC BOWDEN=lane1
 
-# Nothing is loaded, so TOOL_UNLOAD's unload block never runs: self.current
-# is none, and it returns True as a no-op. lane_loaded can't distinguish
-# that, since it was already none before this command ran; check the
-# precondition driving the no-op and its resulting state instead.
-ASSERT TEST="{ printer['AFC'].current_load == none }"
+# Point the next-lane lookup at a lane that doesn't exist, so TOOL_UNLOAD
+# hits a real unload refusal instead of silently no-op'ing (nothing is
+# loaded, so self.current is none and the unload block would otherwise
+# never run at all).
+SET_ATTR OBJECT=AFC ATTR=next_lane_load VALUE="'bogus_lane'"
+
 TOOL_UNLOAD LANE=lane1
-ASSERT TEST="{ printer['AFC'].current_state == 'Idle' }"
+EXPECT_LOG Lane 'bogus_lane' not found in AFC lane mapping during unload operation.
+ASSERT TEST="{ printer['AFC_extruder extruder'].lane_loaded == none }"

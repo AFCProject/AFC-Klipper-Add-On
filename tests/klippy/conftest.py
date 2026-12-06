@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import Optional
 
 import pytest
 
@@ -108,6 +109,23 @@ class KlippyTest(pytest.File):
         )
 
 
+def check_should_fail(returncode: int, log_text: str, should_fail_text: str) -> Optional[str]:
+    """
+    Validate a SHOULD_FAIL test's result against klippy's exit code and logged output.
+
+    :param returncode: klippy's exit code
+    :param log_text: combined stdout/klippy.log/AFC.log text to search
+    :param should_fail_text: diagnostic substring required in `log_text`, or "" to skip
+                             that check and only require a nonzero exit
+    :return Optional[str]: None when the expected failure matches, else an error message
+    """
+    if returncode == 0:
+        return "Expected klippy startup to fail, but it exited 0"
+    if should_fail_text and should_fail_text not in log_text:
+        return f"SHOULD_FAIL text {should_fail_text!r} not found in stdout/klippy.log/AFC.log"
+    return None
+
+
 class KlippyTestItem(pytest.Item):
     def __init__(
         self,
@@ -186,22 +204,15 @@ class KlippyTestItem(pytest.Item):
         )
 
         if self.should_fail_text is not None:
-            if result.returncode == 0:
-                error_str = "Expected klippy startup to fail, but it exited 0"
+            log_text = result.stdout
+            if log_file.exists():
+                log_text += log_file.read_text(errors="replace")
+            if self.afc_log_path.exists():
+                log_text += self.afc_log_path.read_text(errors="replace")
+            error_str = check_should_fail(result.returncode, log_text, self.should_fail_text)
+            if error_str:
                 raise KlippyTestError(result.returncode, args, result.stdout + "\n" + error_str)
-            if self.should_fail_text:
-                log_text = result.stdout
-                if log_file.exists():
-                    log_text += log_file.read_text(errors="replace")
-                if self.afc_log_path.exists():
-                    log_text += self.afc_log_path.read_text(errors="replace")
-                if self.should_fail_text not in log_text:
-                    error_str = (f"SHOULD_FAIL text {self.should_fail_text!r} not found in "
-                                "stdout/klippy.log/AFC.log")
-                    raise KlippyTestError(result.returncode, args, result.stdout + "\n" + error_str)
-            return
-
-        if result.returncode != 0:
+        elif result.returncode != 0:
             raise KlippyTestError(result.returncode, args, result.stdout)
 
         if self.expect_log:
