@@ -1976,7 +1976,8 @@ class AFCLane:
             return False
         return self.status in (AFCLaneState.TOOLED, AFCLaneState.LOADED)
 
-    def handle_toolhead_runout(self, gcmd: AFCGcmd, sensor=None, *, consult_unit=True):
+    def handle_toolhead_runout(self, gcmd: AFCGcmd, sensor: Optional[str] = None, *,
+                               consult_unit: bool = True) -> None:
         """
         Handles runout detection at the toolhead sensor.
         If all upstream sensors (prep, load, hub) still detect filament, this indicates a break or jam at the toolhead.

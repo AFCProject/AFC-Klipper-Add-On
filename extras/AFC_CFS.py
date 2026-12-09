@@ -1453,10 +1453,10 @@ class afcCFS(afcUnit):
         self._offline_warned = False     # an "offline" warning is showing; say when it's back
         # Per lane: last slot presence seen (None = unknown) and the last load report
         self.present_last: Dict[str, Optional[bool]] = {}
-        self._runout_pending = set()
-        self._runout_swapping = set()
-        self._runout_loading = set()
-        self._runout_debouncing = set()
+        self._runout_pending: Set[str] = set()
+        self._runout_swapping: Set[str] = set()
+        self._runout_loading: Set[str] = set()
+        self._runout_debouncing: Set[str] = set()
         self.load_reports: Dict[str, Dict[str, Any]] = {}
         # RFID: last tag read per lane, lanes waiting for a read, read in progress
         self.lane_tags: Dict[str, Optional[Dict[str, Any]]] = {}
@@ -2334,13 +2334,22 @@ class afcCFS(afcUnit):
             if behind_tail:
                 target_unit._runout_loading.discard(target.name)
 
-    def handle_toolhead_runout(self, lane: AFCLane, sensor: str, *, gcmd: AFCGcmd) -> bool:
+    def handle_toolhead_runout(self, lane: AFCLane, sensor: Optional[str], *,
+                               gcmd: AFCGcmd) -> bool:
+        """
+        Coordinate the tool-start event with confirmation of an empty CFS slot.
+
+        :param lane: lane associated with the toolhead sensor
+        :param sensor: name of the sensor that reported runout
+        :param gcmd: command context for the runout
+        :return bool: whether the unit consumed the event
+        """
+        if sensor != "tool_start":
+            return False
         if lane.name in self._runout_pending:
-            if sensor == "tool_start":
-                self._finish_pending_runout(lane, gcmd=gcmd)
+            self._finish_pending_runout(lane, gcmd=gcmd)
             return True
-        if (sensor != "tool_start"
-            or not lane.tool_loaded
+        if (not lane.tool_loaded
             or lane.runout_lane is None
             or self.present_last.get(lane.name) is not True
             or self._presence_reading is None
@@ -2352,7 +2361,11 @@ class afcCFS(afcUnit):
         if lane.name not in self._runout_debouncing:
             self._runout_debouncing.add(lane.name)
 
-            def recheck(eventtime):
+            def recheck(eventtime: float) -> None:
+                """Fall back to generic runout handling if the slot removal was not confirmed.
+
+                :param eventtime: reactor callback time
+                """
                 self._runout_debouncing.discard(lane.name)
                 if (lane.tool_loaded
                     and not self.afc.error_state
