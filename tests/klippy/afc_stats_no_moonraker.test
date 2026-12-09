@@ -1,0 +1,30 @@
+# AFC_stats None-guard regression test.
+#
+# No .cfg in this suite configures Moonraker, so self.afc_stats stays None.
+# Locks in that TOOL_LOAD/TOOL_UNLOAD/AFC_STATS run cleanly instead of
+# raising AttributeError on the unguarded self.afc_stats access.
+#
+# Prerequisites:
+#   - tests/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_with_lane.cfg
+
+AFC_CLEAR_MESSAGE
+
+G28
+
+# Lane isn't prepped, so these fail their pre-flight checks cleanly, but
+# still reach the self.afc_stats access first.
+TOOL_LOAD LANE=lane1
+TOOL_UNLOAD LANE=lane1
+
+AFC_STATS
+
+# AFC_RESET_STATS with EXTRUDER=/LANE= reaches a separate, deeper
+# pre-existing bug (lane.lane_load_count/estats.tc_total are also only set
+# once Moonraker connects, unguarded) out of scope for this test; omitted.
+
+SET_AFC_TOOLCHANGES TOOLCHANGES=5
+SET_AFC_TOOLCHANGES TOOLCHANGES=0

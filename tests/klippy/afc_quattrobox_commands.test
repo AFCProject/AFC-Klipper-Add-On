@@ -1,0 +1,35 @@
+# AFC_QuattroBox integration test
+#
+# Verifies AFC_QuattroBox's logo-LED overrides (lane_loading/lane_tool_loaded/
+# lane_tool_unloaded) load correctly and its gcode commands run without error
+# against a real Klipper process.
+#
+# Prerequisites:
+#   - tests/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_quattrobox_unit.cfg
+
+AFC_CLEAR_MESSAGE
+
+# --- Per-lane metadata commands ---
+SET_COLOR LANE=lane1 COLOR=FF0000
+ASSERT TEST="{ printer['AFC_stepper lane1'].color == '#FF0000' }"
+SET_MATERIAL LANE=lane1 MATERIAL=PLA
+ASSERT TEST="{ printer['AFC_stepper lane1'].material == 'PLA' }"
+SET_WEIGHT LANE=lane1 WEIGHT=500
+ASSERT TEST="{ printer['AFC_stepper lane1'].weight == 500 }"
+
+# --- Homing / movement ---
+AFC_STEPPER_HOME STEPPER=lane1 ENABLE=1 SPEED=100 ACCEL=100 STOP_ON_ENDSTOP=1 DIST=500 ENDSTOP=load SYNC=1
+
+# Non-homing move
+AFC_STEPPER_HOME STEPPER=lane1 ENABLE=1 SPEED=100 ACCEL=100 STOP_ON_ENDSTOP=0 DIST=500 ENDSTOP=load SYNC=0
+
+# AFC_SELECT_LANE/AFC_UNSELECT_LANE are not called here: BoxTurtle-family
+# units have no selector, so neither command is registered at all.
+AFC_RECOVER_LANE LANE=lane1
+
+# --- Calibration ---
+CALIBRATE_AFC BOWDEN=lane1
