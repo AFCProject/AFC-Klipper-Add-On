@@ -3338,7 +3338,83 @@ class TestAfcCFSUpdateLanePresence:
     def test_runout_to_the_next_spool(self):
         unit, lane = self._unit(previous=True, tool_loaded=True, printing=True)
         lane.runout_lane = "lane2"
+        unit.afc.error_state = False
+        unit.afc.in_toolchange = False
         gcmd = MagicMock()
+        unit.update_lane_presence(lane, False, gcmd=gcmd)
+        assert lane._perform_infinite_runout.calls == [((), {"gcmd": gcmd})]
+        assert not lane._perform_pause_runout.called
+
+    @pytest.mark.parametrize("second_sample", [0, 1, None])
+    def test_tool_start_between_presence_samples(self, second_sample):
+        unit, lane = self._unit(previous=True, tool_loaded=True, printing=True)
+        unit.afc.error_state = False
+        unit.afc.in_toolchange = False
+        lane.runout_lane = "lane2"
+        lane.handle_toolhead_runout = Recorder()
+        unit._toolhead_sensor = MagicMock(return_value=False)
+        gcmd = MagicMock()
+        unit._mirror_presence(0, gcmd=gcmd)
+
+        assert unit.handle_toolhead_runout(lane, "tool_start", gcmd=gcmd)
+        assert not lane._perform_infinite_runout.called
+        assert not lane.handle_toolhead_runout.called
+        if second_sample is not None:
+            unit._mirror_presence(second_sample, gcmd=gcmd)
+        if second_sample == 0:
+            assert lane._perform_infinite_runout.calls == [((), {"gcmd": gcmd})]
+            lane.tool_loaded = False
+        unit.reactor.callbacks[-1](unit.reactor.monotonic() + 2 * unit.poll_interval)
+        if second_sample == 0:
+            assert not lane.handle_toolhead_runout.called
+        else:
+            assert not lane._perform_infinite_runout.called
+            assert lane.handle_toolhead_runout.calls == [
+                ((), {"gcmd": gcmd, "sensor": "tool_start", "consult_unit": False})
+            ]
+
+    def test_runout_scopes_the_unload_and_backup_load_to_changeover(self):
+        unit, (outgoing, incoming) = unit_with(lanes=(1, 2))
+        outgoing._afc_prep_done = True
+        outgoing.tool_loaded = True
+        outgoing.runout_lane = incoming.name
+        unit.afc.lanes = {incoming.name: incoming}
+        unit.afc.error_state = False
+        unit.afc.in_toolchange = False
+        unit.afc.function.is_printing.return_value = True
+        unit.present_last[outgoing.name] = True
+        unit.on_filament_remove = Recorder()
+
+        def changeover(*, gcmd):
+            assert unit._runout_swapping == {outgoing.name}
+            assert unit._runout_loading == {incoming.name}
+
+        outgoing._perform_infinite_runout = MagicMock(side_effect=changeover)
+        unit.update_lane_presence(outgoing, False, gcmd="callback")
+        outgoing._perform_infinite_runout.assert_called_once_with(gcmd="callback")
+        assert not unit._runout_swapping
+        assert not unit._runout_loading
+
+    @pytest.mark.parametrize("via_poll", [False, True])
+    def test_infinite_runout_waits_for_tool_start_and_triggers_once(self, via_poll):
+        unit, lane = self._unit(previous=True, tool_loaded=True, printing=True)
+        lane.runout_lane = "lane2"
+        lane.status = AFCLaneState.TOOLED
+        unit.afc.error_state = False
+        unit.afc.in_toolchange = False
+        unit._toolhead_sensor = MagicMock(return_value=True)
+        gcmd = MagicMock()
+        unit.update_lane_presence(lane, False, gcmd=gcmd)
+        assert lane.status == AFCLaneState.TOOLED
+        assert not lane._perform_infinite_runout.called
+        assert unit.handle_toolhead_runout(lane, "tool_end", gcmd=gcmd)
+        assert not lane._perform_infinite_runout.called
+
+        unit._toolhead_sensor.return_value = False
+        if via_poll:
+            unit.update_lane_presence(lane, False, gcmd=gcmd)
+        else:
+            assert unit.handle_toolhead_runout(lane, "tool_start", gcmd=gcmd)
         unit.update_lane_presence(lane, False, gcmd=gcmd)
         assert lane._perform_infinite_runout.calls == [((), {"gcmd": gcmd})]
         assert not lane._perform_pause_runout.called
@@ -3730,6 +3806,14 @@ class TestAfcCFSCmdToolLoad:
         assert msgs(unit) == [("debug", "CFS lane1: loading slot A, try 1/2")]
         assert unit._operation_depth == 0
         assert not unit.afc.error.handle_lane_failure.called
+
+    def test_runout_load_limits_final_push_to_prime_speed(self):
+        unit, lane = self._unit()
+        unit._runout_loading.add(lane.name)
+        unit.cmd_AFC_CFS_TOOL_LOAD(lane, gcmd())
+        assert unit.afc.move_e_pos.calls == [
+            ((45.0, 5.0, "CFS tool_stn"), {"wait_tool": True})
+        ]
 
     def test_short_tool_stn_no_push(self):
         unit, lane = self._unit()
@@ -4203,6 +4287,30 @@ class TestAfcCFSCmdToolUnload:
         ]
         assert msgs(unit) == [("debug", "CFS lane1: unload reeled back in 12.4s")]
         assert unit._operation_depth == 0
+
+    def test_runout_unload_and_eject_do_not_retract(self):
+        unit, lane = self._unit()
+        unit._runout_swapping.add(lane.name)
+        lane._load_state = True
+        unit.reel_back = Recorder()
+        cmd = gcmd()
+        assert unit._tool_unload(lane, gcmd=cmd)
+        unit.eject_lane(lane, gcmd=cmd)
+        assert not unit._run_cutter_sequence.called
+        assert not unit._retract_to_box.called
+        assert not unit.reel_back.called
+        assert lane._load_state is False
+        assert unit._mark_tool_state.calls == [((lane,), {"loaded": False, "gcmd": cmd})]
+
+    def test_tool_change_with_pending_tail_fails_before_cut(self):
+        unit, lane = self._unit()
+        unit._runout_pending.add(lane.name)
+        sensor(lane)
+        cmd = gcmd()
+        assert not unit._tool_unload(lane, gcmd=cmd)
+        assert not unit._run_cutter_sequence.called
+        assert not unit._retract_to_box.called
+        self._failed(unit, lane, "runout tail is still in the toolhead", cmd)
 
     def test_offline_box_connects(self):
         unit, lane = self._unit()
