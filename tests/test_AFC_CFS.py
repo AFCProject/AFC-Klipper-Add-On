@@ -3407,7 +3407,8 @@ class TestAfcCFSUpdateLanePresence:
         unit.update_lane_presence(lane, False, gcmd=gcmd)
         assert lane.status == AFCLaneState.TOOLED
         assert not lane._perform_infinite_runout.called
-        assert unit.handle_toolhead_runout(lane, "tool_end", gcmd=gcmd)
+        assert not unit.handle_toolhead_runout(lane, "tool_end", gcmd=gcmd)
+        assert not unit.handle_toolhead_runout(lane, None, gcmd=gcmd)
         assert not lane._perform_infinite_runout.called
 
         unit._toolhead_sensor.return_value = False
