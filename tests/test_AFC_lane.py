@@ -4736,7 +4736,11 @@ class TestTailSizeCallback:
 
 class TestEndTail:
     def _make(self, pending=True, in_toolchange=False):
+        from tests.conftest import MockReactor
         lane = _make_afc_lane()
+        lane.reactor = MockReactor(monotonic_value=100.0)
+        lane.reactor.update_timer = MagicMock()
+        lane.cb_tail_size = "timer"
         lane.tail_pending = pending
         lane.afc.in_toolchange = in_toolchange
         lane._perform_runout = MagicMock()
@@ -4746,16 +4750,20 @@ class TestEndTail:
         lane = self._make()
         lane._end_tail(gcmd="callback")
         lane._perform_runout.assert_called_once_with(gcmd="callback")
+        lane.reactor.update_timer.assert_not_called()
 
     def test_does_nothing_when_the_tail_was_cleared(self):
         lane = self._make(pending=False)
         lane._end_tail(gcmd="callback")
         lane._perform_runout.assert_not_called()
+        lane.reactor.update_timer.assert_not_called()
 
-    def test_does_nothing_during_a_tool_change(self):
+    def test_checks_again_shortly_during_a_tool_change(self):
         lane = self._make(in_toolchange=True)
         lane._end_tail(gcmd="callback")
         lane._perform_runout.assert_not_called()
+        lane.reactor.update_timer.assert_called_once_with("timer", 101.0)
+        assert lane.tail_pending is True
 
 
 class TestTailAcrossSensors:

@@ -1387,13 +1387,17 @@ class AFCLane:
 
     def _end_tail(self, gcmd: AFCGcmd) -> None:
         """
-        Change to the runout lane or pause once the tail is used up. A tool change that is
-        already running ends the tail itself, so it is left alone.
+        Change to the runout lane or pause once the tail is used up. When a tool change is
+        running the tail is checked again shortly, since the change may not unload this lane.
 
         :param gcmd: command context this runout was triggered through
         """
-        if (self.tail_pending
-            and not self.afc.in_toolchange):
+        if not self.tail_pending:
+            return
+        if self.afc.in_toolchange:
+            self.reactor.update_timer(self.cb_tail_size,
+                                      self.reactor.monotonic() + self.TAIL_POLL_DELAY)
+        else:
             self._perform_runout(gcmd=gcmd)
 
     def _handle_auto_spool_switch(self):
