@@ -5162,9 +5162,18 @@ class TestUnloadSequenceSkipUnload:
         lane.custom_unload_cmd = "MY_CUSTOM_UNLOAD"
         lane.unit_obj = MagicMock(spec=["lane_unloading", "unit_unload_lane"])
         lane.set_tool_unloaded = MagicMock()
+        lane.unsync_to_extruder = MagicMock()
         lane.disable_buffer = MagicMock()
         lane.do_enable = MagicMock()
         return afc, lane, MagicMock(), MagicMock()
+
+    def test_detaches_the_lane_from_the_extruder(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make()
+
+        afc.unload_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        lane.unsync_to_extruder.assert_called_once_with(gcmd=gcmd)
 
     def test_marks_the_tool_unloaded_and_succeeds(self):
         gcmd = MagicMock()

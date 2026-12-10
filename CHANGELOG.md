@@ -12,8 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retract that AFC does can't pull it back. With `finish_tail_on_runout: True` the runout no
   longer acts right away. The print uses up the tail first, then changes to the runout lane, or
   pauses when none is set, with no cut or retract of the empty lane. The toolhead sensor
-  emptying ends the tail. With no toolhead sensor, `tail_size` sets the length in mm of
-  filament to print instead. With neither, the print pauses.
+  emptying ends the tail. With no toolhead sensor, AFC prints `dist_hub` plus the hub's
+  `afc_bowden_length` instead, or `dist_hub` for a direct hub, and `tail_size` sets the length
+  in mm when you set it. When the length can't be worked out, the print pauses.
 
 ## [12-06-2026]
 ### Fixed

@@ -1330,6 +1330,7 @@ class TestHandleLoadRunout:
         lane.unit_obj = MagicMock()
         lane.unit_obj.type = "HTLF"
         lane.unit_obj.finish_tail_on_runout = False
+        lane.unit_obj.tail_size = 0.0
         lane._afc_prep_done = True
         lane.set_loaded = MagicMock()
         lane.set_unloaded = MagicMock()
@@ -1625,6 +1626,14 @@ class TestHandleLoadRunout:
         lane.status = "None"
         lane.handle_load_runout(100.0, False)
         lane.set_unloaded.assert_called_once_with(gcmd="callback")
+
+    def test_check_runout_false_while_the_tail_is_pending_keeps_the_lane_loaded(self):
+        lane = self._make()
+        lane.unit_obj.check_runout.return_value = False
+        lane.status = "None"
+        lane.tail_pending = True
+        lane.handle_load_runout(100.0, False)
+        lane.set_unloaded.assert_not_called()
 
     def test_check_runout_false_and_calibrating_skips_set_unloaded(self):
         lane = self._make()
@@ -3223,6 +3232,14 @@ class TestHandleAutoSpoolSwitch:
         lane._perform_infinite_runout.assert_not_called()
         lane._perform_pause_runout.assert_not_called()
 
+    @pytest.mark.parametrize("runout_lane", ["lane2", None])
+    def test_skips_while_the_tail_is_pending(self, runout_lane):
+        lane = _make_lane_for_auto_switch(runout_lane=runout_lane)
+        lane.tail_pending = True
+        lane._handle_auto_spool_switch()
+        lane._perform_infinite_runout.assert_not_called()
+        lane._perform_pause_runout.assert_not_called()
+
 
 # ── Pause Runout ─────────────────────────────────────────────────────────────
 
@@ -4253,11 +4270,51 @@ class TestPerformRunout:
         lane._perform_infinite_runout.assert_not_called()
 
 
+class TestTailLength:
+    def _make(self, tail_size=0.0, dist_hub=155.0, hub="PB1", bowden=900.0,
+              use_dist_hub=False, has_hub=True):
+        lane = _make_afc_lane()
+        lane.unit_obj.tail_size = tail_size
+        lane.dist_hub = dist_hub
+        lane.hub = hub
+        lane.hub_obj = (MagicMock(afc_bowden_length=bowden, use_dist_hub=use_dist_hub)
+                        if has_hub else None)
+        return lane
+
+    def test_tail_size_is_used_when_set(self):
+        lane = self._make(tail_size=300.0)
+        assert lane._tail_length() == 300.0
+
+    def test_hub_lane_is_dist_hub_plus_the_hub_bowden_length(self):
+        lane = self._make(dist_hub=155.0, bowden=900.0)
+        assert lane._tail_length() == 1055.0
+
+    @pytest.mark.parametrize("hub", ["direct", "direct_load"])
+    def test_direct_hub_is_dist_hub(self, hub):
+        lane = self._make(dist_hub=420.0, hub=hub, has_hub=False)
+        assert lane._tail_length() == 420.0
+
+    def test_hub_with_use_dist_hub_is_dist_hub(self):
+        lane = self._make(dist_hub=420.0, bowden=900.0, use_dist_hub=True)
+        assert lane._tail_length() == 420.0
+
+    def test_hub_without_a_bowden_length_is_unknown(self):
+        lane = self._make(bowden=0.0)
+        assert lane._tail_length() == 0.0
+
+    def test_no_hub_is_unknown(self):
+        lane = self._make(has_hub=False)
+        assert lane._tail_length() == 0.0
+
+
 class TestStartRunout:
     def _make(self, finish_tail=True, has_sensor=True, runout_sensor=True, tail_size=0.0,
-              runout_lane="lane2"):
+              runout_lane="lane2", sensor_enabled=True, dist_hub=60.0, bowden=None):
         from tests.conftest import MockReactor
         lane = _make_afc_lane()
+        lane.dist_hub = dist_hub
+        lane.hub_obj = (None if bowden is None
+                        else MagicMock(afc_bowden_length=bowden, use_dist_hub=False))
         lane.runout_lane = runout_lane
         lane.status = AFCLaneState.TOOLED
         lane.reactor = MockReactor(monotonic_value=100.0)
@@ -4267,6 +4324,8 @@ class TestStartRunout:
         lane.unit_obj.tail_size = tail_size
         lane.extruder_obj.has_toolhead_sensor = has_sensor
         lane.extruder_obj.fila_tool_start = MagicMock() if runout_sensor else None
+        if runout_sensor:
+            lane.extruder_obj.fila_tool_start.runout_helper.sensor_enabled = sensor_enabled
         lane.extruder_obj.toolhead_extruder = "extruder"
         lane.afc.function.get_extruder_pos = MagicMock(return_value=250.0)
         lane._perform_infinite_runout = MagicMock()
@@ -4312,6 +4371,50 @@ class TestStartRunout:
         lane._perform_infinite_runout.assert_not_called()
         lane._perform_pause_runout.assert_not_called()
         lane.afc.error.AFC_error.assert_not_called()
+
+    def test_disabled_toolhead_sensor_counts_the_tail_instead(self):
+        lane = self._make(sensor_enabled=False, tail_size=300.0)
+        lane._start_runout(gcmd="callback")
+        assert lane.tail_pending is True
+        assert lane.tail_end_pos == 550.0
+        lane.reactor.update_timer.assert_called_once_with("timer", 101.0)
+        lane._perform_pause_runout.assert_not_called()
+        lane.afc.error.AFC_error.assert_not_called()
+
+    def test_disabled_toolhead_sensor_without_tail_size_and_a_runout_lane_reports_it(self):
+        lane = self._make(sensor_enabled=False)
+        lane._start_runout(gcmd="callback")
+        lane.afc.error.AFC_error.assert_called_once()
+        assert lane.tail_pending is False
+        lane.reactor.update_timer.assert_not_called()
+
+    def test_disabled_toolhead_sensor_without_tail_size_or_a_runout_lane_pauses(self):
+        lane = self._make(sensor_enabled=False, runout_lane=None)
+        lane._start_runout(gcmd="callback")
+        lane._perform_pause_runout.assert_called_once_with(gcmd="callback")
+        assert lane.tail_pending is False
+
+    def test_without_tail_size_the_hub_distance_counts_the_tail(self):
+        lane = self._make(has_sensor=False, dist_hub=155.0, bowden=900.0)
+        lane._start_runout(gcmd="callback")
+        assert lane.tail_pending is True
+        assert lane.tail_end_pos == 1305.0
+        assert lane.logger.messages == [
+            ("info", "lane1 ran out, printing 1055mm of its tail first")]
+        lane.reactor.update_timer.assert_called_once_with("timer", 101.0)
+        lane.afc.error.AFC_error.assert_not_called()
+
+    def test_tail_size_overrides_the_hub_distance(self):
+        lane = self._make(has_sensor=False, tail_size=300.0, dist_hub=155.0, bowden=900.0)
+        lane._start_runout(gcmd="callback")
+        assert lane.tail_end_pos == 550.0
+
+    def test_hub_without_a_bowden_length_and_a_runout_lane_reports_it(self):
+        lane = self._make(has_sensor=False, bowden=0.0)
+        lane._start_runout(gcmd="callback")
+        lane.afc.error.AFC_error.assert_called_once()
+        assert lane.tail_pending is False
+        lane.reactor.update_timer.assert_not_called()
 
     def test_tail_size_sets_where_the_tail_ends(self):
         lane = self._make(has_sensor=False, tail_size=300.0)
@@ -4422,6 +4525,43 @@ class TestTailSizeCallback:
         assert lane.tail_last_pos == 620.0
         assert lane.tail_pending is True
         lane.reactor.register_callback.assert_not_called()
+
+
+class TestTailAcrossSensors:
+    """A unit with separate prep and load sensors empties them one after the other."""
+
+    def _make(self):
+        lane = TestHandlePrepRunout()._make()
+        lane.unit_obj.type = "Claymore"
+        lane.unit_obj.finish_tail_on_runout = True
+        lane.unit_obj.check_runout.return_value = False
+        lane.runout_lane = "lane2"
+        lane.status = AFCLaneState.TOOLED
+        lane.tool_loaded = True
+        lane.afc.current = "lane1"
+        lane.afc.in_toolchange = False
+        lane.afc.function.is_printing = MagicMock(return_value=True)
+        lane._load_state = True
+        return lane
+
+    def test_prep_then_load_then_toolhead_empty_changes_lanes_once(self):
+        lane = self._make()
+
+        lane.handle_prep_runout(100.0, False)
+        assert lane.tail_pending is True
+        lane._perform_infinite_runout.assert_not_called()
+
+        lane._load_state = False
+        lane.handle_load_runout(101.0, False)
+        assert lane.tail_pending is True
+        assert lane.status == AFCLaneState.TOOLED
+        assert lane.tool_loaded is True
+        lane.set_unloaded.assert_not_called()
+        lane._perform_infinite_runout.assert_not_called()
+
+        lane.handle_toolhead_runout("callback", sensor="tool_start")
+        lane._perform_infinite_runout.assert_called_once_with(gcmd="callback")
+        lane._perform_pause_runout.assert_not_called()
 
 
 class TestPostPrepUserMacro:
