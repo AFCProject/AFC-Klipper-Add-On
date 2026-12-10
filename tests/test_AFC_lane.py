@@ -4660,6 +4660,7 @@ class TestTailSizeCallback:
         lane.reactor.register_callback = MagicMock()
         lane.runout_lane = runout_lane
         lane.afc.in_toolchange = in_toolchange
+        lane.afc.current = lane.name
         lane.tail_pending = pending
         lane.tail_last_pos = 250.0
         lane.tail_end_pos = 500.0
@@ -4735,7 +4736,7 @@ class TestTailSizeCallback:
 
 
 class TestEndTail:
-    def _make(self, pending=True, in_toolchange=False):
+    def _make(self, pending=True, in_toolchange=False, current="lane1"):
         from tests.conftest import MockReactor
         lane = _make_afc_lane()
         lane.reactor = MockReactor(monotonic_value=100.0)
@@ -4743,6 +4744,7 @@ class TestEndTail:
         lane.cb_tail_size = "timer"
         lane.tail_pending = pending
         lane.afc.in_toolchange = in_toolchange
+        lane.afc.current = current
         lane._perform_runout = MagicMock()
         return lane
 
@@ -4764,6 +4766,28 @@ class TestEndTail:
         lane._perform_runout.assert_not_called()
         lane.reactor.update_timer.assert_called_once_with("timer", 101.0)
         assert lane.tail_pending is True
+
+    def test_checks_again_shortly_while_another_lane_is_active(self):
+        lane = self._make(current="lane2")
+        lane._end_tail(gcmd="callback")
+        lane._perform_runout.assert_not_called()
+        lane.reactor.update_timer.assert_called_once_with("timer", 101.0)
+        assert lane.tail_pending is True
+
+    def test_a_queued_end_that_meets_a_tool_swap_waits_until_the_lane_is_active_again(self):
+        lane = self._make(in_toolchange=True)
+
+        lane._end_tail(gcmd="callback")
+        lane.afc.in_toolchange = False
+        lane.afc.current = "lane2"
+        lane._end_tail(gcmd="callback")
+        lane._perform_runout.assert_not_called()
+        assert lane.reactor.update_timer.call_count == 2
+
+        lane.afc.current = "lane1"
+        lane._end_tail(gcmd="callback")
+        lane._perform_runout.assert_called_once_with(gcmd="callback")
+        assert lane.reactor.update_timer.call_count == 2
 
 
 class TestTailAcrossSensors:
