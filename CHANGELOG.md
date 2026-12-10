@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updating Snapmaker purge logic to break purge lengths into smaller segements to not exceede extruders max_extrude_only_distance value.
 
 ## [12-09-2026]
+### Added
+- `finish_tail_on_runout` and `tail_size` options in the `[AFC]` section, which each unit section
+  can override. When a spool runs out its tail is already past the unit's grip, so the cut and
+  retract that AFC does can't pull it back. With `finish_tail_on_runout: True` the runout no
+  longer acts right away. The print uses up the tail first, then changes to the runout lane, or
+  pauses when none is set, with no cut or retract of the empty lane. The toolhead sensor
+  emptying ends the tail. With no toolhead sensor, `tail_size` sets the length in mm of
+  filament to print instead. With neither, the print pauses.
+
 ### Fixed
 - Issue where homing is successful but sensors are not reading triggered after homing and end of failing after the retries
 

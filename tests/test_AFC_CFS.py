@@ -3244,7 +3244,7 @@ class TestAfcCFSUpdateLanePresence:
         unit.on_filament_remove = Recorder()
         unit.apply_lane_state = Recorder(result="msg")
         for name in ("set_loaded", "set_unloaded", "_perform_infinite_runout",
-                     "_perform_pause_runout"):
+                     "_start_runout", "_perform_pause_runout"):
             setattr(lane, name, Recorder())
         return unit, lane
 
@@ -3317,20 +3317,21 @@ class TestAfcCFSUpdateLanePresence:
         unit, lane = self._unit(previous=True, tool_loaded=True, printing=False)
         unit.update_lane_presence(lane, False, gcmd=MagicMock())
         assert not lane.set_unloaded.called
-        assert not lane._perform_pause_runout.called
+        assert not lane._start_runout.called
         assert unit.trace.events == []
 
     def test_printing_but_lane_not_loaded(self):
         unit, lane = self._unit(previous=True, tool_loaded=False, printing=True)
         unit.update_lane_presence(lane, False, gcmd=MagicMock())
         assert lane.set_unloaded.called
-        assert not lane._perform_pause_runout.called
+        assert not lane._start_runout.called
 
-    def test_runout_pauses(self):
+    def test_runout_without_a_next_spool(self):
         unit, lane = self._unit(previous=True, tool_loaded=True, printing=True)
         gcmd = MagicMock()
         unit.update_lane_presence(lane, False, gcmd=gcmd)
-        assert lane._perform_pause_runout.calls == [((), {"gcmd": gcmd})]
+        assert lane._start_runout.calls == [((), {"gcmd": gcmd})]
+        assert not lane._perform_pause_runout.called
         assert not lane._perform_infinite_runout.called
         assert unit.trace.events == [("runout", {"lane": "lane1", "slot": "A",
                                                  "runout_lane": None})]
@@ -3340,8 +3341,17 @@ class TestAfcCFSUpdateLanePresence:
         lane.runout_lane = "lane2"
         gcmd = MagicMock()
         unit.update_lane_presence(lane, False, gcmd=gcmd)
-        assert lane._perform_infinite_runout.calls == [((), {"gcmd": gcmd})]
+        assert lane._start_runout.calls == [((), {"gcmd": gcmd})]
+        assert not lane._perform_infinite_runout.called
         assert not lane._perform_pause_runout.called
+        assert unit.trace.events == [("runout", {"lane": "lane1", "slot": "A",
+                                                 "runout_lane": "lane2"})]
+
+    def test_insert_ends_a_pending_tail(self):
+        unit, lane = self._unit()
+        lane.tail_pending = True
+        unit.update_lane_presence(lane, True, gcmd=MagicMock())
+        assert lane.tail_pending is False
 
 
 # Tool load, cut, unload and eject
