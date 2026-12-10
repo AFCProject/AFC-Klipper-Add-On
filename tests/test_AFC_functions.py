@@ -6976,6 +6976,16 @@ class TestUnsetLaneLoaded:
         lane.unit_obj.return_to_home.assert_called_once_with(gcmd=gcmd)
         func.afc.save_vars.assert_called_once()
 
+    def test_clears_the_tail_of_a_lane_that_could_not_purge_it(self):
+        lane = self._make_lane()
+        del lane.set_tool_unloaded
+        lane.tail_pending = True
+        func = self._make(cur_lane_loaded=lane)
+
+        func.unset_lane_loaded(_make_gcmd())
+
+        assert lane.tail_pending is False
+
 
 # ── check_for_td1_error / _check_td1_error_in_data ────────────────────────────
 

@@ -609,6 +609,9 @@ class MockAFC:
         self.enable_assist_weight = 500.0
         self.assisted_unload = True
         self.unload_on_runout = False
+        self.finish_tail_on_runout = False
+        self.tail_size = 0.0
+        self.purge_tail = True
         self.td1_when_loaded = False
         self.home_to_tool = True
         self.homing_enabled = True

@@ -101,6 +101,7 @@ class AFCMoveWarning(Enum):
 
 class AFCLane:
     UPDATE_WEIGHT_DELAY = 10.0
+    TAIL_POLL_DELAY = 1.0  # seconds
     PREP_GUARD_WINDOW = 2.0  # seconds
     def __init__(self, config: ConfigWrapper) -> None:
         self._config            = config
@@ -114,6 +115,7 @@ class AFCLane:
         self.printer.register_event_handler("klippy:ready", self._handle_ready)
         self.printer.register_event_handler("afc:moonraker_connect", self.handle_moonraker_connect)
         self.cb_update_weight   = self.reactor.register_timer( self.update_weight_callback )
+        self.cb_tail_size       = self.reactor.register_timer( self.tail_size_callback )
 
         self.unit_obj: afcUnit  = None
         self.hub_obj: Optional[afc_hub|None] = None
@@ -143,6 +145,13 @@ class AFCLane:
         self.bed_temp: Optional[int] = None
         self.td1_data           = {}
         self.runout_lane: Optional[str] = None
+        # True while the tail of an empty spool is still being printed
+        self.tail_pending: bool = False
+        # True while the change to the runout lane skips unloading this lane
+        self.skip_unload: bool = False
+        # Extruder position the tail ends at and the furthest position seen while counting it
+        self.tail_end_pos: Optional[float] = None
+        self.tail_last_pos: float = 0.0
         self.status             = AFCLaneState.NONE
         self.need_purge         = False
         self._afc_staged_spool_id: Optional[int] = None
@@ -1170,9 +1179,16 @@ class AFCLane:
         self.afc.save_pos()
 
 
+        # A printed tail leaves nothing to cut or retract, so unloading the empty lane is skipped
+        empty_lane.skip_unload = self.tail_pending
+
         # Position will be restored after new lane loaded so that nozzle does not sit
         # on print while lane is unloading
-        self.afc.CHANGE_TOOL(change_lane, restore_pos=False, gcmd=gcmd)
+        try:
+            self.afc.CHANGE_TOOL(change_lane, restore_pos=False, gcmd=gcmd)
+        finally:
+            empty_lane.skip_unload = False
+            self.tail_pending = False
 
         # Only continue if a error did not happen
         if not self.afc.error_state:
@@ -1201,12 +1217,199 @@ class AFCLane:
             # Set LED to not ready
             self.unit_obj.lane_not_ready(self, gcmd=gcmd)
 
+    def _perform_runout(self, gcmd: AFCGcmd) -> None:
+        """
+        Change to the runout lane when one is set, otherwise pause the print.
+
+        :param gcmd: command context this runout was triggered through
+        """
+        if self.runout_lane is not None:
+            self._perform_infinite_runout(gcmd=gcmd)
+        else:
+            self._perform_pause_runout(gcmd=gcmd)
+
+    def _tail_length(self) -> float:
+        """
+        Length in mm of filament left in the path when this lane runs out. This is `tail_size`
+        when set. Otherwise it is the distance to the toolhead sensor, which is `dist_hub` for a
+        direct hub and `dist_hub` plus the hub's `afc_bowden_length` for any other hub.
+
+        :return float: tail length in mm, 0 when it can't be worked out
+        """
+        if self.unit_obj.tail_size > 0:
+            return self.unit_obj.tail_size
+        if self.is_direct_dist():
+            return self.dist_hub
+        if (self.hub_obj is not None
+            and self.hub_obj.afc_bowden_length > 0):
+            return self.dist_hub + self.hub_obj.afc_bowden_length
+        return 0.0
+
+    def tail_sensor_usable(self) -> bool:
+        """
+        Whether the toolhead sensor can tell that the tail is used up, which needs an enabled
+        sensor that reports runout.
+
+        :return bool: True when the toolhead sensor ends the tail
+        """
+        return bool(self.extruder_obj.has_toolhead_sensor
+                    and self.extruder_obj.fila_tool_start is not None
+                    and self.extruder_obj.fila_tool_start.runout_helper.sensor_enabled)
+
+    def tail_remaining(self) -> Optional[float]:
+        """
+        Length in mm of the tail still in the path, counting the filament extruded since the
+        spool ran out.
+
+        :return Optional[float]: mm left, 0 once it is used up, `None` when the length is unknown
+        """
+        if self.tail_end_pos is None:
+            return None
+        self.tail_last_pos = self.afc.function.get_extruder_pos(
+            None, self.tail_last_pos, self.extruder_obj.toolhead_extruder)
+        return max(self.tail_end_pos - self.tail_last_pos, 0.0)
+
+    def purge_tail(self, gcmd: AFCGcmd) -> bool:
+        """
+        Purge the part of the tail still in the path before this lane is unloaded, since the
+        unit can't retract it. The poop macro can extrude less than it is asked to, so the tail
+        is measured again after each purge and purged again until none is left. The print pauses
+        when the length left is unknown, `purge_tail` is off so the user can pull the tail out,
+        poop is off, a purge moves no filament, or the toolhead sensor still sees filament
+        afterwards.
+
+        :param gcmd: command context the purge macros are run through, if any
+        :return bool: True when the tail is out of the path
+        """
+        pull_out = not self.unit_obj.purge_tail
+        remaining = self.tail_remaining()
+        if remaining is None:
+            return self._tail_not_purged(pull_out, gcmd=gcmd)
+
+        while remaining > 0:
+            if (pull_out
+                or not self.afc.poop):
+                return self._tail_not_purged(pull_out, gcmd=gcmd)
+            self.afc.do_poop_kick_wipe(self, self.extruder_obj, purge_length=remaining, gcmd=gcmd)
+            left = self.tail_remaining()
+            if left >= remaining:
+                return self._tail_not_purged(pull_out, gcmd=gcmd)
+            remaining = left
+
+        if (self.tail_sensor_usable()
+            and self.get_toolhead_pre_sensor_state()):
+            return self._tail_not_purged(pull_out, gcmd=gcmd)
+        return True
+
+    def _tail_not_purged(self, pull_out: bool, gcmd: AFCGcmd) -> bool:
+        """
+        Report that the tail is still in the path and could not be purged.
+
+        :param pull_out: True when `purge_tail` is off and the user is meant to pull it out
+        :param gcmd: command context the pause is run through, if any
+        :return bool: always False
+        """
+        action = "pull it out of the path" if pull_out else "purge it out or pull it free"
+        error_str = (f"ran out and its tail is still in the path.\nPlease {action}, then run "
+                     "UNSET_LANE_LOADED to let AFC know nothing is loaded into the toolhead.")
+        if self.afc.next_lane_load is not None:
+            map_str = self.afc.lanes[self.afc.next_lane_load].current_map
+            error_str += f"\nThen manually load {self.afc.next_lane_load} with {map_str} macro."
+        error_str += "\nOnce that is done hit resume to continue printing."
+        self.afc.error.handle_lane_failure(self, error_str, gcmd=gcmd)
+        return False
+
+    def _start_runout(self, gcmd: AFCGcmd) -> None:
+        """
+        Start the runout handling after the spool ran out. With `finish_tail_on_runout` the print
+        first uses up the tail still in the path. The toolhead sensor emptying ends it, or the
+        tail length of extrusion when there is no enabled sensor that reports runout. Then the
+        print changes to the runout lane, or pauses when none is set. With no way to tell when
+        the tail is used up the print pauses now.
+
+        :param gcmd: command context this runout was triggered through
+        """
+        if not self.unit_obj.finish_tail_on_runout:
+            self._perform_runout(gcmd=gcmd)
+            return
+
+        tail_length = self._tail_length()
+        if tail_length > 0:
+            self.tail_last_pos = self.afc.function.get_extruder_pos(
+                None, None, self.extruder_obj.toolhead_extruder)
+            self.tail_end_pos = self.tail_last_pos + tail_length
+        else:
+            self.tail_end_pos = None
+
+        if self.tail_sensor_usable():
+            self.tail_pending = True
+            self.logger.info(f"{self.name} ran out, printing its tail first")
+        elif tail_length > 0:
+            self.tail_pending = True
+            self.reactor.update_timer(self.cb_tail_size,
+                                      self.reactor.monotonic() + self.TAIL_POLL_DELAY)
+            self.logger.info(f"{self.name} ran out, printing {tail_length:g}mm of its tail "
+                             "first")
+        elif self.runout_lane is None:
+            self._perform_pause_runout(gcmd=gcmd)
+        else:
+            error_str = (f"{self.name} ran out and there is no toolhead sensor or tail_size to "
+                         f"tell when its tail is used up.\nPlease load {self.runout_lane} into "
+                         "the toolhead and then hit resume to continue.")
+            self.status = AFCLaneState.NONE
+            self.unit_obj.lane_not_ready(self, gcmd=gcmd)
+            self.afc.error.AFC_error(error_str, gcmd=gcmd)
+
+    def tail_size_callback(self, eventtime: float) -> float:
+        """
+        Timer callback that counts the filament extruded since the spool ran out and ends the
+        tail once the tail length of it is used up, by changing to the runout lane or pausing.
+        Stops when the tail was cleared or the print ended.
+
+        :param eventtime: reactor time of this poll
+        :return float: time of the next poll, or NEVER once the tail is done or abandoned
+        """
+        if (not self.tail_pending
+            or self.tail_end_pos is None):
+            return self.reactor.NEVER
+        if not self.afc.function.in_print():
+            self.tail_pending = False
+            return self.reactor.NEVER
+
+        self.tail_last_pos = self.afc.function.get_extruder_pos(
+            eventtime, self.tail_last_pos, self.extruder_obj.toolhead_extruder)
+        if (self.tail_last_pos >= self.tail_end_pos
+            and self.afc.function.is_printing()
+            and not self.afc.in_toolchange):
+            self.reactor.register_callback(lambda et: self._end_tail(gcmd="callback"))
+            return self.reactor.NEVER
+        return eventtime + self.TAIL_POLL_DELAY
+
+    def _end_tail(self, gcmd: AFCGcmd) -> None:
+        """
+        Change to the runout lane or pause once the tail is used up. While a tool change is
+        running, or another lane is active, the tail is checked again shortly. The change may not
+        unload this lane, and a runout only applies to the active lane.
+
+        :param gcmd: command context this runout was triggered through
+        """
+        if not self.tail_pending:
+            return
+        if (self.afc.in_toolchange
+            or self.afc.current != self.name):
+            self.reactor.update_timer(self.cb_tail_size,
+                                      self.reactor.monotonic() + self.TAIL_POLL_DELAY)
+        else:
+            self._perform_runout(gcmd=gcmd)
+
     def _handle_auto_spool_switch(self):
         """
         Handle automatic spool switch triggered by weight threshold.
         Called via reactor.register_callback from update_weight_callback.
         """
-        if self.afc.error_state or not self.afc.function.is_printing():
+        if (self.afc.error_state
+            or not self.afc.function.is_printing()
+            or self.tail_pending):
             return
 
         if self.runout_lane is not None:
@@ -1226,12 +1429,18 @@ class AFCLane:
             self.afc.error.pause_resume.send_pause_command()
             self.afc.save_pos()
             # self.gcode.run_script_from_command('PAUSE')
-            unloaded = self.afc.TOOL_UNLOAD(self, gcmd=gcmd)
+            # A printed tail leaves nothing to cut or retract, so unloading the empty lane is skipped
+            self.skip_unload = self.tail_pending
+            try:
+                unloaded = self.afc.TOOL_UNLOAD(self, gcmd=gcmd)
+            finally:
+                self.skip_unload = False
             if unloaded and not self.afc.error_state:
                 self.afc.LANE_UNLOAD(self, gcmd=gcmd)
             else:
                 self.afc.afc_stats.increase_unload_error_count(self.afc)
         # Pause print
+        self.tail_pending = False
         self.status = AFCLaneState.NONE
         if self.auto_switch_triggered:
             runout_method = "Minimum weight threshold reached"
@@ -1367,11 +1576,9 @@ class AFCLane:
                     handled = handle_runout(self, gcmd="callback") if handle_runout else False
                     if not handled:
                         # Checking to make sure runout_lane is set
-                        if self.runout_lane is not None:
-                            self._perform_infinite_runout(gcmd="callback")
-                        else:
-                            self._perform_pause_runout(gcmd="callback")
-                elif self.status != "calibrating":
+                        self._start_runout(gcmd="callback")
+                elif (self.status != "calibrating"
+                      and not self.tail_pending):
                     self.set_unloaded(gcmd="callback")
 
         self.afc.save_vars()
@@ -1530,10 +1737,8 @@ class AFCLane:
                 if not self.fila_prep.runout_helper.sensor_enabled:
                     self.logger.warning("Prep runout has been detected, but pause and runout detection has been disabled")
                 # Checking to make sure runout_lane is set
-                elif self.runout_lane is not None:
-                    self._perform_infinite_runout(gcmd="callback")
                 else:
-                    self._perform_pause_runout(gcmd="callback")
+                    self._start_runout(gcmd="callback")
             elif not prep_state:
                 # Defer instead of acting while another lane's PREP cycle may still be
                 # driving a stepper, see _recheck_prep_runout().
@@ -1841,6 +2046,7 @@ class AFCLane:
         :param gcmd: command context the led macros are run through, if any
         """
         self.tool_loaded = False
+        self.tail_pending = False
         self.extruder_obj.lane_loaded = None
         self.status = AFCLaneState.NONE
 
@@ -2014,6 +2220,9 @@ class AFCLane:
             sensor_name = sensor if sensor else "toolhead"
             if not sensor_obj.runout_helper.sensor_enabled:
                 self.logger.warning(f"{sensor_name} runout has been detected, but pause and runout detection has been disabled")
+            elif (self.tail_pending
+                  and self.runout_lane is not None):
+                self._perform_infinite_runout(gcmd=gcmd)
             elif (self.runout_lane is not None
                   and self.extruder_obj.is_standalone()):
                 # TODO: For now this only works for standalone toolheads, more reboust toolhead
