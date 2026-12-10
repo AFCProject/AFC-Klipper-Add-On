@@ -1297,6 +1297,7 @@ class AceAFC:
         self.unload_on_runout = False
         self.finish_tail_on_runout = False
         self.tail_size = 0.0
+        self.purge_tail = True
         self.td1_when_loaded = False
         self.auto_spool_switch = False
         self.auto_spool_switch_threshold = 25.0

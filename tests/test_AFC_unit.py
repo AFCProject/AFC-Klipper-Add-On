@@ -1427,12 +1427,13 @@ class TestRememberSpoolConfig:
         assert unit.remember_spool is False
 
 
-def _make_unit_with_global_tail(values, finish_tail=False, tail_size=0.0):
+def _make_unit_with_global_tail(values, finish_tail=False, tail_size=0.0, purge_tail=True):
     """Build an afcUnit through its real __init__ with these `[AFC]` runout tail values."""
     from tests.conftest import MockAFC, MockConfig, MockPrinter
     afc = MockAFC()
     afc.finish_tail_on_runout = finish_tail
     afc.tail_size = tail_size
+    afc.purge_tail = purge_tail
     config = MockConfig(name="AFC_BoxTurtle Turtle_1", printer=MockPrinter(afc=afc),
                         values=values)
     return afcUnit(config)
@@ -1466,6 +1467,22 @@ class TestFinishTailConfig:
     def test_tail_size_unit_value_overrides_the_global_value(self):
         unit = _make_unit_with_global_tail({"tail_size": "412.5"}, tail_size=250.0)
         assert unit.tail_size == 412.5
+
+    def test_purge_tail_defaults_to_true(self):
+        unit = _make_configured_unit({})
+        assert unit.purge_tail is True
+
+    def test_purge_tail_inherits_the_global_value(self):
+        unit = _make_unit_with_global_tail({}, purge_tail=False)
+        assert unit.purge_tail is False
+
+    def test_purge_tail_unit_value_overrides_a_true_global(self):
+        unit = _make_unit_with_global_tail({"purge_tail": "False"}, purge_tail=True)
+        assert unit.purge_tail is False
+
+    def test_purge_tail_unit_value_overrides_a_false_global(self):
+        unit = _make_unit_with_global_tail({"purge_tail": "True"}, purge_tail=False)
+        assert unit.purge_tail is True
 
 
 class TestAFCUnitLedColorValidation:
