@@ -2131,7 +2131,8 @@ class afc:
                     move_distance = cur_lane.short_move_dis
                     max_attempts = int(self.tool_homing_distance/cur_lane.short_move_dis)
 
-                    if self._confirm_pre_sensor_after_homed_move(cur_lane, homed, gcmd=gcmd):
+                    if (warn != AFCMoveWarning.WARN
+                        and self._confirm_pre_sensor_after_homed_move(cur_lane, homed, gcmd=gcmd)):
                         break
 
                     if (self.homing_enabled
@@ -2155,7 +2156,8 @@ class afc:
                                              pause=False, gcmd=gcmd)
                         return False
 
-                    if self._confirm_pre_sensor_after_homed_move(cur_lane, homed, gcmd=gcmd):
+                    if (warn != AFCMoveWarning.WARN
+                        and self._confirm_pre_sensor_after_homed_move(cur_lane, homed, gcmd=gcmd)):
                         break
 
                     if (dist > 50.0

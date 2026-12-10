@@ -1103,8 +1103,8 @@ class AFCLane:
                 return False, 0, AFCMoveWarning.ERROR
 
 
-    def move_advanced(self, distance, speed_mode: SpeedMode,
-                      assist_active: AssistActive = AssistActive.NO, *, gcmd: AFCGcmd):
+    def move_advanced(self, distance: float, speed_mode: SpeedMode,
+                      assist_active: AssistActive = AssistActive.NO, *, gcmd: AFCGcmd) -> None:
         """
         Wrapper for move function and is used to compute several arguments
         to move the lane accordingly.
@@ -1121,6 +1121,8 @@ class AFCLane:
         if (unit_obj is not None
             and getattr(unit_obj, 'stepperless_drive', False)
             and hasattr(unit_obj, 'lane_move')):
+            self.logger.debug(f"[AFC_lane:{self.name}] Move start distance={distance} "
+                              f"speed_mode={speed_mode}")
             unit_obj.lane_move(self, distance, speed_mode)
             return
 
@@ -1128,8 +1130,8 @@ class AFCLane:
 
         assist = self.get_active_assist(distance, assist_active)
 
-        self.logger.debug(f"[AFC_lane:{self.name}] Move start distance={distance} speed={speed} "
-                          f"accel={accel} assist={assist}")
+        self.logger.debug(f"[AFC_lane:{self.name}] Move start distance={distance} "
+                          f"requested_speed={speed} accel={accel} assist={assist}")
         self.move(distance, speed, accel, assist, gcmd=gcmd)
 
     def set_afc_prep_done(self):
