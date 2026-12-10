@@ -4652,12 +4652,14 @@ class TestStartRunout:
 
 
 class TestTailSizeCallback:
-    def _make(self, pending=True, in_print=True, printing=True, pos=300.0, runout_lane="lane2"):
+    def _make(self, pending=True, in_print=True, printing=True, pos=300.0, runout_lane="lane2",
+              in_toolchange=False):
         from tests.conftest import MockReactor
         lane = _make_afc_lane()
         lane.reactor = MockReactor()
         lane.reactor.register_callback = MagicMock()
         lane.runout_lane = runout_lane
+        lane.afc.in_toolchange = in_toolchange
         lane.tail_pending = pending
         lane.tail_last_pos = 250.0
         lane.tail_end_pos = 500.0
@@ -4723,6 +4725,37 @@ class TestTailSizeCallback:
         assert lane.tail_last_pos == 620.0
         assert lane.tail_pending is True
         lane.reactor.register_callback.assert_not_called()
+
+    def test_reaching_the_end_during_a_tool_change_leaves_it_to_the_change(self):
+        lane = self._make(pos=620.0, in_toolchange=True)
+        assert lane.tail_size_callback(50.0) == 51.0
+        assert lane.tail_last_pos == 620.0
+        assert lane.tail_pending is True
+        lane.reactor.register_callback.assert_not_called()
+
+
+class TestEndTail:
+    def _make(self, pending=True, in_toolchange=False):
+        lane = _make_afc_lane()
+        lane.tail_pending = pending
+        lane.afc.in_toolchange = in_toolchange
+        lane._perform_runout = MagicMock()
+        return lane
+
+    def test_changes_lanes_or_pauses_once_the_tail_is_used_up(self):
+        lane = self._make()
+        lane._end_tail(gcmd="callback")
+        lane._perform_runout.assert_called_once_with(gcmd="callback")
+
+    def test_does_nothing_when_the_tail_was_cleared(self):
+        lane = self._make(pending=False)
+        lane._end_tail(gcmd="callback")
+        lane._perform_runout.assert_not_called()
+
+    def test_does_nothing_during_a_tool_change(self):
+        lane = self._make(in_toolchange=True)
+        lane._end_tail(gcmd="callback")
+        lane._perform_runout.assert_not_called()
 
 
 class TestTailAcrossSensors:

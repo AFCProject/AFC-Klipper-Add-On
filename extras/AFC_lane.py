@@ -1379,11 +1379,22 @@ class AFCLane:
         self.tail_last_pos = self.afc.function.get_extruder_pos(
             eventtime, self.tail_last_pos, self.extruder_obj.toolhead_extruder)
         if (self.tail_last_pos >= self.tail_end_pos
-            and self.afc.function.is_printing()):
-            self.reactor.register_callback(
-                lambda et: self._perform_runout(gcmd="callback"))
+            and self.afc.function.is_printing()
+            and not self.afc.in_toolchange):
+            self.reactor.register_callback(lambda et: self._end_tail(gcmd="callback"))
             return self.reactor.NEVER
         return eventtime + self.TAIL_POLL_DELAY
+
+    def _end_tail(self, gcmd: AFCGcmd) -> None:
+        """
+        Change to the runout lane or pause once the tail is used up. A tool change that is
+        already running ends the tail itself, so it is left alone.
+
+        :param gcmd: command context this runout was triggered through
+        """
+        if (self.tail_pending
+            and not self.afc.in_toolchange):
+            self._perform_runout(gcmd=gcmd)
 
     def _handle_auto_spool_switch(self):
         """
