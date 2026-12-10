@@ -2276,6 +2276,7 @@ class afcCFS(afcUnit):
 
         if present:
             self.logger.debug(f"CFS {lane.name}: spool detected in slot {slot}")
+            lane.tail_pending = False
             if lane.status not in (AFCLaneState.LOADED, AFCLaneState.TOOLED,
                                    AFCLaneState.TOOL_LOADED):
                 lane.set_loaded(gcmd=gcmd)
@@ -2286,11 +2287,8 @@ class afcCFS(afcUnit):
             if (lane.tool_loaded
                 and self.afc.function.is_printing()):
                 self._lane_trace(lane, "runout", runout_lane=lane.runout_lane)
-                if lane.runout_lane is not None:
-                    # The tail is still in the path; let AFC's infinite spool decide.
-                    lane._perform_infinite_runout(gcmd=gcmd)
-                else:
-                    lane._perform_pause_runout(gcmd=gcmd)
+                # The tail is still in the path; let AFC's runout handling decide.
+                lane._start_runout(gcmd=gcmd)
             elif not lane.tool_loaded:
                 lane.set_unloaded(gcmd=gcmd)
         self.afc.save_vars()

@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12-09-2026]
+### Added
+- `finish_tail_on_runout` and `tail_size` options in the `[AFC]` section, which each unit section
+  can override. When a spool runs out its tail is already past the unit's grip, so the cut and
+  retract that AFC does can't pull it back. With `finish_tail_on_runout: True` the runout no
+  longer acts right away. The print uses up the tail first, then changes to the runout lane, or
+  pauses when none is set, with no cut or retract of the empty lane. The toolhead sensor
+  emptying ends the tail. With no toolhead sensor, `tail_size` sets the length in mm of
+  filament to print instead. With neither, the print pauses.
+
 ## [12-06-2026]
 ### Fixed
 - Fixed issue with toolchanger cartesian moves introduced in klipper(f7e0207c4)

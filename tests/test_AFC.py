@@ -4296,6 +4296,27 @@ class TestLoadSequenceDefaultPathSuccess:
                                                "tool stn")
 
 
+class TestAFCRunoutTailConfig:
+    """`[AFC]` runout tail options, the global defaults that each unit can override."""
+
+    @staticmethod
+    def _make(values):
+        from tests.conftest import MockConfig, MockPrinter
+        return afc(MockConfig(name="AFC", printer=MockPrinter(), values=values))
+
+    def test_finish_tail_on_runout_defaults_to_false(self):
+        assert self._make({}).finish_tail_on_runout is False
+
+    def test_finish_tail_on_runout_can_be_enabled(self):
+        assert self._make({"finish_tail_on_runout": "True"}).finish_tail_on_runout is True
+
+    def test_tail_size_defaults_to_zero(self):
+        assert self._make({}).tail_size == 0.0
+
+    def test_tail_size_is_read_in_mm(self):
+        assert self._make({"tail_size": "350"}).tail_size == 350.0
+
+
 class TestLoadToToolEnd:
     """Short extruder moves until the post extruder gear sensor (`tool_end`) triggers."""
 
@@ -5124,6 +5145,56 @@ class TestUnloadSequenceCustomCmdPostUnloadMacro:
 
         assert afc.gcode.run_script_from_command.call_args_list == [call("MY_CUSTOM_UNLOAD")]
         lane.set_tool_unloaded.assert_called_once_with(normal_toolchange=True, gcmd=gcmd)
+
+
+# unload_sequence: a printed tail skips the unload
+
+class TestUnloadSequenceSkipUnload:
+    def _make(self):
+        afc = _make_afc()
+        afc._check_extruder_temp = MagicMock(return_value=False)
+        afc.save_vars = MagicMock()
+        afc.run_script = MagicMock()
+        afc.post_unload_macro = "MY_POST_MACRO"
+        lane = _make_afc_lane()
+        lane.skip_unload = True
+        lane.status = AFCLaneState.TOOL_UNLOADING
+        lane.custom_unload_cmd = "MY_CUSTOM_UNLOAD"
+        lane.unit_obj = MagicMock(spec=["lane_unloading", "unit_unload_lane"])
+        lane.set_tool_unloaded = MagicMock()
+        lane.disable_buffer = MagicMock()
+        lane.do_enable = MagicMock()
+        return afc, lane, MagicMock(), MagicMock()
+
+    def test_marks_the_tool_unloaded_and_succeeds(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make()
+
+        result = afc.unload_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        assert result is True
+        lane.set_tool_unloaded.assert_called_once_with(normal_toolchange=True, gcmd=gcmd)
+        assert lane.status == AFCLaneState.NONE
+        assert afc.save_vars.call_count == 2
+
+    def test_runs_no_unload_command_macro_or_unit_hook(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make()
+
+        afc.unload_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        afc.run_script.assert_not_called()
+        lane.unit_obj.unit_unload_lane.assert_not_called()
+
+    def test_still_lights_the_led_and_shuts_the_lane_down(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make()
+
+        afc.unload_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        lane.unit_obj.lane_unloading.assert_called_once_with(lane, gcmd=gcmd)
+        lane.disable_buffer.assert_called_once_with()
+        lane.do_enable.assert_called_once_with(False)
 
 # ── _set_display_status ──────────────────────────────────────────────────────
 
