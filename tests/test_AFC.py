@@ -4418,7 +4418,11 @@ class TestLoadSequenceToolStartVirtualSkip:
         lane.short_move_dis = 10
         # Sensor never confirms filament, so the retry loop -- if entered at
         # all -- would keep calling move_to until the guard above skips it.
-        lane.get_toolhead_pre_sensor_state = MagicMock(side_effect=[False, True])
+        # home_to_tool is False here, so the leading confirm-check short-circuits
+        # without querying the sensor, leaving 3 real queries per iteration:
+        # the "should we still move" guard, then the loop's own top-of-iteration
+        # recheck.
+        lane.get_toolhead_pre_sensor_state = MagicMock(side_effect=[False, False, True])
         lane.move_to = MagicMock(return_value=(True, 10, AFCMoveWarning.NONE))
         return afc, lane, hub, extruder
 
@@ -4455,6 +4459,205 @@ class TestLoadSequenceToolStartVirtualSkip:
         result = afc.load_sequence(lane, hub, extruder, gcmd=gcmd)
         assert result is not False
         lane.move_to.assert_called_once()
+
+
+# ── _confirm_pre_sensor_after_homed_move ─────────────────────────────────────────
+
+class TestConfirmPreSensorAfterHomedMove:
+    """Covers afc._confirm_pre_sensor_after_homed_move(), which checks a lane's pre
+    extruder gear toolhead sensor, giving a just-successful homing move's async
+    buffer sensor state time to catch up and nudging the lane forward if needed,
+    only when the move that was passed in actually homed and homing to the
+    toolhead is enabled."""
+
+    def _make(self, pre_sensor_side_effect, nudge_attempts=3, homing_enabled=True,
+             home_to_tool=True):
+        afc = _make_afc()
+        afc.reactor = MagicMock()
+        afc.reactor.monotonic.return_value = 100.0
+        afc.homing_enabled = homing_enabled
+        afc.home_to_tool = home_to_tool
+        afc.pre_sensor_settle_dwell = 0.25
+        afc.pre_sensor_nudge_dist = 5
+        afc.pre_sensor_nudge_attempts = nudge_attempts
+        lane = _make_afc_lane()
+        lane.get_toolhead_pre_sensor_state = MagicMock(side_effect=list(pre_sensor_side_effect))
+        lane.move_to = MagicMock(return_value=(True, 5, AFCMoveWarning.NONE))
+        return afc, lane
+
+    def test_already_confirmed_returns_true_without_dwell_or_move(self):
+        gcmd = MagicMock()
+        afc, lane = self._make(pre_sensor_side_effect=[True])
+
+        result = afc._confirm_pre_sensor_after_homed_move(lane, True, gcmd=gcmd)
+
+        assert result is True
+        afc.reactor.pause.assert_not_called()
+        lane.move_to.assert_not_called()
+        assert afc.logger.messages == []
+
+    def test_homed_false_returns_false_without_dwell_or_move(self):
+        gcmd = MagicMock()
+        afc, lane = self._make(pre_sensor_side_effect=[False])
+
+        result = afc._confirm_pre_sensor_after_homed_move(lane, False, gcmd=gcmd)
+
+        assert result is False
+        afc.reactor.pause.assert_not_called()
+        lane.move_to.assert_not_called()
+
+    def test_homing_disabled_returns_false_without_dwell_or_move(self):
+        gcmd = MagicMock()
+        afc, lane = self._make(pre_sensor_side_effect=[False], homing_enabled=False)
+
+        result = afc._confirm_pre_sensor_after_homed_move(lane, True, gcmd=gcmd)
+
+        assert result is False
+        afc.reactor.pause.assert_not_called()
+        lane.move_to.assert_not_called()
+
+    def test_home_to_tool_disabled_returns_false_without_dwell_or_move(self):
+        gcmd = MagicMock()
+        afc, lane = self._make(pre_sensor_side_effect=[False], home_to_tool=False)
+
+        result = afc._confirm_pre_sensor_after_homed_move(lane, True, gcmd=gcmd)
+
+        assert result is False
+        afc.reactor.pause.assert_not_called()
+        lane.move_to.assert_not_called()
+
+    def test_confirmed_after_settle_dwell_skips_nudge(self):
+        gcmd = MagicMock()
+        afc, lane = self._make(pre_sensor_side_effect=[False, True])
+
+        result = afc._confirm_pre_sensor_after_homed_move(lane, True, gcmd=gcmd)
+
+        assert result is True
+        lane.move_to.assert_not_called()
+        afc.reactor.pause.assert_called_once_with(100.25)
+        assert afc.logger.messages == [
+            ("debug", f"Lane {lane.name}: pre extruder gear toolhead sensor confirmed "
+                      "after settle dwell.")
+        ]
+
+    def test_confirmed_after_one_nudge(self):
+        from extras.AFC_lane import SpeedMode
+        gcmd = MagicMock()
+        afc, lane = self._make(pre_sensor_side_effect=[False, False, True])
+
+        result = afc._confirm_pre_sensor_after_homed_move(lane, True, gcmd=gcmd)
+
+        assert result is True
+        lane.move_to.assert_called_once_with(5, SpeedMode.SHORT, use_homing=False, gcmd=gcmd)
+        assert afc.reactor.pause.call_count == 2
+        assert afc.logger.messages == [
+            ("debug", f"Lane {lane.name}: pre extruder gear toolhead sensor triggered "
+                     "after nudging filament forward 1 time(s), endstop trigger "
+                     "alone was not enough.")
+        ]
+
+    def test_confirmed_after_two_nudges(self):
+        gcmd = MagicMock()
+        afc, lane = self._make(pre_sensor_side_effect=[False, False, False, True])
+
+        result = afc._confirm_pre_sensor_after_homed_move(lane, True, gcmd=gcmd)
+
+        assert result is True
+        assert lane.move_to.call_count == 2
+        assert afc.reactor.pause.call_count == 3
+        assert afc.logger.messages == [
+            ("debug", f"Lane {lane.name}: pre extruder gear toolhead sensor triggered "
+                     "after nudging filament forward 2 time(s), endstop trigger "
+                     "alone was not enough.")
+        ]
+
+    def test_never_confirmed_exhausts_nudge_attempts(self):
+        gcmd = MagicMock()
+        afc, lane = self._make(pre_sensor_side_effect=[False, False, False, False, False],
+                               nudge_attempts=3)
+
+        result = afc._confirm_pre_sensor_after_homed_move(lane, True, gcmd=gcmd)
+
+        assert result is False
+        assert lane.move_to.call_count == 3
+        assert afc.reactor.pause.call_count == 4
+        assert afc.logger.messages == [
+            ("debug", f"Lane {lane.name}: pre extruder gear toolhead sensor still not "
+                      "triggered after settle dwell and 3 nudge attempt(s).")
+        ]
+
+    def test_zero_nudge_attempts_skips_nudge_loop_entirely(self):
+        gcmd = MagicMock()
+        afc, lane = self._make(pre_sensor_side_effect=[False, False], nudge_attempts=0)
+
+        result = afc._confirm_pre_sensor_after_homed_move(lane, True, gcmd=gcmd)
+
+        assert result is False
+        lane.move_to.assert_not_called()
+        assert afc.reactor.pause.call_count == 1
+
+
+# ── load_sequence: _confirm_pre_sensor_after_homed_move gating ─────────────────
+
+class TestLoadSequenceConfirmPreSensorBreak:
+    """Covers load_sequence's use of _confirm_pre_sensor_after_homed_move()'s return
+    value to break out of the toolhead-sensor retry loop early, at both call sites
+    (before the backup-and-rehome block, and after it)."""
+
+    def _make(self, confirm_side_effect, pre_sensor_sequence):
+        afc, lane, hub, extruder = TestLoadSequenceDefaultPathSuccess()._make()
+        extruder.tool_start = "^PD3"
+        extruder.has_toolhead_sensor = True
+        afc.homing_enabled = True
+        afc.home_to_tool = True
+        afc.tool_homing_distance = 200
+        lane.short_move_dis = 10
+        lane.get_toolhead_pre_sensor_state = MagicMock(side_effect=list(pre_sensor_sequence))
+        lane.move_to = MagicMock(return_value=(True, 10, AFCMoveWarning.NONE))
+        afc._confirm_pre_sensor_after_homed_move = MagicMock(side_effect=list(confirm_side_effect))
+        return afc, lane, hub, extruder
+
+    def test_confirm_true_on_first_check_breaks_before_any_move(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make(
+            confirm_side_effect=[True],
+            pre_sensor_sequence=[False],
+        )
+
+        result = afc.load_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        assert result is not False
+        lane.move_to.assert_not_called()
+        afc._confirm_pre_sensor_after_homed_move.assert_called_once()
+
+    def test_confirm_false_on_first_check_runs_backup_and_rehome_then_breaks(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make(
+            confirm_side_effect=[False, True],
+            pre_sensor_sequence=[False],
+        )
+
+        result = afc.load_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        assert result is not False
+        # The 100mm NEG backup move, then the rehome itself.
+        assert lane.move_to.call_count == 2
+        assert afc._confirm_pre_sensor_after_homed_move.call_count == 2
+
+    def test_confirm_false_on_both_checks_continues_to_next_iteration(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make(
+            confirm_side_effect=[False, False, True],
+            pre_sensor_sequence=[False, False],
+        )
+
+        result = afc.load_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        assert result is not False
+        # Only one backup-and-rehome pair -- the second iteration's first check
+        # breaks before reaching it.
+        assert lane.move_to.call_count == 2
+        assert afc._confirm_pre_sensor_after_homed_move.call_count == 3
 
 
 class TestToolLoadNeedPurge:

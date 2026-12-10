@@ -1128,6 +1128,8 @@ class AFCLane:
 
         assist = self.get_active_assist(distance, assist_active)
 
+        self.logger.debug(f"[AFC_lane:{self.name}] Move start distance={distance} speed={speed} "
+                          f"accel={accel} assist={assist}")
         self.move(distance, speed, accel, assist, gcmd=gcmd)
 
     def set_afc_prep_done(self):
