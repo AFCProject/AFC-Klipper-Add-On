@@ -2393,7 +2393,15 @@ class afc:
         if self._check_extruder_temp(cur_lane):
             self.afcDeltaTime.log_with_time("Done heating toolhead")
 
-        if cur_lane.skip_unload:
+        skip_unload = cur_lane.skip_unload
+        if (cur_lane.tail_pending
+            and not skip_unload):
+            # A change came while the tail was still in the path, which the unit can't retract
+            if not cur_lane.purge_tail(gcmd=gcmd):
+                return False
+            skip_unload = True
+
+        if skip_unload:
             # The tail was printed, so there is nothing left to cut or retract
             cur_lane.unsync_to_extruder(gcmd=gcmd)
             cur_lane.set_tool_unloaded(normal_toolchange=True, gcmd=gcmd)

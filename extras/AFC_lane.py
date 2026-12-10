@@ -150,7 +150,7 @@ class AFCLane:
         # True while the change to the runout lane skips unloading this lane
         self.skip_unload: bool = False
         # Extruder position the tail ends at and the furthest position seen while counting it
-        self.tail_end_pos: float = 0.0
+        self.tail_end_pos: Optional[float] = None
         self.tail_last_pos: float = 0.0
         self.status             = AFCLaneState.NONE
         self.need_purge         = False
@@ -1245,6 +1245,65 @@ class AFCLane:
             return self.dist_hub + self.hub_obj.afc_bowden_length
         return 0.0
 
+    def tail_sensor_usable(self) -> bool:
+        """
+        Whether the toolhead sensor can tell that the tail is used up, which needs an enabled
+        sensor that reports runout.
+
+        :return bool: True when the toolhead sensor ends the tail
+        """
+        return bool(self.extruder_obj.has_toolhead_sensor
+                    and self.extruder_obj.fila_tool_start is not None
+                    and self.extruder_obj.fila_tool_start.runout_helper.sensor_enabled)
+
+    def tail_remaining(self) -> Optional[float]:
+        """
+        Length in mm of the tail still in the path, counting the filament extruded since the
+        spool ran out.
+
+        :return Optional[float]: mm left, 0 once it is used up, `None` when the length is unknown
+        """
+        if self.tail_end_pos is None:
+            return None
+        self.tail_last_pos = self.afc.function.get_extruder_pos(
+            None, self.tail_last_pos, self.extruder_obj.toolhead_extruder)
+        return max(self.tail_end_pos - self.tail_last_pos, 0.0)
+
+    def purge_tail(self, gcmd: AFCGcmd) -> bool:
+        """
+        Purge the part of the tail still in the path before this lane is unloaded, since the
+        unit can't retract it. The print pauses when the length left is unknown, poop is off, or
+        the toolhead sensor still sees filament afterwards.
+
+        :param gcmd: command context the purge macros are run through, if any
+        :return bool: True when the tail is out of the path
+        """
+        remaining = self.tail_remaining()
+        if (remaining is not None
+            and remaining > 0
+            and self.afc.poop):
+            self.afc.do_poop_kick_wipe(self, self.extruder_obj, purge_length=remaining, gcmd=gcmd)
+        elif (remaining is None
+              or remaining > 0):
+            return self._tail_not_purged(gcmd=gcmd)
+
+        if (self.tail_sensor_usable()
+            and self.get_toolhead_pre_sensor_state()):
+            return self._tail_not_purged(gcmd=gcmd)
+        return True
+
+    def _tail_not_purged(self, gcmd: AFCGcmd) -> bool:
+        """
+        Report that the tail is still in the path and could not be purged.
+
+        :param gcmd: command context the pause is run through, if any
+        :return bool: always False
+        """
+        error_str = ("ran out and its tail is still in the path.\nPlease purge it out or pull "
+                     "it free, then hit resume to continue.")
+        self.afc.error.handle_lane_failure(self, error_str, gcmd=gcmd)
+        return False
+
     def _start_runout(self, gcmd: AFCGcmd) -> None:
         """
         Start the runout handling after the spool ran out. With `finish_tail_on_runout` the print
@@ -1260,16 +1319,18 @@ class AFCLane:
             return
 
         tail_length = self._tail_length()
-        if (self.extruder_obj.has_toolhead_sensor
-            and self.extruder_obj.fila_tool_start is not None
-            and self.extruder_obj.fila_tool_start.runout_helper.sensor_enabled):
+        if tail_length > 0:
+            self.tail_last_pos = self.afc.function.get_extruder_pos(
+                None, None, self.extruder_obj.toolhead_extruder)
+            self.tail_end_pos = self.tail_last_pos + tail_length
+        else:
+            self.tail_end_pos = None
+
+        if self.tail_sensor_usable():
             self.tail_pending = True
             self.logger.info(f"{self.name} ran out, printing its tail first")
         elif tail_length > 0:
             self.tail_pending = True
-            self.tail_last_pos = self.afc.function.get_extruder_pos(
-                None, None, self.extruder_obj.toolhead_extruder)
-            self.tail_end_pos = self.tail_last_pos + tail_length
             self.reactor.update_timer(self.cb_tail_size,
                                       self.reactor.monotonic() + self.TAIL_POLL_DELAY)
             self.logger.info(f"{self.name} ran out, printing {tail_length:g}mm of its tail "
@@ -1293,7 +1354,8 @@ class AFCLane:
         :param eventtime: reactor time of this poll
         :return float: time of the next poll, or NEVER once the tail is done or abandoned
         """
-        if not self.tail_pending:
+        if (not self.tail_pending
+            or self.tail_end_pos is None):
             return self.reactor.NEVER
         if not self.afc.function.in_print():
             self.tail_pending = False

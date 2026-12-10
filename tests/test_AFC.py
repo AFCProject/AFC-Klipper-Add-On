@@ -5205,6 +5205,73 @@ class TestUnloadSequenceSkipUnload:
         lane.disable_buffer.assert_called_once_with()
         lane.do_enable.assert_called_once_with(False)
 
+
+# unload_sequence: a change that comes while the tail is still in the path
+
+class TestUnloadSequenceMidTail:
+    def _make(self, purged=True):
+        afc = _make_afc()
+        afc._check_extruder_temp = MagicMock(return_value=False)
+        afc.save_vars = MagicMock()
+        afc.run_script = MagicMock()
+        afc.post_unload_macro = "MY_POST_MACRO"
+        lane = _make_afc_lane()
+        lane.tail_pending = True
+        lane.skip_unload = False
+        lane.custom_unload_cmd = "MY_CUSTOM_UNLOAD"
+        lane.unit_obj = MagicMock(spec=["lane_unloading", "unit_unload_lane"])
+        lane.purge_tail = MagicMock(return_value=purged)
+        lane.set_tool_unloaded = MagicMock()
+        lane.unsync_to_extruder = MagicMock()
+        lane.disable_buffer = MagicMock()
+        lane.do_enable = MagicMock()
+        return afc, lane, MagicMock(), MagicMock()
+
+    def test_purges_the_tail_then_skips_the_unload(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make()
+
+        result = afc.unload_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        assert result is True
+        lane.purge_tail.assert_called_once_with(gcmd=gcmd)
+        lane.set_tool_unloaded.assert_called_once_with(normal_toolchange=True, gcmd=gcmd)
+        lane.unsync_to_extruder.assert_called_once_with(gcmd=gcmd)
+        afc.run_script.assert_not_called()
+        lane.unit_obj.unit_unload_lane.assert_not_called()
+
+    def test_a_failed_purge_stops_the_unload(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make(purged=False)
+
+        result = afc.unload_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        assert result is False
+        lane.set_tool_unloaded.assert_not_called()
+        lane.disable_buffer.assert_not_called()
+        afc.run_script.assert_not_called()
+
+    def test_a_tail_already_printed_is_not_purged_again(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make()
+        lane.skip_unload = True
+
+        result = afc.unload_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        assert result is True
+        lane.purge_tail.assert_not_called()
+        lane.set_tool_unloaded.assert_called_once_with(normal_toolchange=True, gcmd=gcmd)
+
+    def test_no_tail_pending_unloads_as_usual(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make()
+        lane.tail_pending = False
+
+        afc.unload_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        lane.purge_tail.assert_not_called()
+        afc.run_script.assert_any_call("MY_CUSTOM_UNLOAD", gcmd=gcmd)
+
 # ── _set_display_status ──────────────────────────────────────────────────────
 
 class TestSetDisplayStatus:

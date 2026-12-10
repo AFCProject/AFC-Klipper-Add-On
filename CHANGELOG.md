@@ -14,7 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pauses when none is set, with no cut or retract of the empty lane. The toolhead sensor
   emptying ends the tail. With no toolhead sensor, AFC prints `dist_hub` plus the hub's
   `afc_bowden_length` instead, or `dist_hub` for a direct hub, and `tail_size` sets the length
-  in mm when you set it. When the length can't be worked out, the print pauses.
+  in mm when you set it. When the length can't be worked out, the print pauses. If a tool
+  change comes while the tail is still in the path, AFC purges the rest of it with the poop
+  macro before loading the next lane, and pauses when it can't.
 
 ## [12-06-2026]
 ### Fixed

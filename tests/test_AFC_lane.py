@@ -322,7 +322,7 @@ class TestAFCLaneInit:
         lane = _make_real_afc_lane()
         assert lane.tail_pending is False
         assert lane.skip_unload is False
-        assert lane.tail_end_pos == 0.0
+        assert lane.tail_end_pos is None
         assert lane.tail_last_pos == 0.0
 
     def test_tail_poll_delay_class_constant(self):
@@ -4307,6 +4307,121 @@ class TestTailLength:
         assert lane._tail_length() == 0.0
 
 
+class TestTailSensorUsable:
+    def _make(self, has_sensor=True, runout_sensor=True, sensor_enabled=True):
+        lane = _make_afc_lane()
+        lane.extruder_obj.has_toolhead_sensor = has_sensor
+        lane.extruder_obj.fila_tool_start = MagicMock() if runout_sensor else None
+        if runout_sensor:
+            lane.extruder_obj.fila_tool_start.runout_helper.sensor_enabled = sensor_enabled
+        return lane
+
+    def test_enabled_sensor_that_reports_runout_is_usable(self):
+        assert self._make().tail_sensor_usable() is True
+
+    def test_no_toolhead_sensor_is_not_usable(self):
+        assert self._make(has_sensor=False).tail_sensor_usable() is False
+
+    def test_no_sensor_that_reports_runout_is_not_usable(self):
+        assert self._make(runout_sensor=False).tail_sensor_usable() is False
+
+    def test_disabled_sensor_is_not_usable(self):
+        assert self._make(sensor_enabled=False).tail_sensor_usable() is False
+
+
+class TestTailRemaining:
+    def _make(self, end_pos=550.0, pos=400.0):
+        lane = _make_afc_lane()
+        lane.tail_end_pos = end_pos
+        lane.tail_last_pos = 250.0
+        lane.extruder_obj.toolhead_extruder = "extruder"
+        lane.afc.function.get_extruder_pos = MagicMock(return_value=pos)
+        return lane
+
+    def test_unknown_length_is_none(self):
+        lane = self._make(end_pos=None)
+        assert lane.tail_remaining() is None
+        lane.afc.function.get_extruder_pos.assert_not_called()
+
+    def test_counts_what_was_extruded_since_the_runout(self):
+        lane = self._make(end_pos=550.0, pos=400.0)
+        assert lane.tail_remaining() == 150.0
+        lane.afc.function.get_extruder_pos.assert_called_once_with(None, 250.0, "extruder")
+        assert lane.tail_last_pos == 400.0
+
+    def test_used_up_tail_is_zero(self):
+        lane = self._make(end_pos=550.0, pos=620.0)
+        assert lane.tail_remaining() == 0.0
+
+
+class TestPurgeTail:
+    ERROR = ("ran out and its tail is still in the path.\nPlease purge it out or pull it free, "
+             "then hit resume to continue.")
+
+    def _make(self, end_pos=550.0, pos=400.0, poop=True, sensor_usable=True, sensor_on=False):
+        lane = _make_afc_lane()
+        lane.tail_end_pos = end_pos
+        lane.tail_last_pos = 250.0
+        lane.extruder_obj.toolhead_extruder = "extruder"
+        lane.afc.function.get_extruder_pos = MagicMock(return_value=pos)
+        lane.afc.poop = poop
+        lane.tail_sensor_usable = MagicMock(return_value=sensor_usable)
+        lane.get_toolhead_pre_sensor_state = MagicMock(return_value=sensor_on)
+        return lane
+
+    def test_purges_what_is_left_of_the_tail(self):
+        lane = self._make()
+        assert lane.purge_tail(gcmd="callback") is True
+        lane.afc.do_poop_kick_wipe.assert_called_once_with(
+            lane, lane.extruder_obj, purge_length=150.0, gcmd="callback")
+        lane.afc.error.handle_lane_failure.assert_not_called()
+
+    def test_without_a_toolhead_sensor_the_purge_is_enough(self):
+        lane = self._make(sensor_usable=False, sensor_on=True)
+        assert lane.purge_tail(gcmd="callback") is True
+        lane.afc.do_poop_kick_wipe.assert_called_once()
+        lane.get_toolhead_pre_sensor_state.assert_not_called()
+
+    def test_used_up_tail_needs_no_purge(self):
+        lane = self._make(pos=620.0, sensor_usable=False)
+        assert lane.purge_tail(gcmd="callback") is True
+        lane.afc.do_poop_kick_wipe.assert_not_called()
+
+    def test_used_up_tail_needs_no_purge_even_with_poop_off(self):
+        lane = self._make(pos=620.0, poop=False, sensor_usable=False)
+        assert lane.purge_tail(gcmd="callback") is True
+        lane.afc.do_poop_kick_wipe.assert_not_called()
+        lane.afc.error.handle_lane_failure.assert_not_called()
+
+    def test_sensor_still_seeing_filament_after_the_purge_fails(self):
+        lane = self._make(sensor_on=True)
+        assert lane.purge_tail(gcmd="callback") is False
+        lane.afc.do_poop_kick_wipe.assert_called_once()
+        lane.afc.error.handle_lane_failure.assert_called_once_with(
+            lane, self.ERROR, gcmd="callback")
+
+    def test_sensor_seeing_filament_with_no_tail_left_fails(self):
+        lane = self._make(pos=620.0, sensor_on=True)
+        assert lane.purge_tail(gcmd="callback") is False
+        lane.afc.do_poop_kick_wipe.assert_not_called()
+        lane.afc.error.handle_lane_failure.assert_called_once_with(
+            lane, self.ERROR, gcmd="callback")
+
+    def test_unknown_length_fails_without_purging(self):
+        lane = self._make(end_pos=None)
+        assert lane.purge_tail(gcmd="callback") is False
+        lane.afc.do_poop_kick_wipe.assert_not_called()
+        lane.afc.error.handle_lane_failure.assert_called_once_with(
+            lane, self.ERROR, gcmd="callback")
+
+    def test_poop_off_fails_without_purging(self):
+        lane = self._make(poop=False)
+        assert lane.purge_tail(gcmd="callback") is False
+        lane.afc.do_poop_kick_wipe.assert_not_called()
+        lane.afc.error.handle_lane_failure.assert_called_once_with(
+            lane, self.ERROR, gcmd="callback")
+
+
 class TestStartRunout:
     def _make(self, finish_tail=True, has_sensor=True, runout_sensor=True, tail_size=0.0,
               runout_lane="lane2", sensor_enabled=True, dist_hub=60.0, bowden=None):
@@ -4356,9 +4471,18 @@ class TestStartRunout:
         assert lane.logger.messages == [("info", "lane1 ran out, printing its tail first")]
         lane._perform_infinite_runout.assert_not_called()
         lane._perform_pause_runout.assert_not_called()
-        lane.afc.function.get_extruder_pos.assert_not_called()
+        lane.afc.function.get_extruder_pos.assert_called_once_with(None, None, "extruder")
+        assert lane.tail_end_pos == 550.0
         lane.reactor.update_timer.assert_not_called()
         lane.afc.error.AFC_error.assert_not_called()
+
+    def test_toolhead_sensor_without_a_known_length_still_waits(self):
+        lane = self._make(runout_lane=None, bowden=0.0)
+        lane._start_runout(gcmd="callback")
+        assert lane.tail_pending is True
+        assert lane.tail_end_pos is None
+        lane.afc.function.get_extruder_pos.assert_not_called()
+        lane.reactor.update_timer.assert_not_called()
 
     @pytest.mark.parametrize("has_sensor, runout_sensor", [(False, True), (True, False)])
     def test_without_a_sensor_that_reports_runout_counts_the_tail(self, has_sensor,
@@ -4482,6 +4606,14 @@ class TestTailSizeCallback:
     def test_no_tail_pending_stops_the_timer(self):
         lane = self._make(pending=False)
         assert lane.tail_size_callback(50.0) == lane.reactor.NEVER
+        lane.afc.function.get_extruder_pos.assert_not_called()
+        lane.reactor.register_callback.assert_not_called()
+
+    def test_unknown_tail_end_stops_the_timer(self):
+        lane = self._make()
+        lane.tail_end_pos = None
+        assert lane.tail_size_callback(50.0) == lane.reactor.NEVER
+        assert lane.tail_pending is True
         lane.afc.function.get_extruder_pos.assert_not_called()
         lane.reactor.register_callback.assert_not_called()
 
