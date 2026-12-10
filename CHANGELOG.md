@@ -7,16 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [12-09-2026]
 ### Added
-- `finish_tail_on_runout` and `tail_size` options in the `[AFC]` section, which each unit section
-  can override. When a spool runs out its tail is already past the unit's grip, so the cut and
-  retract that AFC does can't pull it back. With `finish_tail_on_runout: True` the runout no
-  longer acts right away. The print uses up the tail first, then changes to the runout lane, or
-  pauses when none is set, with no cut or retract of the empty lane. The toolhead sensor
-  emptying ends the tail. With no toolhead sensor, AFC prints `dist_hub` plus the hub's
-  `afc_bowden_length` instead, or `dist_hub` for a direct hub, and `tail_size` sets the length
-  in mm when you set it. When the length can't be worked out, the print pauses. If a tool
-  change comes while the tail is still in the path, AFC purges the rest of it with the poop
-  macro before loading the next lane, and pauses when it can't.
+- `finish_tail_on_runout`, `tail_size` and `purge_tail` options in the `[AFC]` section, which
+  each unit section can override. When a spool runs out its tail is already past the unit's
+  grip, so the cut and retract that AFC does can't pull it back. With
+  `finish_tail_on_runout: True` the runout no longer acts right away. The print uses up the
+  tail first, then changes to the runout lane, or pauses when none is set, with no cut or
+  retract of the empty lane. The toolhead sensor emptying ends the tail. With no toolhead
+  sensor, AFC prints `dist_hub` plus the hub's `afc_bowden_length` instead, or `dist_hub` for
+  a direct hub, and `tail_size` sets the length in mm when you set it. When the length can't
+  be worked out, the print pauses. If a tool change comes while the tail is still in the
+  path, AFC purges the rest of it with the poop macro before loading the next lane, and
+  pauses when it can't. Set `purge_tail: False` to pause instead so you can pull the tail
+  out by hand.
 
 ## [12-06-2026]
 ### Fixed

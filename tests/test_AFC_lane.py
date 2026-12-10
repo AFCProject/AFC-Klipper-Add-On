@@ -204,6 +204,7 @@ def _make_afc_lane(fullname="AFC_stepper lane1"):
     lane.unit_obj.lane_load_state_follows_staging.return_value = False
     lane.unit_obj.finish_tail_on_runout = False
     lane.unit_obj.tail_size = 0.0
+    lane.unit_obj.purge_tail = True
     lane.hub_obj = None
     lane.buffer_obj = None
     lane.extruder_obj = MagicMock()
@@ -4356,18 +4357,39 @@ class TestTailRemaining:
 
 class TestPurgeTail:
     ERROR = ("ran out and its tail is still in the path.\nPlease purge it out or pull it free, "
-             "then hit resume to continue.")
+             "then run UNSET_LANE_LOADED to let AFC know nothing is loaded into the toolhead."
+             "\nOnce that is done hit resume to continue printing.")
+    ERROR_WITH_NEXT_LANE = ("ran out and its tail is still in the path.\nPlease purge it out or "
+                            "pull it free, then run UNSET_LANE_LOADED to let AFC know nothing "
+                            "is loaded into the toolhead.\nThen manually load lane2 with T1 "
+                            "macro.\nOnce that is done hit resume to continue printing.")
 
-    def _make(self, end_pos=550.0, pos=400.0, poop=True, sensor_usable=True, sensor_on=False):
+    def _make(self, end_pos=550.0, positions=(400.0, 550.0), poop=True, sensor_usable=True,
+              sensor_on=False, next_lane=None, purge=True):
         lane = _make_afc_lane()
+        lane.unit_obj.purge_tail = purge
         lane.tail_end_pos = end_pos
         lane.tail_last_pos = 250.0
         lane.extruder_obj.toolhead_extruder = "extruder"
-        lane.afc.function.get_extruder_pos = MagicMock(return_value=pos)
+        lane.afc.function.get_extruder_pos = MagicMock(side_effect=list(positions))
         lane.afc.poop = poop
+        lane.afc.next_lane_load = next_lane
+        lane.afc.lanes = {"lane2": MagicMock(current_map="T1")}
         lane.tail_sensor_usable = MagicMock(return_value=sensor_usable)
         lane.get_toolhead_pre_sensor_state = MagicMock(return_value=sensor_on)
         return lane
+
+    PULL_ERROR = ("ran out and its tail is still in the path.\nPlease pull it out of the path, "
+                  "then run UNSET_LANE_LOADED to let AFC know nothing is loaded into the "
+                  "toolhead.\nOnce that is done hit resume to continue printing.")
+    PULL_ERROR_WITH_NEXT_LANE = ("ran out and its tail is still in the path.\nPlease pull it out "
+                                 "of the path, then run UNSET_LANE_LOADED to let AFC know "
+                                 "nothing is loaded into the toolhead.\nThen manually load "
+                                 "lane2 with T1 macro.\nOnce that is done hit resume to "
+                                 "continue printing.")
+
+    def _failed(self, lane, message):
+        lane.afc.error.handle_lane_failure.assert_called_once_with(lane, message, gcmd="callback")
 
     def test_purges_what_is_left_of_the_tail(self):
         lane = self._make()
@@ -4376,6 +4398,21 @@ class TestPurgeTail:
             lane, lane.extruder_obj, purge_length=150.0, gcmd="callback")
         lane.afc.error.handle_lane_failure.assert_not_called()
 
+    def test_purges_again_when_the_macro_extrudes_less_than_asked(self):
+        # A purge_length_modifier of 0.6 turns the 150mm asked for into 90mm
+        lane = self._make(positions=(400.0, 490.0, 560.0))
+        assert lane.purge_tail(gcmd="callback") is True
+        assert lane.afc.do_poop_kick_wipe.call_args_list == [
+            call(lane, lane.extruder_obj, purge_length=150.0, gcmd="callback"),
+            call(lane, lane.extruder_obj, purge_length=60.0, gcmd="callback")]
+        lane.afc.error.handle_lane_failure.assert_not_called()
+
+    def test_a_purge_that_moves_no_filament_fails(self):
+        lane = self._make(positions=(400.0, 400.0))
+        assert lane.purge_tail(gcmd="callback") is False
+        lane.afc.do_poop_kick_wipe.assert_called_once()
+        self._failed(lane, self.ERROR)
+
     def test_without_a_toolhead_sensor_the_purge_is_enough(self):
         lane = self._make(sensor_usable=False, sensor_on=True)
         assert lane.purge_tail(gcmd="callback") is True
@@ -4383,12 +4420,12 @@ class TestPurgeTail:
         lane.get_toolhead_pre_sensor_state.assert_not_called()
 
     def test_used_up_tail_needs_no_purge(self):
-        lane = self._make(pos=620.0, sensor_usable=False)
+        lane = self._make(positions=(620.0,), sensor_usable=False)
         assert lane.purge_tail(gcmd="callback") is True
         lane.afc.do_poop_kick_wipe.assert_not_called()
 
     def test_used_up_tail_needs_no_purge_even_with_poop_off(self):
-        lane = self._make(pos=620.0, poop=False, sensor_usable=False)
+        lane = self._make(positions=(620.0,), poop=False, sensor_usable=False)
         assert lane.purge_tail(gcmd="callback") is True
         lane.afc.do_poop_kick_wipe.assert_not_called()
         lane.afc.error.handle_lane_failure.assert_not_called()
@@ -4397,29 +4434,58 @@ class TestPurgeTail:
         lane = self._make(sensor_on=True)
         assert lane.purge_tail(gcmd="callback") is False
         lane.afc.do_poop_kick_wipe.assert_called_once()
-        lane.afc.error.handle_lane_failure.assert_called_once_with(
-            lane, self.ERROR, gcmd="callback")
+        self._failed(lane, self.ERROR)
 
     def test_sensor_seeing_filament_with_no_tail_left_fails(self):
-        lane = self._make(pos=620.0, sensor_on=True)
+        lane = self._make(positions=(620.0,), sensor_on=True)
         assert lane.purge_tail(gcmd="callback") is False
         lane.afc.do_poop_kick_wipe.assert_not_called()
-        lane.afc.error.handle_lane_failure.assert_called_once_with(
-            lane, self.ERROR, gcmd="callback")
+        self._failed(lane, self.ERROR)
 
     def test_unknown_length_fails_without_purging(self):
         lane = self._make(end_pos=None)
         assert lane.purge_tail(gcmd="callback") is False
         lane.afc.do_poop_kick_wipe.assert_not_called()
-        lane.afc.error.handle_lane_failure.assert_called_once_with(
-            lane, self.ERROR, gcmd="callback")
+        lane.afc.function.get_extruder_pos.assert_not_called()
+        self._failed(lane, self.ERROR)
 
     def test_poop_off_fails_without_purging(self):
-        lane = self._make(poop=False)
+        lane = self._make(positions=(400.0,), poop=False)
         assert lane.purge_tail(gcmd="callback") is False
         lane.afc.do_poop_kick_wipe.assert_not_called()
-        lane.afc.error.handle_lane_failure.assert_called_once_with(
-            lane, self.ERROR, gcmd="callback")
+        self._failed(lane, self.ERROR)
+
+    def test_purge_off_pauses_so_the_tail_can_be_pulled_out(self):
+        lane = self._make(positions=(400.0,), purge=False)
+        assert lane.purge_tail(gcmd="callback") is False
+        lane.afc.do_poop_kick_wipe.assert_not_called()
+        self._failed(lane, self.PULL_ERROR)
+
+    def test_purge_off_tells_the_user_how_to_load_the_next_lane(self):
+        lane = self._make(positions=(400.0,), purge=False, next_lane="lane2")
+        assert lane.purge_tail(gcmd="callback") is False
+        self._failed(lane, self.PULL_ERROR_WITH_NEXT_LANE)
+
+    def test_purge_off_with_the_tail_used_up_carries_on(self):
+        lane = self._make(positions=(620.0,), purge=False, sensor_usable=False)
+        assert lane.purge_tail(gcmd="callback") is True
+        lane.afc.do_poop_kick_wipe.assert_not_called()
+        lane.afc.error.handle_lane_failure.assert_not_called()
+
+    def test_purge_off_with_an_unknown_length_pauses(self):
+        lane = self._make(end_pos=None, purge=False)
+        assert lane.purge_tail(gcmd="callback") is False
+        self._failed(lane, self.PULL_ERROR)
+
+    def test_purge_off_with_the_sensor_still_seeing_filament_pauses(self):
+        lane = self._make(positions=(620.0,), purge=False, sensor_on=True)
+        assert lane.purge_tail(gcmd="callback") is False
+        self._failed(lane, self.PULL_ERROR)
+
+    def test_failure_tells_the_user_how_to_load_the_next_lane(self):
+        lane = self._make(positions=(400.0,), poop=False, next_lane="lane2")
+        assert lane.purge_tail(gcmd="callback") is False
+        self._failed(lane, self.ERROR_WITH_NEXT_LANE)
 
 
 class TestStartRunout:

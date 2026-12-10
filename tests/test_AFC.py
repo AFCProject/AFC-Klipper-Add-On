@@ -4316,6 +4316,12 @@ class TestAFCRunoutTailConfig:
     def test_tail_size_is_read_in_mm(self):
         assert self._make({"tail_size": "350"}).tail_size == 350.0
 
+    def test_purge_tail_defaults_to_true(self):
+        assert self._make({}).purge_tail is True
+
+    def test_purge_tail_can_be_turned_off(self):
+        assert self._make({"purge_tail": "False"}).purge_tail is False
+
 
 class TestLoadToToolEnd:
     """Short extruder moves until the post extruder gear sensor (`tool_end`) triggers."""

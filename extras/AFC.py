@@ -309,6 +309,7 @@ class afc:
         self.unload_on_runout       = config.getboolean("unload_on_runout", False)  # When True AFC will unload lane and then pause when runout is triggered and spool to swap to is not set(infinite spool)
         self.finish_tail_on_runout  = config.getboolean("finish_tail_on_runout", False)  # When True, the print uses up the tail of an empty spool before changing lanes or pausing, without unloading the empty one
         self.tail_size              = config.getfloat("tail_size", 0, minval=0)  # Filament in mm left in the path when a spool runs out. Ends the tail when there is no toolhead sensor. 0 uses dist_hub plus the hub's afc_bowden_length, or dist_hub for a direct hub
+        self.purge_tail             = config.getboolean("purge_tail", True)  # When True and a tool change comes while the tail of an empty spool is still in the path, AFC purges the rest of it. Set False to pull the tail out by hand instead
         self.short_stats            = config.getboolean("print_short_stats", False) # Set to true to print AFC_STATS in short form instead of wide form, printing short form is better for smaller in width consoles
         # Setting to True enables espooler assist while printing
         self.enable_assist          = config.getboolean("enable_assist",        True)

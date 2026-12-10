@@ -144,6 +144,9 @@ class afcUnit:
         # Filament in mm left in the path when a spool runs out. Ends the tail when there is no toolhead sensor. 0 uses dist_hub plus the hub's afc_bowden_length, or dist_hub for a direct hub. Setting value here overrides values set in AFC.cfg file
         self.tail_size          = config.getfloat("tail_size", self.afc.tail_size, minval=0)
 
+        # When True and a tool change comes while the tail of an empty spool is still in the path, AFC purges the rest of it. Set False to pull the tail out by hand instead. Setting value here overrides values set in AFC.cfg file
+        self.purge_tail         = config.getboolean("purge_tail", self.afc.purge_tail)
+
         # TD-1 variables
         self.td1_when_loaded    = config.getboolean("capture_td1_when_loaded", self.afc.td1_when_loaded)
         self.td1_device_id      = config.get("td1_device_id", None)

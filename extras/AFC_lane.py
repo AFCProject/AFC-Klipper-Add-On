@@ -1272,35 +1272,50 @@ class AFCLane:
     def purge_tail(self, gcmd: AFCGcmd) -> bool:
         """
         Purge the part of the tail still in the path before this lane is unloaded, since the
-        unit can't retract it. The print pauses when the length left is unknown, poop is off, or
-        the toolhead sensor still sees filament afterwards.
+        unit can't retract it. The poop macro can extrude less than it is asked to, so the tail
+        is measured again after each purge and purged again until none is left. The print pauses
+        when the length left is unknown, `purge_tail` is off so the user can pull the tail out,
+        poop is off, a purge moves no filament, or the toolhead sensor still sees filament
+        afterwards.
 
         :param gcmd: command context the purge macros are run through, if any
         :return bool: True when the tail is out of the path
         """
+        pull_out = not self.unit_obj.purge_tail
         remaining = self.tail_remaining()
-        if (remaining is not None
-            and remaining > 0
-            and self.afc.poop):
+        if remaining is None:
+            return self._tail_not_purged(pull_out, gcmd=gcmd)
+
+        while remaining > 0:
+            if (pull_out
+                or not self.afc.poop):
+                return self._tail_not_purged(pull_out, gcmd=gcmd)
             self.afc.do_poop_kick_wipe(self, self.extruder_obj, purge_length=remaining, gcmd=gcmd)
-        elif (remaining is None
-              or remaining > 0):
-            return self._tail_not_purged(gcmd=gcmd)
+            left = self.tail_remaining()
+            if left >= remaining:
+                return self._tail_not_purged(pull_out, gcmd=gcmd)
+            remaining = left
 
         if (self.tail_sensor_usable()
             and self.get_toolhead_pre_sensor_state()):
-            return self._tail_not_purged(gcmd=gcmd)
+            return self._tail_not_purged(pull_out, gcmd=gcmd)
         return True
 
-    def _tail_not_purged(self, gcmd: AFCGcmd) -> bool:
+    def _tail_not_purged(self, pull_out: bool, gcmd: AFCGcmd) -> bool:
         """
         Report that the tail is still in the path and could not be purged.
 
+        :param pull_out: True when `purge_tail` is off and the user is meant to pull it out
         :param gcmd: command context the pause is run through, if any
         :return bool: always False
         """
-        error_str = ("ran out and its tail is still in the path.\nPlease purge it out or pull "
-                     "it free, then hit resume to continue.")
+        action = "pull it out of the path" if pull_out else "purge it out or pull it free"
+        error_str = (f"ran out and its tail is still in the path.\nPlease {action}, then run "
+                     "UNSET_LANE_LOADED to let AFC know nothing is loaded into the toolhead.")
+        if self.afc.next_lane_load is not None:
+            map_str = self.afc.lanes[self.afc.next_lane_load].current_map
+            error_str += f"\nThen manually load {self.afc.next_lane_load} with {map_str} macro."
+        error_str += "\nOnce that is done hit resume to continue printing."
         self.afc.error.handle_lane_failure(self, error_str, gcmd=gcmd)
         return False
 
