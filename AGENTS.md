@@ -106,10 +106,10 @@
    the wrong literal, which can deadlock on new Kalico. Any method in this
    chain that isn't the callback/event-handler itself and isn't a `cmd_*`
    handler takes `gcmd: AFCGcmd` (the shared type alias defined once in
-   `extras/AFC_utils.py` as `Union[GCodeCommand, Literal["callback",
-   "sub_command", "force_acquire"]]`, imported from there rather than
-   spelled out inline) as a required parameter it only ever passes
-   through, never originates.
+   `lib/src/afc_lib/utils/core.py` as `Union[GCodeCommand, Literal["callback",
+   "sub_command", "force_acquire"]]` and re-exported from `afc_lib.utils`,
+   imported from there rather than spelled out inline) as a required
+   parameter it only ever passes through, never originates.
 - **Keep comments short and succinct** — Keep comments succinct and to the point.
    They should only be used when the code does not adequately explain itself.
 - **Avoid parentheticals in comments and docstrings**: write the aside as its

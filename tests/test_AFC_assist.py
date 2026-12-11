@@ -19,7 +19,7 @@ Covers:
     _get_print_time, _kick_start, set_enable_pin, do_assist_move,
     move_forwards/move_reverse, assist, break_espooler, enable_timer/
     disable_timer, get_spooler_stats, and all cmd_* gcode macros
-  - Module-level import guards around AFC_utils.ERROR_STR and
+  - Module-level import guards around afc_lib.utils.ERROR_STR and
     AFC_stats.AFCStats_var
 """
 
@@ -1991,7 +1991,7 @@ def _exec_afc_assist_with_blocked_dependency(blocked_module_name):
 
 class TestModuleImportGuard:
     """Covers the two module-level `try/except: raise error(...)` guards
-    around AFC_assist.py's imports of AFC_utils.ERROR_STR and
+    around AFC_assist.py's imports of afc_lib.utils.ERROR_STR and
     AFC_stats.AFCStats_var.
 
     AFC_assist.py imports `error` from `configfile` (unlike AFC_buffer.py,
@@ -2002,9 +2002,9 @@ class TestModuleImportGuard:
     def test_afc_utils_import_failure_raises_configfile_error(self):
         from configfile import error as KlipperError
         with pytest.raises(KlipperError) as exc_info:
-            _exec_afc_assist_with_blocked_dependency("extras.AFC_utils")
+            _exec_afc_assist_with_blocked_dependency("afc_lib.utils")
         assert str(exc_info.value).startswith(
-            "Error when trying to import AFC_utils.ERROR_STR")
+            "Error when trying to import afc_lib.utils.ERROR_STR")
 
     def test_afc_stats_import_failure_raises_configfile_error(self):
         from configfile import error as KlipperError
