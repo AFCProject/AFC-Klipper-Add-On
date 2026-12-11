@@ -2708,16 +2708,38 @@ class TestCmdToolUnload_ErrorCounting:
         call is made with the correct argument regardless of obj.testing."""
         obj, _ = self._make_cmd_afc()
         obj.TOOL_UNLOAD.return_value = False
+        obj.leave_purge_chute = MagicMock()
         obj.cmd_TOOL_UNLOAD(self._make_gcmd())
         obj.afc_stats.increase_unload_error_count.assert_called_once_with(obj)
+        obj.leave_purge_chute.assert_not_called()
 
     def test_increase_unload_error_count_not_called_on_unload_success(self):
         """Distinguishes the failure branch from the success branch: no error
         counting happens when TOOL_UNLOAD succeeds."""
         obj, _ = self._make_cmd_afc()
         obj.TOOL_UNLOAD.return_value = True
-        obj.cmd_TOOL_UNLOAD(self._make_gcmd())
+        obj.leave_purge_chute = MagicMock()
+        gcmd = self._make_gcmd()
+        obj.cmd_TOOL_UNLOAD(gcmd)
         obj.afc_stats.increase_unload_error_count.assert_not_called()
+        obj.leave_purge_chute.assert_called_once_with(gcmd=gcmd)
+
+    def test_failed_unload_without_stats_does_not_leave_chute(self):
+        obj, _ = self._make_cmd_afc()
+        obj.TOOL_UNLOAD.return_value = False
+        obj.afc_stats = None
+        obj.leave_purge_chute = MagicMock()
+        obj.cmd_TOOL_UNLOAD(self._make_gcmd())
+        obj.leave_purge_chute.assert_not_called()
+
+    def test_nothing_loaded_means_nothing_unloaded_so_the_chute_is_not_left(self):
+        obj, _ = self._make_cmd_afc()
+        obj.TOOL_UNLOAD.return_value = True
+        obj.function.get_current_lane.return_value = None
+        obj.leave_purge_chute = MagicMock()
+        obj.cmd_TOOL_UNLOAD(self._make_gcmd())
+        obj.TOOL_UNLOAD.assert_called_once()
+        obj.leave_purge_chute.assert_not_called()
 
 
 class TestCmdToolUnload_Guards:
@@ -2773,6 +2795,56 @@ class TestCmdToolUnload_Guards:
         assert obj.logger.messages == [("info", "lane_missing Unknown")]
         obj.TOOL_UNLOAD.assert_not_called()
         obj.spool.set_active_spool.assert_not_called()
+
+
+# leave_purge_chute
+
+class TestLeavePurgeChute:
+    def _make(self, park_vars=None, global_vars=None):
+        from tests.conftest import MockConfig, MockLogger, MockPrinter
+        printer = MockPrinter()
+        if park_vars is not None:
+            printer._objects["gcode_macro _AFC_PARK_VARS"] = MagicMock(variables=park_vars)
+        if global_vars is not None:
+            printer._objects["gcode_macro _AFC_GLOBAL_VARS"] = MagicMock(variables=global_vars)
+        obj = afc(MockConfig(name="AFC", printer=printer))
+        obj.logger = MockLogger()
+        obj.run_script = MagicMock()
+        return obj
+
+    def test_moves_y_at_configured_travel_speed(self):
+        obj = self._make(park_vars={"leave_chute": True, "safe_loc_y": 200},
+                         global_vars={"travel_speed": 150})
+        obj.leave_purge_chute(gcmd="callback")
+        obj.run_script.assert_called_once_with(
+            "G90\nAFC_DISABLE_SKEW\nG1 Y200 F9000\nAFC_ENABLE_SKEW", gcmd="callback")
+        assert obj.logger.messages == []
+
+    @pytest.mark.parametrize("global_vars", [None, {}])
+    def test_default_travel_speed(self, global_vars):
+        obj = self._make(park_vars={"leave_chute": True, "safe_loc_y": 200},
+                         global_vars=global_vars)
+        obj.leave_purge_chute(gcmd="callback")
+        obj.run_script.assert_called_once_with(
+            "G90\nAFC_DISABLE_SKEW\nG1 Y200 F7200\nAFC_ENABLE_SKEW", gcmd="callback")
+
+    def test_zero_safe_loc_y_still_moves(self):
+        obj = self._make(park_vars={"leave_chute": True, "safe_loc_y": 0})
+        obj.leave_purge_chute(gcmd="callback")
+        obj.run_script.assert_called_once_with(
+            "G90\nAFC_DISABLE_SKEW\nG1 Y0 F7200\nAFC_ENABLE_SKEW", gcmd="callback")
+
+    @pytest.mark.parametrize("park_vars", [
+        None,
+        {"safe_loc_y": 200},
+        {"leave_chute": False, "safe_loc_y": 200},
+        {"leave_chute": True},
+    ])
+    def test_does_not_move(self, park_vars):
+        obj = self._make(park_vars=park_vars)
+        obj.leave_purge_chute(gcmd="callback")
+        obj.run_script.assert_not_called()
+        assert obj.logger.messages == []
 
 
 # ── capture_toolhead_temp ─────────────────────────────────────────────────────

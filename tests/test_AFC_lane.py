@@ -3192,6 +3192,7 @@ class TestPerformPauseRunout:
         lane._perform_pause_runout(MagicMock())
         lane.afc.TOOL_UNLOAD.assert_not_called()
         lane.afc.LANE_UNLOAD.assert_not_called()
+        lane.afc.leave_purge_chute.assert_not_called()
         lane.afc.afc_stats.increase_unload_error_count.assert_not_called()
 
     def test_unload_on_runout_true_and_no_error_ejects_lane(self):
@@ -3206,6 +3207,17 @@ class TestPerformPauseRunout:
         lane.afc.LANE_UNLOAD.assert_called_once_with(lane, gcmd=gcmd)
         lane.afc.afc_stats.increase_unload_error_count.assert_not_called()
 
+    def test_unload_on_runout_leaves_the_chute_between_the_unload_and_the_eject(self):
+        lane = _make_lane_for_pause_runout(unload_on_runout=True)
+        lane.afc.error_state = False
+        lane.afc.TOOL_UNLOAD.return_value = True
+        gcmd = MagicMock()
+        lane._perform_pause_runout(gcmd)
+        lane.afc.leave_purge_chute.assert_called_once_with(gcmd=gcmd)
+        order = [c[0] for c in lane.afc.mock_calls
+                 if c[0] in ("TOOL_UNLOAD", "leave_purge_chute", "LANE_UNLOAD")]
+        assert order == ["TOOL_UNLOAD", "leave_purge_chute", "LANE_UNLOAD"]
+
     def test_unload_on_runout_true_and_error_state_increases_unload_error_count(self):
         """When unload_on_runout is True and TOOL_UNLOAD leaves error_state
         True, LANE_UNLOAD is skipped and the failure is recorded via
@@ -3217,6 +3229,7 @@ class TestPerformPauseRunout:
         lane._perform_pause_runout(gcmd)
         lane.afc.TOOL_UNLOAD.assert_called_once_with(lane, gcmd=gcmd)
         lane.afc.LANE_UNLOAD.assert_not_called()
+        lane.afc.leave_purge_chute.assert_not_called()
         lane.afc.afc_stats.increase_unload_error_count.assert_called_once_with(lane.afc)
 
 # ── cmd_SET_LANE_LOADED ───────────────────────────────────────────────────────

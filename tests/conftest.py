@@ -621,6 +621,7 @@ class MockAFC:
         self.CHANGE_TOOL = MagicMock()
         self.TOOL_LOAD = MagicMock(return_value=True)
         self.TOOL_UNLOAD = MagicMock(return_value=True)
+        self.leave_purge_chute = MagicMock()
         self.restore_pos = MagicMock()
         self._check_extruder_temp = MagicMock(return_value=False)
 

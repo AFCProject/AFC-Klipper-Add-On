@@ -1228,6 +1228,7 @@ class AFCLane:
             # self.gcode.run_script_from_command('PAUSE')
             unloaded = self.afc.TOOL_UNLOAD(self, gcmd=gcmd)
             if unloaded and not self.afc.error_state:
+                self.afc.leave_purge_chute(gcmd=gcmd)
                 self.afc.LANE_UNLOAD(self, gcmd=gcmd)
             else:
                 self.afc.afc_stats.increase_unload_error_count(self.afc)

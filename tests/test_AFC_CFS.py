@@ -4203,6 +4203,7 @@ class TestAfcCFSCmdToolUnload:
         ]
         assert msgs(unit) == [("debug", "CFS lane1: unload reeled back in 12.4s")]
         assert unit._operation_depth == 0
+        unit.afc.leave_purge_chute.assert_called_once_with(gcmd=cmd)
 
     def test_offline_box_connects(self):
         unit, lane = self._unit()
@@ -4255,6 +4256,7 @@ class TestAfcCFSCmdToolUnload:
         self._failed(unit, lane, "unload failed: box did not answer RETRUDE start", gcmd=cmd)
         assert lane._load_state is True
         assert not unit._mark_tool_state.called
+        unit.afc.leave_purge_chute.assert_not_called()
 
     def test_unit_unload_lane(self):
         # AFC's unload hook: the same unload, then the post-unload macro

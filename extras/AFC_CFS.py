@@ -2740,7 +2740,8 @@ class afcCFS(afcUnit):
         AFC_CFS_TOOL_UNLOAD LANE=lane1
         ```
         """
-        self._tool_unload(lane, gcmd=gcmd)
+        if self._tool_unload(lane, gcmd=gcmd):
+            self.afc.leave_purge_chute(gcmd=gcmd)
 
     def unit_unload_lane(self, cur_lane: AFCLane, cur_extruder: Any, *, gcmd: AFCGcmd) -> bool:
         """
