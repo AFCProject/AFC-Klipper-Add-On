@@ -31,13 +31,13 @@ class TestAfcLibRealInstall:
 
         install = subprocess.run(
             [str(python), "-m", "pip", "install", "--disable-pip-version-check", "-e",
-             str(REPO_ROOT / "afc_lib")],
+             str(REPO_ROOT / "lib")],
             capture_output=True, text=True, timeout=120,
         )
         assert install.returncode == 0, install.stdout + install.stderr
 
         check = subprocess.run(
-            [str(python), "-c", "import afc_klipper_lib; print(afc_klipper_lib.__version__)"],
+            [str(python), "-c", "import afc_lib; print(afc_lib.__version__)"],
             capture_output=True, text=True, timeout=30,
         )
         assert check.returncode == 0, check.stdout + check.stderr

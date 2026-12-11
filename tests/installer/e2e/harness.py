@@ -19,7 +19,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 COPY_ITEMS = ["install-afc.sh", "update-afc.sh", "include", "config", "templates", "extras",
-              "installer", "afc_lib"]
+              "installer", "lib"]
 IDLE = json.dumps({"result": {"status": {"idle_timeout": {"state": "Idle"}}}})
 PRINTING = json.dumps({"result": {"status": {"idle_timeout": {"state": "Printing"}}}})
 
