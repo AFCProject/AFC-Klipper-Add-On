@@ -14,15 +14,17 @@ import re
 
 from configfile import error
 
-try: from extras.AFC_utils import natural_sort_key
-except: raise error("Error when trying to import AFC_utils.natural_sort_key\n{trace}".format(trace=traceback.format_exc()))
+try: from afc_lib.utils import natural_sort_key
+except: raise error(
+    "Error when trying to import afc_lib.utils.natural_sort_key\n{trace}".format(
+        trace=traceback.format_exc()))
 
 try: from extras.AFC_respond import AFCprompt
 except: raise error("Error when trying to import AFC_respond.AFCprompt\n{trace}".format(trace=traceback.format_exc()))
 
 if TYPE_CHECKING:
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from configfile import ConfigWrapper
     from extras.AFC import afc
     from extras.AFC_lane import AFCLane

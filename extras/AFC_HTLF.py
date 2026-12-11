@@ -11,10 +11,10 @@ from configparser import Error as config_error
 
 from typing import TYPE_CHECKING, Optional
 
-try: from extras.AFC_utils import ERROR_STR
+try: from afc_lib.utils import ERROR_STR
 except:
     trace=traceback.format_exc()
-    err_str = f"Error when trying to import AFC_utils.ERROR_STR\n{trace}"
+    err_str = f"Error when trying to import afc_lib.utils.ERROR_STR\n{trace}"
     raise config_error(err_str)
 
 try: from extras.AFC_lane import AFCLaneState, MoveDirection, AFCLane
@@ -23,13 +23,14 @@ except: raise config_error(ERROR_STR.format(import_lib="AFC_lane", trace=traceba
 try: from extras.AFC_BoxTurtle import afcBoxTurtle
 except: raise config_error(ERROR_STR.format(import_lib="AFC_BoxTurtle", trace=traceback.format_exc()))
 
-try: from extras.AFC_utils import add_filament_switch
-except: raise config_error(ERROR_STR.format(import_lib="AFC_utils", trace=traceback.format_exc()))
+try: from afc_lib.sensors import add_filament_switch
+except: raise config_error(
+    ERROR_STR.format(import_lib="afc_lib.sensors", trace=traceback.format_exc()))
 
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from mcu import MCU_endstop
     from extras.AFC_stepper import AFCExtruderStepper
 

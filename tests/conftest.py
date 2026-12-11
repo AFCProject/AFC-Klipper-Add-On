@@ -651,7 +651,7 @@ class MockPrinter:
         # Real Klipper keeps a single objects dict backing both attribute
         # names; alias them so writes through either name (lookup_object's
         # cache vs. code that reaches into printer.objects directly, like
-        # AFC_utils.add_filament_switch) are visible from the other.
+        # afc_lib.sensors.add_filament_switch) are visible from the other.
         self.objects: dict = self._objects
         self._event_handlers: dict = {}
     

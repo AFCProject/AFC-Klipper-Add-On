@@ -11,10 +11,10 @@ from configparser import Error as config_error
 
 from typing import TYPE_CHECKING
 
-try: from extras.AFC_utils import ERROR_STR
+try: from afc_lib.utils import ERROR_STR
 except:
     trace=traceback.format_exc()
-    err_str = f"Error when trying to import AFC_utils.ERROR_STR\n{trace}"
+    err_str = f"Error when trying to import afc_lib.utils.ERROR_STR\n{trace}"
     raise config_error(err_str)
 
 try: from extras.AFC_lane import MoveDirection, SpeedMode, AssistActive
@@ -31,7 +31,7 @@ except:
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from extras.AFC_lane import AFCLane, AFCMoveWarning
 
 class AFC_Claymore(AFC_vivid):

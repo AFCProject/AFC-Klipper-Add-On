@@ -10,18 +10,21 @@ import traceback
 from configparser import Error as config_error
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
-try: from extras.AFC_utils import ERROR_STR
-except: raise config_error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
+try: from afc_lib.utils import ERROR_STR
+except: raise config_error(
+    "Error when trying to import afc_lib.utils.ERROR_STR\n{trace}".format(
+        trace=traceback.format_exc()))
 
-try: from extras.AFC_utils import add_filament_switch
-except: raise config_error(ERROR_STR.format(import_lib="AFC_utils", trace=traceback.format_exc()))
+try: from afc_lib.sensors import add_filament_switch
+except: raise config_error(
+    ERROR_STR.format(import_lib="afc_lib.sensors", trace=traceback.format_exc()))
 
 try: from extras.AFC_unit import SENSORLESS_UNITS
 except: raise config_error(ERROR_STR.format(import_lib="AFC_unit", trace=traceback.format_exc()))
 
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from klippy import Printer
     from extras.AFC import afc
     from extras.AFC_lane import AFCLane

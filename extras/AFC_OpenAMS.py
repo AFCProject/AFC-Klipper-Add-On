@@ -28,19 +28,20 @@ from typing import Any, Callable, Dict, Optional, Tuple, TYPE_CHECKING
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd, AFC_logger
     from klippy import Printer
     from reactor import SelectReactor as Reactor
     from extras.AFC_lane import AFCLane, SpeedMode
     from extras.AFC_extruder import AFCExtruder
     from extras.AFC_hub import afc_hub
     from extras.AFC_OAMS import AFC_OAMS
-    from afc_lib.logger import AFC_logger
     from extras.AFC_buffer import AFCFPSBuffer
     from kinematics.extruder import PrinterExtruder
 
-try: from extras.AFC_utils import ERROR_STR
-except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
+try: from afc_lib.utils import ERROR_STR
+except: raise error(
+    "Error when trying to import afc_lib.utils.ERROR_STR\n{trace}".format(
+        trace=traceback.format_exc()))
 
 try: from extras.AFC_lane import AFCLaneState
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))

@@ -16,8 +16,10 @@ if TYPE_CHECKING:
     from extras.AFC import afc
 
 from configfile import error
-try: from extras.AFC_utils import ERROR_STR
-except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
+try: from afc_lib.utils import ERROR_STR
+except: raise error(
+    "Error when trying to import afc_lib.utils.ERROR_STR\n{trace}".format(
+        trace=traceback.format_exc()))
 
 try: from extras.AFC_stats import AFCStats_var
 except: raise error(ERROR_STR.format(import_lib="AFC_stats", trace=traceback.format_exc()))

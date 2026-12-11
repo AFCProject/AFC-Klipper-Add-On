@@ -888,14 +888,12 @@ def _exec_afc_htlf_with_missing_attr(real_module_name, missing_attr_name):
     `real_module_name`, to exercise a guard whose `except:` can't be reached
     by blocking the whole dependency module.
 
-    AFC_HTLF.py has two separate guards that both import from
-    extras.AFC_utils (ERROR_STR, then add_filament_switch); blocking that
-    module outright always trips the first of the two guards before
-    execution ever reaches the second. This swaps in a proxy that forwards
-    every attribute lookup to the real module except the one being hidden,
-    which raises AttributeError -- exactly what `from module import name`
-    converts into ImportError when the name is genuinely missing from an
-    otherwise-importable module.
+    AFC_HTLF.py has a guard that imports add_filament_switch from
+    afc_lib.sensors. This swaps in a proxy that forwards every
+    attribute lookup to the real module except the one being hidden, which
+    raises AttributeError -- exactly what `from module import name` converts
+    into ImportError when the name is genuinely missing from an otherwise-
+    importable module.
     """
     import extras.AFC_HTLF as real_module
     real_dep_module = sys.modules[real_module_name]
@@ -925,12 +923,13 @@ class TestModuleImportGuards:
     guards in AFC_HTLF.py, one per dependency import."""
 
     def test_afc_utils_error_str_import_failure_raises_configparser_error(self):
-        """The very first guard imports ERROR_STR itself from AFC_utils, so
-        it can't use ERROR_STR.format(...) in its own except clause."""
+        """The very first guard imports ERROR_STR itself from
+        afc_lib.utils, so it can't use ERROR_STR.format(...) in its
+        own except clause."""
         with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_htlf_with_blocked_dependency("extras.AFC_utils")
+            _exec_afc_htlf_with_blocked_dependency("afc_lib.utils")
         assert str(exc_info.value).startswith(
-            "Error when trying to import AFC_utils.ERROR_STR"
+            "Error when trying to import afc_lib.utils.ERROR_STR"
         )
 
     def test_afc_lane_import_failure_raises_configparser_error(self):
@@ -948,13 +947,13 @@ class TestModuleImportGuards:
         )
 
     def test_afc_utils_add_filament_switch_import_failure_raises_configparser_error(self):
-        """The fourth guard imports add_filament_switch from the same
-        AFC_utils module as the first guard's ERROR_STR, so it needs a
-        specific missing attribute rather than the whole module blocked."""
+        """The fourth guard imports add_filament_switch from
+        afc_lib.sensors, so it needs a specific missing attribute
+        rather than the whole module blocked."""
         with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_htlf_with_missing_attr("extras.AFC_utils", "add_filament_switch")
+            _exec_afc_htlf_with_missing_attr("afc_lib.sensors", "add_filament_switch")
         assert str(exc_info.value).startswith(
-            "Error trying to import AFC_utils, please rerun install-afc.sh"
+            "Error trying to import afc_lib.sensors, please rerun install-afc.sh"
         )
 
 

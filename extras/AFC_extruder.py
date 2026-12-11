@@ -24,21 +24,25 @@ if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from kinematics.extruder import PrinterExtruder
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from toolhead import ToolHead
     from extras.heaters import Heater
     from extras.AFC import afc
     from extras.AFC_Toolchanger import AfcToolchanger
     from extras.AFC_functions import afcFunction
-    from extras.AFC_utils import AFC_moonraker
+    from afc_lib.moonraker import AFC_moonraker
     from extras.AFC_lane import AFCLane
     from extras.filament_switch_sensor import SwitchSensor
 
-try: from extras.AFC_utils import ERROR_STR
-except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
+try: from afc_lib.utils import ERROR_STR
+except: raise error(
+    "Error when trying to import afc_lib.utils.ERROR_STR\n{trace}".format(
+        trace=traceback.format_exc()))
 
-try: from extras.AFC_utils import add_filament_switch, VirtualFilamentSensor, PollingEndstopWrapper
-except: raise error(ERROR_STR.format(import_lib="AFC_utils", trace=traceback.format_exc()))
+try: from afc_lib.sensors import (add_filament_switch, VirtualFilamentSensor,
+                                          PollingEndstopWrapper)
+except: raise error(
+    ERROR_STR.format(import_lib="afc_lib.sensors", trace=traceback.format_exc()))
 
 try: from extras.AFC_lane import AFCLane, AFCU1Lane
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))

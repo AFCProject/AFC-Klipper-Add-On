@@ -1,0 +1,8 @@
+{
+  "include": ["extras"],
+  "exclude": ["klipper", "kalico"],
+  "stubPath": "./klipper_stubs",
+  "typeCheckingMode": "standard",
+  "reportMissingTypeStubs": true,
+  "reportMissingModuleSource": false
+}

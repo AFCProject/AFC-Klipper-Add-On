@@ -607,21 +607,22 @@ def _blocked_import(blocked_module: str):
 class TestImportFailures:
     """Verify that each module-level try/except guard raises with the right message."""
 
-    # ── extras.AFC_utils ─────────────────────────────────────────────────────
+    # ── afc_lib.utils ────────────────────────────────────────────────
 
     def test_missing_afc_utils_raises_config_error(self):
-        """Blocking extras.AFC_utils must raise configparser.Error."""
-        with _blocked_import("extras.AFC_utils"):
+        """Blocking afc_lib.utils must raise configparser.Error."""
+        with _blocked_import("afc_lib.utils"):
             pass
 
     def test_missing_afc_utils_error_message_references_module(self):
-        """The AFC_utils error message must name AFC_utils.ERROR_STR."""
-        with _blocked_import("extras.AFC_utils") as exc_info:
-            assert "AFC_utils.ERROR_STR" in str(exc_info.value)
+        """The afc_lib.utils error message must name
+        afc_lib.utils.ERROR_STR."""
+        with _blocked_import("afc_lib.utils") as exc_info:
+            assert "afc_lib.utils.ERROR_STR" in str(exc_info.value)
 
     def test_missing_afc_utils_error_includes_traceback(self):
-        """The AFC_utils error message must embed traceback text."""
-        with _blocked_import("extras.AFC_utils") as exc_info:
+        """The afc_lib.utils error message must embed traceback text."""
+        with _blocked_import("afc_lib.utils") as exc_info:
             msg = str(exc_info.value)
             assert any(kw in msg for kw in ("Traceback", "ModuleNotFoundError", "ImportError"))
 

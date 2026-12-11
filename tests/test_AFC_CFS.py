@@ -4920,8 +4920,9 @@ def _exec_with_blocked_dependency(blocked: str) -> None:
 class TestModuleImportGuards:
     def test_afc_utils(self):
         with pytest.raises(P.CONFIG_ERROR) as e:
-            _exec_with_blocked_dependency("extras.AFC_utils")
-        assert str(e.value).startswith("Error when trying to import AFC_utils.ERROR_STR")
+            _exec_with_blocked_dependency("afc_lib.utils")
+        assert str(e.value).startswith(
+            "Error when trying to import afc_lib.utils.ERROR_STR")
 
     @pytest.mark.parametrize("module", ["AFC_unit", "AFC_lane", "AFC_respond"])
     def test_afc_modules(self, module):

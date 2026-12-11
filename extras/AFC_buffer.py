@@ -24,13 +24,20 @@ if TYPE_CHECKING:
     from extras.AFC_lane import AFCLane
     from extras.AFC_stepper import AFCExtruderStepper
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from configfile import ConfigWrapper
     from mcu import MCU_adc
 
-try: from extras.AFC_utils import (add_filament_switch, VirtualFilamentSensor,
-                                  PollingEndstopWrapper, get_led_color)
-except: raise error("Error when trying to import AFC_utils.add_filament_switch\n{trace}".format(trace=traceback.format_exc()))
+try: from afc_lib.sensors import (add_filament_switch, VirtualFilamentSensor,
+                                         PollingEndstopWrapper)
+except: raise error(
+    "Error when trying to import afc_lib.sensors.add_filament_switch\n{trace}".format(
+        trace=traceback.format_exc()))
+
+try: from afc_lib.utils import get_led_color
+except: raise error(
+    "Error when trying to import afc_lib.utils.get_led_color\n{trace}".format(
+        trace=traceback.format_exc()))
 
 TRAILING_STATE_NAME = "Trailing"
 ADVANCING_STATE_NAME = "Advancing"
