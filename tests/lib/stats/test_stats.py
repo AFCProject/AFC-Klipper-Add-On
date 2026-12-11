@@ -1,5 +1,5 @@
 """
-Unit tests for extras/AFC_stats.py
+Unit tests for lib/src/afc_lib/stats/stats.py
 
 Covers:
   - AFCStats_var: init, value retrieval, increment, reset, average_time,
@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from extras.AFC import afc
-from extras.AFC_stats import AFCStats_var, AFCStats
+from afc_lib.stats import AFCStats_var, AFCStats
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -912,11 +912,11 @@ class TestAFCStatsPrintStats:
 # ═════════════════════════════════════════════════════════════════════════
 
 def _exec_afc_stats_with_blocked_dependency(blocked_module_name):
-    """Execute a throw-away copy of extras/AFC_stats.py's module-level code
+    """Execute a throw-away copy of afc_lib/stats/stats.py's module-level code
     with `blocked_module_name` forced to fail import, to exercise the file's
     top-level ``try: from X import Y / except: raise error(...)`` guard.
 
-    This never touches the real, already-imported ``extras.AFC_stats``
+    This never touches the real, already-imported ``afc_lib.stats.stats``
     module that the rest of this test suite depends on: the copy is loaded
     under a throwaway module name and discarded afterward, whether or not it
     raises. Blocking an import via ``sys.modules[name] = None`` is a standard
@@ -929,8 +929,8 @@ def _exec_afc_stats_with_blocked_dependency(blocked_module_name):
     producing new, distinct class objects that no longer match what other
     test files already imported and bound references to.
     """
-    import extras.AFC_stats as real_module
-    fresh_name = "extras.AFC_stats_import_guard_probe"
+    import afc_lib.stats.stats as real_module
+    fresh_name = "afc_lib.stats.stats_import_guard_probe"
     original_blocked_module = sys.modules.get(blocked_module_name)
     sys.modules[blocked_module_name] = None
     try:
@@ -950,7 +950,7 @@ def _exec_afc_stats_with_blocked_dependency(blocked_module_name):
 
 class TestModuleImportGuard:
     """Covers the single module-level `try/except: raise error(...)` guard
-    in AFC_stats.py, around its import of afc_lib.utils.check_and_return."""
+    in afc_lib/stats/stats.py, around its import of afc_lib.utils.check_and_return."""
 
     def test_afc_utils_import_failure_raises_configparser_error(self):
         with pytest.raises(configparser.Error) as exc_info:

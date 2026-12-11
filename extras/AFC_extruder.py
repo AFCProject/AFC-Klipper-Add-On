@@ -48,8 +48,8 @@ except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.form
 try: from extras.AFC import AFCLaneState, State
 except: raise error(ERROR_STR.format(import_lib="AFC", trace=traceback.format_exc()))
 
-try: from extras.AFC_stats import AFCStats_var
-except: raise error(ERROR_STR.format(import_lib="AFC_stats", trace=traceback.format_exc()))
+try: from afc_lib.stats import AFCStats_var
+except: raise error(ERROR_STR.format(import_lib="afc_lib.stats", trace=traceback.format_exc()))
 
 try: from extras.AFC_stepper import TrapqAppendWrapper, _alloc_x_stepper_kinematics
 except: raise error(ERROR_STR.format(import_lib="AFC_stepper", trace=traceback.format_exc()))
