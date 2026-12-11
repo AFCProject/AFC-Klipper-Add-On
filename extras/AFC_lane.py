@@ -1980,13 +1980,15 @@ class AFCLane:
             return False
         return self.status in (AFCLaneState.TOOLED, AFCLaneState.LOADED)
 
-    def handle_toolhead_runout(self, gcmd: AFCGcmd, sensor=None):
+    def handle_toolhead_runout(self, gcmd: AFCGcmd, sensor: Optional[str] = None, *,
+                               consult_unit: bool = True) -> None:
         """
         Handles runout detection at the toolhead sensor.
         If all upstream sensors (prep, load, hub) still detect filament, this indicates a break or jam at the toolhead.
         Otherwise, triggers normal runout handling logic. Only triggers during normal printing states and when printing.
         :param gcmd: command context this runout was triggered through
         :param sensor: Optional name of the triggering sensor for user notification.
+        :param consult_unit: Whether the unit may handle the sensor event before generic runout logic.
         """
         # Only trigger runout logic if in a normal printing state, printer is actively printing
         # and toolhead is on shuttle for toolchangers
@@ -1994,6 +1996,11 @@ class AFCLane:
                 and self.afc.function.is_printing()
                 and self.extruder_obj.on_shuttle())):
             return
+
+        if consult_unit:
+            unit_handler = getattr(self.unit_obj, "handle_toolhead_runout", None)
+            if unit_handler is not None and unit_handler(self, sensor, gcmd=gcmd) is True:
+                return
 
         # Check upstream sensors: prep, load, hub
         prep_ok = self.prep_state

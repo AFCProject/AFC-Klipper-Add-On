@@ -1453,6 +1453,10 @@ class afcCFS(afcUnit):
         self._offline_warned = False     # an "offline" warning is showing; say when it's back
         # Per lane: last slot presence seen (None = unknown) and the last load report
         self.present_last: Dict[str, Optional[bool]] = {}
+        self._runout_pending: Set[str] = set()
+        self._runout_swapping: Set[str] = set()
+        self._runout_loading: Set[str] = set()
+        self._runout_debouncing: Set[str] = set()
         self.load_reports: Dict[str, Dict[str, Any]] = {}
         # RFID: last tag read per lane, lanes waiting for a read, read in progress
         self.lane_tags: Dict[str, Optional[Dict[str, Any]]] = {}
@@ -2253,6 +2257,8 @@ class afcCFS(afcUnit):
         :param gcmd: command context the led macros/runout handling are run through
         """
         if present == self.present_last.get(lane.name):
+            if not present:
+                self._finish_pending_runout(lane, gcmd=gcmd)
             return
         previous = self.present_last.get(lane.name)
         self.present_last[lane.name] = present
@@ -2275,6 +2281,7 @@ class afcCFS(afcUnit):
             return
 
         if present:
+            self._runout_pending.discard(lane.name)
             self.logger.debug(f"CFS {lane.name}: spool detected in slot {slot}")
             if lane.status not in (AFCLaneState.LOADED, AFCLaneState.TOOLED,
                                    AFCLaneState.TOOL_LOADED):
@@ -2287,13 +2294,87 @@ class afcCFS(afcUnit):
                 and self.afc.function.is_printing()):
                 self._lane_trace(lane, "runout", runout_lane=lane.runout_lane)
                 if lane.runout_lane is not None:
-                    # The tail is still in the path; let AFC's infinite spool decide.
-                    lane._perform_infinite_runout(gcmd=gcmd)
+                    self._runout_pending.add(lane.name)
+                    self._lane_trace(lane, "runout_pending", runout_lane=lane.runout_lane)
+                    self._finish_pending_runout(lane, gcmd=gcmd)
                 else:
                     lane._perform_pause_runout(gcmd=gcmd)
             elif not lane.tool_loaded:
                 lane.set_unloaded(gcmd=gcmd)
         self.afc.save_vars()
+
+    def _finish_pending_runout(self, lane: AFCLane, *, gcmd: AFCGcmd) -> None:
+        if lane.name not in self._runout_pending:
+            return
+        if not lane.tool_loaded:
+            self._runout_pending.discard(lane.name)
+            return
+        if (not self.afc.function.is_printing()
+            or self.afc.error_state
+            or self.afc.in_toolchange
+            or self._toolhead_sensor(lane)):
+            return
+
+        # Claim the runout before CHANGE_TOOL yields to the reactor.
+        self._runout_pending.remove(lane.name)
+        if lane.runout_lane is None:
+            lane._perform_pause_runout(gcmd=gcmd)
+            return
+        self._runout_swapping.add(lane.name)
+        target = self.afc.lanes.get(lane.runout_lane)
+        target_unit = target.unit_obj if target is not None else None
+        behind_tail = (isinstance(target_unit, afcCFS)
+                       and target.extruder_obj is lane.extruder_obj)
+        if behind_tail:
+            target_unit._runout_loading.add(target.name)
+        try:
+            lane._perform_infinite_runout(gcmd=gcmd)
+        finally:
+            self._runout_swapping.discard(lane.name)
+            if behind_tail:
+                target_unit._runout_loading.discard(target.name)
+
+    def handle_toolhead_runout(self, lane: AFCLane, sensor: Optional[str], *,
+                               gcmd: AFCGcmd) -> bool:
+        """
+        Coordinate the tool-start event with confirmation of an empty CFS slot.
+
+        :param lane: lane associated with the toolhead sensor
+        :param sensor: name of the sensor that reported runout
+        :param gcmd: command context for the runout
+        :return bool: whether the unit consumed the event
+        """
+        if sensor != "tool_start":
+            return False
+        if lane.name in self._runout_pending:
+            self._finish_pending_runout(lane, gcmd=gcmd)
+            return True
+        if (not lane.tool_loaded
+            or lane.runout_lane is None
+            or self.present_last.get(lane.name) is not True
+            or self._presence_reading is None
+            or self._presence_reading & P.slot_bit(lane.index)):
+            return False
+
+        # One empty sample is already in flight. Give the normal poll a
+        # bounded chance to confirm it before treating this as a toolhead jam.
+        if lane.name not in self._runout_debouncing:
+            self._runout_debouncing.add(lane.name)
+
+            def recheck(eventtime: float) -> None:
+                """Fall back to generic runout handling if the slot removal was not confirmed.
+
+                :param eventtime: reactor callback time
+                """
+                self._runout_debouncing.discard(lane.name)
+                if (lane.tool_loaded
+                    and not self.afc.error_state
+                    and not self._toolhead_sensor(lane)):
+                    lane.handle_toolhead_runout(gcmd=gcmd, sensor=sensor, consult_unit=False)
+
+            self.reactor.register_callback(
+                recheck, self.reactor.monotonic() + 2 * self.poll_interval)
+        return True
 
     # Tool load
 
@@ -2580,7 +2661,10 @@ class afcCFS(afcUnit):
         tool_stn_push = 0.0
         if (remaining > 0
             and not load_to_gears):
-            self.afc.move_e_pos(remaining, lane.extruder_obj.tool_load_speed,
+            speed = lane.extruder_obj.tool_load_speed
+            if lane.name in self._runout_loading:
+                speed = min(speed, self.prime1_speed / 60.0)
+            self.afc.move_e_pos(remaining, speed,
                                 "CFS tool_stn", wait_tool=True)
             tool_stn_push = remaining
         lane._load_state = True          # our filament now occupies the shared path
@@ -2776,6 +2860,19 @@ class afcCFS(afcUnit):
         lane.select_lane(gcmd=gcmd)
         self.afc._check_extruder_temp(lane)
         lane.disable_buffer()
+
+        if lane.name in self._runout_pending or lane.name in self._runout_swapping:
+            if self._toolhead_sensor(lane):
+                self._lane_fail(lane, "runout tail is still in the toolhead", gcmd=gcmd)
+                return False
+            self._runout_pending.discard(lane.name)
+            if self.afc.park and self.afc.park_cmd:
+                self.afc.run_script(
+                    f"{self.afc.park_cmd} EXTRUDER={lane.extruder_obj.name}", gcmd=gcmd)
+            lane._load_state = False
+            self._mark_tool_state(lane, loaded=False, gcmd=gcmd)
+            self._lane_trace(lane, "runout_tail_cleared")
+            return True
 
         if (not self.online
             and not self.connect()):
@@ -3169,6 +3266,9 @@ class afcCFS(afcUnit):
         :param lane: lane to act on
         :param gcmd: command context, unused here but accepted for interface parity
         """
+        if lane.name in self._runout_swapping:
+            self._lane_trace(lane, "runout_eject_skipped")
+            return
         ok, detail = self.reel_back(lane)
         log = self.logger.info if ok else self.logger.error
         log(f"CFS {self.name}: eject {lane.name}: {detail}")
