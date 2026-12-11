@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12-10-2026]
+### Changed
+- AFC's logging module now ships as part of a new `afc_lib` package, installed automatically
+  into Klipper's venv on install and update. No config or behavior changes.
+
 ## [12-09-2026]
 ### Fixed
 - Issue where homing is successful but sensors are not reading triggered after homing and end of failing after the retries
@@ -12,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [12-06-2026]
 ### Fixed
 - Fixed issue with toolchanger cartesian moves introduced in klipper(f7e0207c4)
+
 ## [12-05-2026]
 ### Fixed
 - Fixed breaking change from klipper(f7e0207c4)
