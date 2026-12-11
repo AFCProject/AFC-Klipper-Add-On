@@ -40,9 +40,9 @@ ERROR_STR = "Error trying to import {import_lib}, please rerun install-afc.sh sc
 try: from extras.AFC_lane import (
     AFCLaneState, SpeedMode, AssistActive, MoveDirection, AFCMoveWarning
 )
-except: raise error(ERROR_STR.format(import_lib="AFC_logger", trace=traceback.format_exc()))
+except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
 
-try: from extras.AFC_logger import AFC_logger
+try: from afc_klipper_lib.logger import AFC_logger
 except: raise error(ERROR_STR.format(import_lib="AFC_logger", trace=traceback.format_exc()))
 
 try:

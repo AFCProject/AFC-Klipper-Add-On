@@ -64,6 +64,7 @@ class TestParseArgsErrors:
                      moonraker_config_file="/m.conf", moonraker_port="8080",
                      klipper_service="svc")),
             (["-ty", "/venv"], CliArgs(klipper_venv="/venv", test_mode=True)),
+            (["-u"], CliArgs(force_pip_upgrade=True)),
             (["-a/glued", "-n", "1"], CliArgs(moonraker_address="/glued", moonraker_port="1")),
             (["-a", ""], CliArgs(moonraker_address="")),
             (["-b", "one", "-b", "two"], CliArgs(branch="two")),
@@ -88,12 +89,12 @@ class TestParseArgs:
     def test_each_flag_sets_its_own_field(self) -> None:
         args, _, _, _ = parse(
             ["-a", "A", "-k", "K", "-m", "M", "-n", "N", "-s", "S", "-b", "B", "-p", "P",
-             "-y", "Y", "-t"]
+             "-y", "Y", "-t", "-u"]
         )
         assert args == CliArgs(
             moonraker_address="A", klipper_dir="K", moonraker_config_file="M",
             moonraker_port="N", klipper_service="S", branch="B", printer_config_dir="P",
-            klipper_venv="Y", test_mode=True,
+            klipper_venv="Y", test_mode=True, force_pip_upgrade=True,
         )
 
     def test_help_writes_to_the_given_stream_and_exits_zero(self) -> None:
@@ -116,7 +117,7 @@ class TestParseArgs:
 class TestHelpText:
     def test_has_every_option_and_ends_with_a_newline(self) -> None:
         text = help_text("p")
-        for flag in ("-a ", "-k ", "-m ", "-n ", "-s ", "-p ", "-b ", "-y ", "-t ", "-h "):
+        for flag in ("-a ", "-k ", "-m ", "-n ", "-s ", "-p ", "-b ", "-y ", "-t ", "-u ", "-h "):
             assert f"\n  {flag}" in text
         assert text.endswith("[-h] \n")
 
@@ -157,13 +158,14 @@ class TestBuildContext:
         assert (ctx.klipper_service, ctx.branch) == ("klipper", "main")
         assert (ctx.moonraker_address, ctx.moonraker_port) == ("http://localhost", "7125")
         assert ctx.test_mode is False
+        assert ctx.force_pip_upgrade is False
         assert ctx.original_args == []
 
     def test_every_flag_overrides_its_value(self, tmp_path: Path) -> None:
         args = CliArgs(
             moonraker_address="http://mr", klipper_dir="/k", moonraker_config_file="/m.conf",
             moonraker_port="80", klipper_service="svc", branch="dev", printer_config_dir="/pc",
-            klipper_venv="/venv", test_mode=True,
+            klipper_venv="/venv", test_mode=True, force_pip_upgrade=True,
         )
         ctx = build_context(args, tmp_path / "afc", tmp_path, ["-t", "-b", "dev"])
         assert ctx.moonraker_address == "http://mr"
@@ -175,6 +177,7 @@ class TestBuildContext:
         assert ctx.printer_config_dir == Path("/pc")
         assert ctx.klipper_venv == Path("/venv")
         assert ctx.test_mode is True
+        assert ctx.force_pip_upgrade is True
         assert ctx.original_args == ["-t", "-b", "dev"]
 
     def test_the_moonraker_config_follows_the_printer_config_dir(self, tmp_path: Path) -> None:

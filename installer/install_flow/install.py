@@ -29,6 +29,7 @@ from installer.install_flow.snapmaker import (
     comment_gcode_in_fluidd,
     copy_snapmaker_config,
 )
+from installer.platform_core.afc_lib_install import install_afc_lib
 from installer.platform_core.console import NC, RED, Console, Prompter
 from installer.platform_core.context import Context
 from installer.platform_core.klipper_links import exclude_from_klipper_git, link_extensions
@@ -159,6 +160,7 @@ def install_afc(
         comment_gcode_in_fluidd(ctx, console, comment=True)
     else:
         copy_config(ctx, console, prompter)
+    install_afc_lib(ctx, console, runner, euid)
     link_extensions(ctx)
     unit.copy_files(ctx, console, prompter, sel)
     if len(find_printer_extruders(ctx)) > 1:

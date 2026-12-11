@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from extras.AFC_extruder import AFCExtruder
     from extras.AFC_hub import afc_hub
     from extras.AFC_OAMS import AFC_OAMS
-    from extras.AFC_logger import AFC_logger
+    from afc_klipper_lib.logger import AFC_logger
     from extras.AFC_buffer import AFCFPSBuffer
     from kinematics.extruder import PrinterExtruder
 

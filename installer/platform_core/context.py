@@ -47,6 +47,7 @@ class Context:
     gitrepo: str = DEFAULT_GIT_REPO
     git_install: bool = True
     test_mode: bool = False
+    force_pip_upgrade: bool = False
     prior_installation: bool = False
     files_updated_or_installed: bool = False
     is_k1_os: bool = False
@@ -71,6 +72,7 @@ class Context:
         gitrepo: str = DEFAULT_GIT_REPO,
         git_install: bool = True,
         test_mode: bool = False,
+        force_pip_upgrade: bool = False,
         backup_date: Optional[str] = None,
         original_args: Optional[List[str]] = None,
     ) -> Context:
@@ -94,6 +96,7 @@ class Context:
         :param gitrepo: git remote URL
         :param git_install: whether the checkout is a git clone
         :param test_mode: skip git and restart actions (development only)
+        :param force_pip_upgrade: upgrade pip before installing afc_lib (Snapmaker only)
         :param backup_date: timestamp used in backup names, defaults to now
         :param original_args: arguments to re-exec with after a self update
         :return Context: the new context
@@ -113,6 +116,7 @@ class Context:
             gitrepo=gitrepo,
             git_install=git_install,
             test_mode=test_mode,
+            force_pip_upgrade=force_pip_upgrade,
             backup_date=backup_date if backup_date is not None else _timestamp(),
             original_args=list(original_args or []),
             home=base,

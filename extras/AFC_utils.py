@@ -34,7 +34,7 @@ from urllib.error import (
 from typing import TYPE_CHECKING, Optional, Callable, List, Any, Union, Literal
 
 if TYPE_CHECKING:
-    from extras.AFC_logger import AFC_logger
+    from afc_klipper_lib.logger import AFC_logger
     from configfile import ConfigWrapper
     from extras.filament_switch_sensor import SwitchSensor
     from klippy import Printer

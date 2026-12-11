@@ -57,12 +57,15 @@ class TestUpdateAfc:
             ("WARNING", "Updating macros will overwrite any custom changes you have made to "
                         "these macros."),
             ("WARNING", "This includes the brush, cut, kick, park, afc_macros, and poop macros."),
+            ("INFO", "Installing afc_lib into the Klipper venv..."),
         ]
 
     def test_only_a_y_to_the_first_question_asks_the_second(self, tmp_path: Path) -> None:
         ctx = self.setup(tmp_path)
         _text, console, prompter = self.update(ctx, ["maybe"])
-        assert len(prompter.prompts) == 1 and console.messages == []
+        assert len(prompter.prompts) == 1 and console.messages == [
+            ("INFO", "Installing afc_lib into the Klipper venv..."),
+        ]
 
     def test_the_exact_message_texts_and_their_indentation(self, tmp_path: Path) -> None:
         ctx = self.setup(tmp_path)
