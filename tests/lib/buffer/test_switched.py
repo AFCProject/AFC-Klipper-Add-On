@@ -2102,6 +2102,12 @@ class TestModuleImportGuard:
             "Error when trying to import afc_lib.utils.get_led_color")
         assert "Traceback (most recent call last):" in message
 
+    def test_utils_import_failure_raises_configparser_error(self):
+        with pytest.raises(configparser.Error) as exc_info:
+            _exec_switched_with_blocked_dependency("afc_lib.utils")
+        assert str(exc_info.value).startswith(
+            "Error when trying to import afc_lib.utils.get_led_color")
+
 
 class TestAFCBufferLedColorValidation:
     OPTIONS = {
