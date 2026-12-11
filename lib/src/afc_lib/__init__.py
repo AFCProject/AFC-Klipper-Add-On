@@ -7,7 +7,7 @@
 Implementation library for the AFC Klipper Add-On.
 
 Installed editable into Klipper's venv; the thin shim files in `extras/` import
-from here.
+from here, as do pure-helper modules directly.
 """
 
 __version__ = "0.1.0"

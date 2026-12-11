@@ -249,12 +249,12 @@ class TestModuleImportGuards:
     AFC_QuattroBox.py, one per dependency import."""
 
     def test_afc_utils_error_str_import_failure_raises_configparser_error(self) -> None:
-        """The first guard imports ERROR_STR itself from AFC_utils, so it
+        """The first guard imports ERROR_STR itself from afc_lib.utils, so it
         can't use ERROR_STR.format(...) in its own except clause."""
         with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_quattro_box_with_blocked_dependency("extras.AFC_utils")
+            _exec_afc_quattro_box_with_blocked_dependency("afc_lib.utils")
         assert str(exc_info.value).startswith(
-            "Error when trying to import AFC_utils.ERROR_STR"
+            "Error when trying to import afc_lib.utils.ERROR_STR"
         )
 
     def test_afc_night_owl_import_failure_raises_configparser_error(self) -> None:

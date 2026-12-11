@@ -17,7 +17,7 @@ import sys
 import types
 
 from extras.AFC_extruder import AFCExtruderStats, AFCExtruder
-from extras.AFC_utils import PollingEndstopWrapper
+from afc_lib.sensors import PollingEndstopWrapper
 from extras.AFC import State
 from tests.conftest import MockGCodeCommand
 from tests.test_AFC_lane import _make_afc_lane, AFCLaneState

@@ -38,14 +38,15 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, TYPE_CHECKIN
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from gcode import GCodeCommand, GCodeDispatch
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from reactor import SelectReactor as Reactor
     from extras.AFC_lane import AFCLane
     from extras.heaters import PrinterHeaters
 
-try: from extras.AFC_utils import ERROR_STR
+try: from afc_lib.utils import ERROR_STR
 except:
-    error_str = f"Error when trying to import AFC_utils.ERROR_STR\n{traceback.format_exc()}"
+    error_str = (f"Error when trying to import afc_lib.utils.ERROR_STR\n"
+                 f"{traceback.format_exc()}")
     raise error(error_str)
 
 try: from extras.AFC_lane import AFCLaneState

@@ -950,11 +950,11 @@ def _exec_afc_stats_with_blocked_dependency(blocked_module_name):
 
 class TestModuleImportGuard:
     """Covers the single module-level `try/except: raise error(...)` guard
-    in AFC_stats.py, around its import of AFC_utils.check_and_return."""
+    in AFC_stats.py, around its import of afc_lib.utils.check_and_return."""
 
     def test_afc_utils_import_failure_raises_configparser_error(self):
         with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_stats_with_blocked_dependency("extras.AFC_utils")
+            _exec_afc_stats_with_blocked_dependency("afc_lib.utils")
         assert str(exc_info.value).startswith(
-            "Error when trying to import AFC_utils.check_and_return"
+            "Error when trying to import afc_lib.utils.check_and_return"
         )

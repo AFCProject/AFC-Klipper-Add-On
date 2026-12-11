@@ -24,8 +24,8 @@ from extras.AFC_spool import (AFCSpool, MAX_UNATTENDED_MAPPING_CHANGES, load_con
 class TestNaturalSortKeyImportGuard:
     def test_raises_configfile_error_when_import_fails(self):
         """Covers the module-level try/except around importing natural_sort_key
-        from extras.AFC_utils: if that import fails, the module must re-raise
-        as configfile.error rather than a raw ImportError.
+        from afc_lib.utils: if that import fails, the module must
+        re-raise as configfile.error rather than a raw ImportError.
 
         Loads a throwaway copy of the module under a separate name instead of
         reloading extras.AFC_spool in place: reload() mutates the canonical
@@ -37,7 +37,7 @@ class TestNaturalSortKeyImportGuard:
         import importlib.util
         from configfile import error as ConfigFileError
 
-        afc_utils = sys.modules["extras.AFC_utils"]
+        afc_utils = sys.modules["afc_lib.utils"]
         real_natural_sort_key = afc_utils.natural_sort_key
         del afc_utils.natural_sort_key
         try:

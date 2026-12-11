@@ -41,16 +41,17 @@ import configfile
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from extras.AFC_lane import (AFCHomingPoints, AFCLane, AssistActive, MoveDirection,
                                  SpeedMode)
 
 CONFIG_ERROR = getattr(configfile, "error", Exception)
 
 try:
-    from extras.AFC_utils import ERROR_STR
+    from afc_lib.utils import ERROR_STR
 except Exception:
-    error_str = f"Error when trying to import AFC_utils.ERROR_STR\n{traceback.format_exc()}"
+    error_str = (f"Error when trying to import afc_lib.utils.ERROR_STR\n"
+                 f"{traceback.format_exc()}")
     raise CONFIG_ERROR(error_str)
 
 try:
