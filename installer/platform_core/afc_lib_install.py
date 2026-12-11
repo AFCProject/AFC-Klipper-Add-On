@@ -28,6 +28,30 @@ def _run_pip(runner: CommandRunner, argv: List[str], escalate: bool) -> None:
         run_or_exit(runner, argv)
 
 
+def uninstall_afc_lib(
+    ctx: Context, console: Console, runner: CommandRunner, euid: Optional[int] = None
+) -> None:
+    """
+    Uninstall the `afc_lib` package from the Klipper venv with `pip uninstall -y`.
+
+    `pip uninstall` exits 0 even when the package isn't installed, so this is safe to run
+    unconditionally on every uninstall. Escalates with the same `su` logic as
+    `install_afc_lib` for the Snapmaker U1, since the package may have been installed that
+    way in the first place.
+
+    :param ctx: installer context
+    :param console: where the progress message goes
+    :param runner: command runner
+    :param euid: effective user id, defaults to the current process's (Snapmaker only)
+    """
+    console.print_msg("INFO", "Removing afc_lib from the Klipper venv...")
+    python = ctx.klipper_venv / "python"
+    user = os.geteuid() if euid is None else euid
+    escalate = ctx.is_snapmaker and user != 0
+    _run_pip(runner, [str(python), "-m", "pip", "uninstall", "--disable-pip-version-check",
+                      "-y", "afc_lib"], escalate)
+
+
 def install_afc_lib(
     ctx: Context, console: Console, runner: CommandRunner, euid: Optional[int] = None
 ) -> None:
@@ -50,7 +74,7 @@ def install_afc_lib(
     """
     console.print_msg("INFO", "Installing afc_lib into the Klipper venv...")
     python = ctx.klipper_venv / "python"
-    package_dir = ctx.afc_path / "afc_lib"
+    package_dir = ctx.afc_path / "lib"
     user = os.geteuid() if euid is None else euid
     escalate = ctx.is_snapmaker and user != 0
     if ctx.is_snapmaker and ctx.force_pip_upgrade:

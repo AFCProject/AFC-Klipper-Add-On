@@ -42,7 +42,7 @@ try: from extras.AFC_lane import (
 )
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
 
-try: from afc_klipper_lib.logger import AFC_logger
+try: from afc_lib.logger import AFC_logger
 except: raise error(ERROR_STR.format(import_lib="AFC_logger", trace=traceback.format_exc()))
 
 try:

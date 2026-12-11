@@ -10,6 +10,7 @@ from typing import Callable, Optional
 
 from installer.config_editor.includes import manage_include
 from installer.install_flow.snapmaker import comment_gcode_in_fluidd, move_lite_files_back
+from installer.platform_core.afc_lib_install import uninstall_afc_lib
 from installer.platform_core.console import Console
 from installer.platform_core.context import Context
 from installer.platform_core.fsops import backup_afc_config
@@ -32,7 +33,8 @@ def uninstall_afc(
     euid: Optional[int] = None,
 ) -> str:
     """
-    Remove AFC: unlink the extensions, drop the printer.cfg include, back up the config.
+    Remove AFC: unlink the extensions, drop the printer.cfg include, uninstall `afc_lib`
+    from the Klipper venv, back up the config.
 
     The AFC directory is moved to `AFC.backup.<date>`, never deleted. On a Snapmaker the
     original Klipper files come back and the fluidd macros are uncommented. Klipper is
@@ -47,6 +49,7 @@ def uninstall_afc(
     """
     unlink_extensions(ctx, console)
     manage_include(ctx.printer_config_dir / "printer.cfg", "remove")
+    uninstall_afc_lib(ctx, console, runner, euid)
     if ctx.is_snapmaker:
         move_lite_files_back(ctx)
         comment_gcode_in_fluidd(ctx, console, comment=False)

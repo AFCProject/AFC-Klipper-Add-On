@@ -1,5 +1,5 @@
 """
-Unit tests for afc_lib's afc_klipper_lib/logger.py
+Unit tests for the afc_lib package's logger.py
 
 Covers:
   - AFC_logger instantiation (with and without log_file start arg)
@@ -17,7 +17,7 @@ import logging
 from unittest.mock import ANY, MagicMock, patch, call
 import pytest
 
-from afc_klipper_lib.logger import AFC_logger
+from afc_lib.logger import AFC_logger
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -318,7 +318,7 @@ class TestShutdown:
 
 class TestAFCQueueListener:
     def test_queue_listener_init_calls_file_handler_init(self, tmp_path):
-        from afc_klipper_lib.logger import AFC_QueueListener
+        from afc_lib.logger import AFC_QueueListener
         filename = str(tmp_path / "afc_test.log")
         with patch("logging.handlers.TimedRotatingFileHandler.__init__", return_value=None):
             ql = AFC_QueueListener(filename)
@@ -326,7 +326,7 @@ class TestAFCQueueListener:
 
     def test_queue_listener_has_bg_queue_after_init(self, tmp_path):
         import queue as _queue
-        from afc_klipper_lib.logger import AFC_QueueListener
+        from afc_lib.logger import AFC_QueueListener
         filename = str(tmp_path / "afc_test.log")
         with patch("logging.handlers.TimedRotatingFileHandler.__init__", return_value=None):
             ql = AFC_QueueListener(filename)
@@ -337,7 +337,7 @@ class TestAFCQueueListener:
         """When queuelogger has FILE_SIZE (upstream Klipper), the parent is
         constructed with just the filename, no Kalico-style extra arg."""
         import queuelogger as _queuelogger
-        from afc_klipper_lib.logger import AFC_QueueListener
+        from afc_lib.logger import AFC_QueueListener
         filename = str(tmp_path / "afc_test.log")
         with patch.object(_queuelogger, "FILE_SIZE", 100, create=True):
             with patch("queuelogger.QueueListener.__init__", return_value=None) as mock_init:
@@ -347,7 +347,7 @@ class TestAFCQueueListener:
     def test_falls_back_to_single_arg_when_kalico_style_init_raises(self, tmp_path):
         """When queuelogger has no FILE_SIZE (Kalico), the extra rollover arg
         is tried first; if the parent rejects it, retry with just filename."""
-        from afc_klipper_lib.logger import AFC_QueueListener
+        from afc_lib.logger import AFC_QueueListener
 
         def fake_init(self, *args, **kwargs):
             if len(args) >= 2:
@@ -361,14 +361,14 @@ class TestAFCQueueListener:
     def test_calls_timed_rotating_file_handler_init_when_queuelistener_is_subclass(self, tmp_path):
         """When queuelogger.QueueListener is itself a TimedRotatingFileHandler
         subclass, that handler's own __init__ must also run so rollover works."""
-        from afc_klipper_lib.logger import AFC_QueueListener
+        from afc_lib.logger import AFC_QueueListener
 
         class FakeSubclass(logging.handlers.TimedRotatingFileHandler):
             def __init__(self, *args, **kwargs):
                 pass
 
         filename = str(tmp_path / "afc_test.log")
-        with patch("afc_klipper_lib.logger.QueueListener", FakeSubclass):
+        with patch("afc_lib.logger.QueueListener", FakeSubclass):
             with patch("logging.handlers.TimedRotatingFileHandler.__init__",
                        return_value=None) as mock_trfh_init:
                 AFC_QueueListener(filename)
@@ -384,7 +384,7 @@ class TestAFCLoggerInitWithLogFile:
         log_path = str(tmp_path / "klippy.log")
         printer = _make_printer(log_file=log_path)
         afc = _make_afc_obj()
-        with patch("afc_klipper_lib.logger.AFC_QueueListener") as mock_ql_cls:
+        with patch("afc_lib.logger.AFC_QueueListener") as mock_ql_cls:
             instance = MagicMock()
             instance.bg_queue = _queue.Queue()
             mock_ql_cls.return_value = instance
@@ -400,7 +400,7 @@ class TestAFCLoggerInitWithLogFile:
         log_path = str(tmp_path / "klippy.log")
         printer = _make_printer(log_file=log_path)
         afc = _make_afc_obj()
-        with patch("afc_klipper_lib.logger.AFC_QueueListener") as mock_ql_cls:
+        with patch("afc_lib.logger.AFC_QueueListener") as mock_ql_cls:
             instance = MagicMock()
             instance.bg_queue = _queue.Queue()
             mock_ql_cls.return_value = instance
@@ -421,7 +421,7 @@ class TestAFCLoggerInitWithLogFile:
         import logging
         logging.getLogger(logger_name).addHandler(existing_handler)
         try:
-            with patch("afc_klipper_lib.logger.AFC_QueueListener") as mock_ql_cls:
+            with patch("afc_lib.logger.AFC_QueueListener") as mock_ql_cls:
                 lg = AFC_logger(printer, afc)
             # afc_ql should remain None since handler already existed
             assert lg.afc_ql is None

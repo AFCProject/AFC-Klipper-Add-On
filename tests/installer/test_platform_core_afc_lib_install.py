@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-from installer.platform_core.afc_lib_install import install_afc_lib
+from installer.platform_core.afc_lib_install import install_afc_lib, uninstall_afc_lib
 from installer.platform_core.context import Context
 from installer.platform_core.errors import InstallerExit
 from tests.installer.fakes import FakeCommandRunner, PrinterTree, RecordingConsole
@@ -23,7 +23,7 @@ class TestInstallAfcLib:
         install_afc_lib(ctx, console, runner)
 
         python = str(ctx.klipper_venv / "python")
-        package_dir = str(ctx.afc_path / "afc_lib")
+        package_dir = str(ctx.afc_path / "lib")
         assert runner.calls == [
             [python, "-m", "pip", "install", "--disable-pip-version-check", "-e", package_dir]
         ]
@@ -44,7 +44,7 @@ class TestInstallAfcLib:
     ) -> None:
         ctx = make_ctx(printer_tree)
         python = str(ctx.klipper_venv / "python")
-        package_dir = str(ctx.afc_path / "afc_lib")
+        package_dir = str(ctx.afc_path / "lib")
         failing = subprocess.CompletedProcess([], 3, stdout="", stderr="")
         call = (python, "-m", "pip", "install", "--disable-pip-version-check", "-e",
                package_dir)
@@ -67,7 +67,7 @@ class TestInstallAfcLib:
         install_afc_lib(ctx, console, runner, euid=1000)
 
         python = str(ctx.klipper_venv / "python")
-        package_dir = str(ctx.afc_path / "afc_lib")
+        package_dir = str(ctx.afc_path / "lib")
         command = (f"{python} -m pip install --disable-pip-version-check -e {package_dir}")
         assert runner.calls == [["su", "root", "-c", command]]
 
@@ -82,7 +82,7 @@ class TestInstallAfcLib:
         install_afc_lib(ctx, console, runner, euid=0)
 
         python = str(ctx.klipper_venv / "python")
-        package_dir = str(ctx.afc_path / "afc_lib")
+        package_dir = str(ctx.afc_path / "lib")
         assert runner.calls == [
             [python, "-m", "pip", "install", "--disable-pip-version-check", "-e", package_dir]
         ]
@@ -97,7 +97,7 @@ class TestInstallAfcLib:
         install_afc_lib(ctx, console, runner, euid=1000)
 
         python = str(ctx.klipper_venv / "python")
-        package_dir = str(ctx.afc_path / "afc_lib")
+        package_dir = str(ctx.afc_path / "lib")
         assert runner.calls == [
             [python, "-m", "pip", "install", "--disable-pip-version-check", "-e", package_dir]
         ]
@@ -114,7 +114,7 @@ class TestInstallAfcLib:
         install_afc_lib(ctx, console, runner, euid=0)
 
         python = str(ctx.klipper_venv / "python")
-        package_dir = str(ctx.afc_path / "afc_lib")
+        package_dir = str(ctx.afc_path / "lib")
         assert runner.calls == [
             [python, "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", "pip"],
             [python, "-m", "pip", "install", "--disable-pip-version-check", "-e", package_dir],
@@ -136,7 +136,7 @@ class TestInstallAfcLib:
         install_afc_lib(ctx, console, runner, euid=1000)
 
         python = str(ctx.klipper_venv / "python")
-        package_dir = str(ctx.afc_path / "afc_lib")
+        package_dir = str(ctx.afc_path / "lib")
         upgrade = f"{python} -m pip install --disable-pip-version-check --upgrade pip"
         install = f"{python} -m pip install --disable-pip-version-check -e {package_dir}"
         assert runner.calls == [
@@ -155,7 +155,7 @@ class TestInstallAfcLib:
         install_afc_lib(ctx, console, runner, euid=0)
 
         python = str(ctx.klipper_venv / "python")
-        package_dir = str(ctx.afc_path / "afc_lib")
+        package_dir = str(ctx.afc_path / "lib")
         assert runner.calls == [
             [python, "-m", "pip", "install", "--disable-pip-version-check", "-e", package_dir]
         ]
@@ -171,7 +171,7 @@ class TestInstallAfcLib:
         install_afc_lib(ctx, console, runner, euid=0)
 
         python = str(ctx.klipper_venv / "python")
-        package_dir = str(ctx.afc_path / "afc_lib")
+        package_dir = str(ctx.afc_path / "lib")
         assert runner.calls == [
             [python, "-m", "pip", "install", "--disable-pip-version-check", "-e", package_dir]
         ]
@@ -193,3 +193,88 @@ class TestInstallAfcLib:
 
         assert exc.value.code == 5
         assert runner.calls == [list(call)]
+
+
+class TestUninstallAfcLib:
+    def test_runs_pip_uninstall_with_venv_python(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        runner = FakeCommandRunner()
+        console = RecordingConsole()
+
+        uninstall_afc_lib(ctx, console, runner)
+
+        python = str(ctx.klipper_venv / "python")
+        assert runner.calls == [
+            [python, "-m", "pip", "uninstall", "--disable-pip-version-check", "-y", "afc_lib"]
+        ]
+
+    def test_prints_an_info_message_before_running_pip(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        runner = FakeCommandRunner()
+        console = RecordingConsole()
+
+        uninstall_afc_lib(ctx, console, runner)
+
+        assert console.messages == [("INFO", "Removing afc_lib from the Klipper venv...")]
+
+    def test_a_failing_pip_uninstall_exits_with_the_command_status(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        python = str(ctx.klipper_venv / "python")
+        failing = subprocess.CompletedProcess([], 4, stdout="", stderr="")
+        call = (python, "-m", "pip", "uninstall", "--disable-pip-version-check", "-y", "afc_lib")
+        runner = FakeCommandRunner(results={call: failing})
+        console = RecordingConsole()
+
+        with pytest.raises(InstallerExit) as exc:
+            uninstall_afc_lib(ctx, console, runner)
+
+        assert exc.value.code == 4
+
+    def test_escalates_with_su_on_snapmaker_when_not_root(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        ctx.is_snapmaker = True
+        runner = FakeCommandRunner()
+        console = RecordingConsole()
+
+        uninstall_afc_lib(ctx, console, runner, euid=1000)
+
+        python = str(ctx.klipper_venv / "python")
+        command = f"{python} -m pip uninstall --disable-pip-version-check -y afc_lib"
+        assert runner.calls == [["su", "root", "-c", command]]
+
+    def test_does_not_escalate_on_snapmaker_when_already_root(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        ctx.is_snapmaker = True
+        runner = FakeCommandRunner()
+        console = RecordingConsole()
+
+        uninstall_afc_lib(ctx, console, runner, euid=0)
+
+        python = str(ctx.klipper_venv / "python")
+        assert runner.calls == [
+            [python, "-m", "pip", "uninstall", "--disable-pip-version-check", "-y", "afc_lib"]
+        ]
+
+    def test_does_not_escalate_off_snapmaker_even_when_not_root(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        runner = FakeCommandRunner()
+        console = RecordingConsole()
+
+        uninstall_afc_lib(ctx, console, runner, euid=1000)
+
+        python = str(ctx.klipper_venv / "python")
+        assert runner.calls == [
+            [python, "-m", "pip", "uninstall", "--disable-pip-version-check", "-y", "afc_lib"]
+        ]

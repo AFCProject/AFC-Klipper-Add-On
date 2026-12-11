@@ -15,7 +15,7 @@ except: raise error("Error when trying to import AFC_utils.check_and_return\n{tr
 
 if TYPE_CHECKING:
     from extras.AFC_utils import AFC_moonraker
-    from afc_klipper_lib.logger import AFC_logger
+    from afc_lib.logger import AFC_logger
     from extras.AFC import afc
 
 class AFCStats_var:
