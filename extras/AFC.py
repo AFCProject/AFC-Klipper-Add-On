@@ -2177,7 +2177,8 @@ class afc:
         global_vars = self.printer.lookup_object('gcode_macro _AFC_GLOBAL_VARS', None)
         travel_speed = global_vars.variables.get('travel_speed', 120) if global_vars else 120
         safe_loc_y = park_vars.variables['safe_loc_y']
-        self.run_script(f"G90\nG1 Y{safe_loc_y} F{travel_speed * 60}", gcmd=gcmd)
+        self.run_script(f"G90\nAFC_DISABLE_SKEW\nG1 Y{safe_loc_y} F{travel_speed * 60}\n"
+                        "AFC_ENABLE_SKEW", gcmd=gcmd)
 
     cmd_TOOL_UNLOAD_help = "Unload from tool head"
     def cmd_TOOL_UNLOAD(self, gcmd: GCodeCommand) -> Optional[bool]:
@@ -2210,12 +2211,13 @@ class afc:
             self.logger.info('{} Unknown'.format(lane))
             return
         cur_lane = self.lanes[lane]
+        was_loaded = self.current is not None
         if not self.TOOL_UNLOAD(cur_lane, gcmd=gcmd):
             # Error happened, reset toolchanges without error count
             # and increase unload error count
             if self.afc_stats is not None:
                 self.afc_stats.increase_unload_error_count(self)
-        else:
+        elif was_loaded:
             self.leave_purge_chute(gcmd=gcmd)
 
         # User manually unloaded spool from toolhead, remove spool from active status

@@ -2732,6 +2732,15 @@ class TestCmdToolUnload_ErrorCounting:
         obj.cmd_TOOL_UNLOAD(self._make_gcmd())
         obj.leave_purge_chute.assert_not_called()
 
+    def test_nothing_loaded_means_nothing_unloaded_so_the_chute_is_not_left(self):
+        obj, _ = self._make_cmd_afc()
+        obj.TOOL_UNLOAD.return_value = True
+        obj.function.get_current_lane.return_value = None
+        obj.leave_purge_chute = MagicMock()
+        obj.cmd_TOOL_UNLOAD(self._make_gcmd())
+        obj.TOOL_UNLOAD.assert_called_once()
+        obj.leave_purge_chute.assert_not_called()
+
 
 class TestCmdToolUnload_Guards:
     """Tests for cmd_TOOL_UNLOAD's early-exit guards: bypass detection, no
@@ -2807,7 +2816,8 @@ class TestLeavePurgeChute:
         obj = self._make(park_vars={"leave_chute": True, "safe_loc_y": 200},
                          global_vars={"travel_speed": 150})
         obj.leave_purge_chute(gcmd="callback")
-        obj.run_script.assert_called_once_with("G90\nG1 Y200 F9000", gcmd="callback")
+        obj.run_script.assert_called_once_with(
+            "G90\nAFC_DISABLE_SKEW\nG1 Y200 F9000\nAFC_ENABLE_SKEW", gcmd="callback")
         assert obj.logger.messages == []
 
     @pytest.mark.parametrize("global_vars", [None, {}])
@@ -2815,12 +2825,14 @@ class TestLeavePurgeChute:
         obj = self._make(park_vars={"leave_chute": True, "safe_loc_y": 200},
                          global_vars=global_vars)
         obj.leave_purge_chute(gcmd="callback")
-        obj.run_script.assert_called_once_with("G90\nG1 Y200 F7200", gcmd="callback")
+        obj.run_script.assert_called_once_with(
+            "G90\nAFC_DISABLE_SKEW\nG1 Y200 F7200\nAFC_ENABLE_SKEW", gcmd="callback")
 
     def test_zero_safe_loc_y_still_moves(self):
         obj = self._make(park_vars={"leave_chute": True, "safe_loc_y": 0})
         obj.leave_purge_chute(gcmd="callback")
-        obj.run_script.assert_called_once_with("G90\nG1 Y0 F7200", gcmd="callback")
+        obj.run_script.assert_called_once_with(
+            "G90\nAFC_DISABLE_SKEW\nG1 Y0 F7200\nAFC_ENABLE_SKEW", gcmd="callback")
 
     @pytest.mark.parametrize("park_vars", [
         None,
