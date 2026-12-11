@@ -237,6 +237,7 @@ class AFCButton:
                 and cur_lane.name == self.lane_id):
                 self.afc.logger.info(f"Unloading {self.lane_id} before ejecting.")
                 if self.afc.TOOL_UNLOAD(self.lane_obj, gcmd="callback"):
+                    self.afc.leave_purge_chute(gcmd="callback")
                     self.afc.LANE_UNLOAD(self.lane_obj, gcmd="callback")
                 else:
                     if self.afc.afc_stats:
@@ -256,6 +257,8 @@ class AFCButton:
                 if not self.afc.TOOL_UNLOAD(cur_lane, gcmd="callback"):
                     if self.afc.afc_stats:
                         self.afc.afc_stats.increase_unload_error_count(self.afc)
+                else:
+                    self.afc.leave_purge_chute(gcmd="callback")
             else:
                 self.afc.logger.info(f"Loading tool to {self.lane_id}.")
                 self.afc.CHANGE_TOOL(self.lane_obj, gcmd="callback")

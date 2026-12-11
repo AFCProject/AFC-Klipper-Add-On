@@ -686,6 +686,7 @@ class TestButtonCallback:
         btn.button_callback(100.3, False)
         btn.afc.TOOL_UNLOAD.assert_called_once_with(cur_lane, gcmd="callback")
         btn.afc.afc_stats.increase_unload_error_count.assert_not_called()
+        btn.afc.leave_purge_chute.assert_called_once_with(gcmd="callback")
         assert btn.afc.logger.messages == [
             ("info", "lane1: Short press detected."),
             ("info", "Unloading tool from lane1."),
@@ -701,6 +702,7 @@ class TestButtonCallback:
         btn.afc.TOOL_UNLOAD = MagicMock(return_value=False)
         btn.button_callback(100.3, False)
         btn.afc.afc_stats.increase_unload_error_count.assert_called_once_with(btn.afc)
+        btn.afc.leave_purge_chute.assert_not_called()
         assert btn.afc.logger.messages == [
             ("info", "lane1: Short press detected."),
             ("info", "Unloading tool from lane1."),
@@ -716,6 +718,7 @@ class TestButtonCallback:
         btn.afc.TOOL_UNLOAD = MagicMock(return_value=False)
         btn.afc.afc_stats = None
         btn.button_callback(100.3, False)
+        btn.afc.leave_purge_chute.assert_not_called()
         assert btn.afc.logger.messages == [
             ("info", "lane1: Short press detected."),
             ("info", "Unloading tool from lane1."),
@@ -798,6 +801,7 @@ class TestButtonCallback:
         btn.afc.TOOL_UNLOAD.assert_called_once()
         btn.afc.LANE_UNLOAD.assert_called_once_with(btn.lane_obj, gcmd="callback")
         btn.afc.afc_stats.increase_unload_error_count.assert_not_called()
+        btn.afc.leave_purge_chute.assert_called_once_with(gcmd="callback")
         assert btn.afc.logger.messages == [
             ("info", "lane1: Long press detected."),
             ("info", "Unloading lane1 before ejecting."),
@@ -815,6 +819,7 @@ class TestButtonCallback:
         btn.button_callback(101.5, False)
         btn.afc.afc_stats.increase_unload_error_count.assert_called_once_with(btn.afc)
         btn.afc.LANE_UNLOAD.assert_not_called()
+        btn.afc.leave_purge_chute.assert_not_called()
         assert btn.afc.logger.messages == [
             ("info", "lane1: Long press detected."),
             ("info", "Unloading lane1 before ejecting."),
@@ -832,6 +837,7 @@ class TestButtonCallback:
         btn.afc.afc_stats = None
         btn.button_callback(101.5, False)
         btn.afc.LANE_UNLOAD.assert_not_called()
+        btn.afc.leave_purge_chute.assert_not_called()
         assert btn.afc.logger.messages == [
             ("info", "lane1: Long press detected."),
             ("info", "Unloading lane1 before ejecting."),
@@ -849,6 +855,7 @@ class TestButtonCallback:
         btn.button_callback(101.5, False)
         btn.afc.LANE_UNLOAD.assert_called_once_with(btn.lane_obj, gcmd="callback")
         btn.afc.TOOL_UNLOAD.assert_not_called()
+        btn.afc.leave_purge_chute.assert_not_called()
         assert btn.afc.logger.messages == [
             ("info", "lane1: Long press detected."),
             ("info", "Ejecting lane1."),

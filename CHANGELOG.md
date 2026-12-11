@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12-08-2026]
+### Added
+- `variable_leave_chute` in `_AFC_PARK_VARS`. When True, the toolhead moves in Y to `safe_loc_y`
+  after a `TOOL_UNLOAD` command or a lane button unload, out of the purge chute.
+
 ## [12-06-2026]
 ### Fixed
 - Fixed issue with toolchanger cartesian moves introduced in klipper(f7e0207c4)
