@@ -6,6 +6,7 @@
 """Link AFC's Python extras into Klipper."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import List, Optional, Set
 
@@ -34,12 +35,34 @@ def _extension_files(ctx: Context) -> List[Path]:
     return sorted(p for p in extras.glob("*.py") if not p.name.endswith("__init__.py"))
 
 
+def _remove_stale_links(ctx: Context, extras_dir: Path) -> None:
+    """
+    Remove dangling symlinks left by a file that moved out of `extras/`.
+
+    A file migrated into `afc_lib` (or otherwise removed from `extras/`) leaves its old
+    symlink in Klipper's extras directory pointing at a path that no longer exists; linking
+    the files currently in `extras/` never touches that leftover, so it would otherwise
+    survive indefinitely.
+
+    :param ctx: installer context
+    :param extras_dir: Klipper's extras directory
+    """
+    afc_extras = ctx.afc_path / "extras"
+    for dest in extras_dir.iterdir():
+        if not dest.is_symlink():
+            continue
+        target = Path(os.readlink(dest))
+        if target.parent == afc_extras and not target.exists():
+            dest.unlink()
+
+
 def link_extensions(ctx: Context) -> Optional[str]:
     """
     Symlink every AFC extension into Klipper's extras directory, replacing old ones.
 
-    The returned "not installed" message is for the caller to keep; it is never shown
-    to the user.
+    Also removes dangling symlinks left behind by a file that used to live in `extras/`
+    and no longer does. The returned "not installed" message is for the caller to keep;
+    it is never shown to the user.
 
     :param ctx: installer context
     :return Optional[str]: a message when the Klipper extras directory is missing
@@ -47,6 +70,7 @@ def link_extensions(ctx: Context) -> Optional[str]:
     extras_dir = ctx.klipper_extra_path
     if not extras_dir.is_dir():
         return "AFC Klipper extensions not installed; Klipper extras directory not found."
+    _remove_stale_links(ctx, extras_dir)
     for source in _extension_files(ctx):
         dest = extras_dir / source.name
         if dest.is_symlink() or dest.exists():

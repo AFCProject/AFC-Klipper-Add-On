@@ -1,3 +1,4 @@
+-e ./afc_lib
 ruff==0.15.2
 configfile==1.2.4
 mypy==1.5.1

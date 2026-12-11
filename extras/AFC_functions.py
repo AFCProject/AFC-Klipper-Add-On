@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Union, Optional, Any, List
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from extras.AFC import afc
-    from extras.AFC_logger import AFC_logger
+    from afc_klipper_lib.logger import AFC_logger
     from extras.AFC_lane import AFCLane
     from extras.AFC_extruder import AFCExtruder
     from extras.AFC_stepper import AFCExtruderStepper

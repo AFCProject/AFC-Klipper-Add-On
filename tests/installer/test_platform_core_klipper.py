@@ -92,6 +92,29 @@ class TestLinkExtensions:
         assert links["AFC.py"] == str(extras / "AFC.py")
         assert links["AFC_lane.py"] == str(extras / "AFC_lane.py")
 
+    def test_removes_a_dangling_link_to_a_file_no_longer_in_extras(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        extras = printer_tree.afc_path / "extras"
+        stale = printer_tree.klipper_extras / "AFC_logger.py"
+        stale.symlink_to(extras / "AFC_logger.py")  # never created in the fixture
+        link_extensions(make_ctx(printer_tree))
+        assert not stale.exists() and not stale.is_symlink()
+
+    def test_keeps_a_link_to_a_file_still_in_extras(self, printer_tree: PrinterTree) -> None:
+        ctx = make_ctx(printer_tree)
+        link_extensions(ctx)
+        link_extensions(ctx)
+        assert (printer_tree.klipper_extras / "AFC_unit.py").is_symlink()
+
+    def test_leaves_a_dangling_link_outside_afcs_extras_alone(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        foreign = printer_tree.klipper_extras / "some_other_extension.py"
+        foreign.symlink_to("/elsewhere/not_afc.py")  # never exists, and not under afc_path
+        link_extensions(make_ctx(printer_tree))
+        assert foreign.is_symlink()
+
     def test_ignores_non_py_files_and_names_ending_in_init(
         self, printer_tree: PrinterTree
     ) -> None:
