@@ -20,8 +20,8 @@ try: from afc_lib.utils import ERROR_STR
 except: raise error("Error when trying to import afc_lib.utils.ERROR_STR\n{trace}".format(
                     trace=traceback.format_exc()))
 
-try: from extras.AFC_stats import AFCStats_var
-except: raise error(ERROR_STR.format(import_lib="AFC_stats", trace=traceback.format_exc()))
+try: from afc_lib.stats import AFCStats_var
+except: raise error(ERROR_STR.format(import_lib="afc_lib.stats", trace=traceback.format_exc()))
 
 #respooler
 PIN_MIN_TIME = 0.100

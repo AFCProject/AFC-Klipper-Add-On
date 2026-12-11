@@ -59,8 +59,8 @@ except: raise error(ERROR_STR.format(import_lib="afc_lib.sensors", trace=traceba
 try: from afc_lib.moonraker import AFC_moonraker
 except: raise error(ERROR_STR.format(import_lib="afc_lib.moonraker", trace=traceback.format_exc()))
 
-try: from extras.AFC_stats import AFCStats
-except: raise error(ERROR_STR.format(import_lib="AFC_stats", trace=traceback.format_exc()))
+try: from afc_lib.stats import AFCStats
+except: raise error(ERROR_STR.format(import_lib="afc_lib.stats", trace=traceback.format_exc()))
 
 AFC_VERSION="1.3.1"
 

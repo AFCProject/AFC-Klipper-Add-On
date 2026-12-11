@@ -20,7 +20,7 @@ Covers:
     move_forwards/move_reverse, assist, break_espooler, enable_timer/
     disable_timer, get_spooler_stats, and all cmd_* gcode macros
   - Module-level import guards around afc_lib.utils.ERROR_STR and
-    AFC_stats.AFCStats_var
+    afc_lib.stats.AFCStats_var
 """
 
 from __future__ import annotations
@@ -1992,7 +1992,7 @@ def _exec_afc_assist_with_blocked_dependency(blocked_module_name):
 class TestModuleImportGuard:
     """Covers the two module-level `try/except: raise error(...)` guards
     around AFC_assist.py's imports of afc_lib.utils.ERROR_STR and
-    AFC_stats.AFCStats_var.
+    afc_lib.stats.AFCStats_var.
 
     AFC_assist.py imports `error` from `configfile` (unlike AFC_buffer.py,
     which imports it from `configparser` directly) -- under this test
@@ -2009,6 +2009,6 @@ class TestModuleImportGuard:
     def test_afc_stats_import_failure_raises_configfile_error(self):
         from configfile import error as KlipperError
         with pytest.raises(KlipperError) as exc_info:
-            _exec_afc_assist_with_blocked_dependency("extras.AFC_stats")
+            _exec_afc_assist_with_blocked_dependency("afc_lib.stats")
         assert str(exc_info.value).startswith(
-            "Error trying to import AFC_stats, please rerun install-afc.sh script")
+            "Error trying to import afc_lib.stats, please rerun install-afc.sh script")
