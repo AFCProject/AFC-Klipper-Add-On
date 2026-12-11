@@ -80,6 +80,21 @@ class TestParseArgsErrors:
         args, out, err, code = parse(argv)
         assert (args, out, err, code) == (expected, "", "", 0)
 
+    @pytest.mark.parametrize("argv,message", [
+        (["--nope", "1"], "illegal option -- nope"),
+        (["--unit"], "option requires an argument -- unit"),
+        (["--unit", ""], "option requires an argument -- unit"),
+        (["--unit", "--additional"], "option requires an argument -- unit"),
+        (["--unit", "CFS", "--existing", "x"], "invalid value for --existing -- x"),
+        (["--unit", "CFS", "--kick", "yes"], "invalid value for --kick -- yes"),
+        (["--unit", "CFS", "--extruder-section", "a b"],
+         "invalid value for --extruder-section -- a b"),
+        (["--kick", "off"], "--kick requires --unit"),
+    ])
+    def test_long_flag_errors(self, argv: List[str], message: str) -> None:
+        _, _, err, code = parse(argv, prog="p")
+        assert (code, err) == (1, f"p: {message}\n")
+
 
 class TestParseArgs:
     def test_defaults(self) -> None:
@@ -112,6 +127,12 @@ class TestParseArgs:
         assert captured.out == help_text("p")
         assert captured.err == "p: illegal option -- x\n"
 
+    def test_long_flags_are_stored_by_name(self) -> None:
+        args, _, err, code = parse(["--unit", "CFS", "--additional", "--kick", "off", "-t"])
+        assert (code, err) == (0, "")
+        assert args.options == {"unit": "CFS", "additional": "", "kick": "off"}
+        assert args.test_mode is True
+
 
 class TestHelpText:
     def test_has_every_option_and_ends_with_a_newline(self) -> None:
@@ -119,6 +140,11 @@ class TestHelpText:
         for flag in ("-a ", "-k ", "-m ", "-n ", "-s ", "-p ", "-b ", "-y ", "-t ", "-h "):
             assert f"\n  {flag}" in text
         assert text.endswith("[-h] \n")
+
+    def test_lists_the_long_flags(self) -> None:
+        text = help_text("p")
+        for flag in ("--unit ", "--additional ", "--existing ", "--sensor-pin ", "--box-uid "):
+            assert f"\n  {flag}" in text
 
 
 class TestRequestedBranch:
@@ -144,6 +170,17 @@ class TestRequestedBranch:
         requested_branch(["-x", "-h", "-b", "dev"])
         captured = capsys.readouterr()
         assert (captured.out, captured.err) == ("", "")
+
+    def test_found_after_long_flags(self) -> None:
+        assert requested_branch(["--unit", "CFS", "--additional", "-b", "dev"]) == "dev"
+
+    @pytest.mark.parametrize("argv", [
+        ["-b", "dev", "--nope", "-b", "main"],
+        ["-b", "dev", "--unit"],
+        ["-b", "dev", "--unit", "--additional", "-b", "main"],
+    ])
+    def test_stops_at_a_bad_long_flag(self, argv: List[str]) -> None:
+        assert requested_branch(argv) == "dev"
 
 
 class TestBuildContext:
@@ -206,3 +243,9 @@ class TestBuildContext:
     def test_afc_path_is_the_script_dir_not_under_home(self, tmp_path: Path) -> None:
         ctx = build_context(CliArgs(), Path("/opt/AFC"), tmp_path, [])
         assert ctx.afc_path == Path("/opt/AFC")
+
+    def test_long_flags_become_answers(self, tmp_path: Path) -> None:
+        args = CliArgs(options={"unit": "CFS"})
+        ctx = build_context(args, tmp_path, tmp_path, [])
+        assert ctx.answers == {"unit": "CFS"}
+        assert ctx.answers is not args.options

@@ -357,7 +357,10 @@ def resolve_afc_extruder_section(
     if existing is not None:
         return existing
     hardware = ctx.afc_config_dir / "AFC_Hardware.cfg"
-    name = _ask_afc_extruder_name(console, prompter, target, set(sections))
+    name = ctx.answers.get("extruder-section", "")
+    if (not name
+        or name in sections):
+        name = _ask_afc_extruder_name(console, prompter, target, set(sections))
     block = _build_afc_extruder_block(ctx, name, target, pin_tool_start)
     _append_afc_extruder_block(hardware, block)
     return name

@@ -146,6 +146,19 @@ class TestInterpreterChoice:
         assert (result.returncode, result.stdout) == (1, NO_PYTHON)
         assert host.calls() == []
 
+    @pytest.mark.parametrize("before", [
+        ["--unit", "CFS"], ["--additional", "--ace-type", "V1"], ["--name", "my"]])
+    def test_the_venv_flag_is_found_after_long_flags(
+        self, host: Host, tmp_path: Path, before: List[str]
+    ) -> None:
+        host.python("python3")
+        venv = host.venv_python(tmp_path / "venv")
+        result = host.run("install-afc.sh", *before, "-y", str(venv.parent))
+        assert result.returncode == 0, result.stderr
+        [call] = host.calls()
+        assert call[0] == str(venv)
+        assert call[1] == f"-m installer install {' '.join(before)} -y {venv.parent}"
+
 
 class TestHandOff:
     @pytest.mark.parametrize("script,command", SCRIPTS)

@@ -129,6 +129,13 @@ class TestRunInstall:
         run_install(["-b", "dev", "-t"], deps)
         assert calls[0][0] == str(tree.afc_path / "install-afc.sh")
 
+    def test_long_flags_install_without_the_menu(self, tree: PrinterTree) -> None:
+        deps, stream, _, _ = make_deps(tree, [])
+        argv = ["-t", "--unit", "CFS", "--sensor-pin", "PA10"]
+        assert run_install(argv, deps) == 0
+        assert (tree.printer_config_dir / "AFC" / "AFC_CFS_1.cfg").is_file()
+        assert "Prior AFC-Klipper-Add-On installation detected" not in stream.getvalue()
+
 
 class TestRunUpdate:
     def test_quit_exits_zero_after_the_startup_steps(self, tree: PrinterTree) -> None:
@@ -190,6 +197,12 @@ class TestRunUpdate:
         deps, _, runner, _ = make_deps(tree, ["Q"])
         run_update(["-b", "dev", "-t"], deps)
         assert runner.calls == []
+
+    def test_long_flags_are_refused(self, tree: PrinterTree) -> None:
+        deps, stream, _, sleeps = make_deps(tree, [])
+        assert run_update(["--unit", "CFS"], deps) == 1
+        assert "--unit and its flags only work with install-afc.sh." in stream.getvalue()
+        assert sleeps == []
 
 
 class TestRunU1:
@@ -295,3 +308,11 @@ class TestAppDeps:
         assert deps.script_dir == SCRIPT_DIR
         assert (SCRIPT_DIR / "installer" / "app.py").is_file()
         assert deps.reexec is None
+
+
+class TestMenuDeps:
+    def test_uses_the_app_collaborators(self, tree: PrinterTree) -> None:
+        deps, _, _, _ = make_deps(tree, [])
+        menu = app._menu_deps(deps)
+        assert (menu.console, menu.prompter, menu.renderer) == (
+            deps.console, deps.prompter, deps.renderer)

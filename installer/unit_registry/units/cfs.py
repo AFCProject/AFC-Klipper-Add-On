@@ -245,7 +245,7 @@ class Cfs(UnitType):
             return
         first = boxes[0]
         if not first.options.get("box_uid"):
-            self._ask_first_uid(console, prompter, first)
+            self._ask_first_uid(console, prompter, first, ctx.answers.get("box-uid", ""))
         text = additional_box_config(name, first, free[0], _next_lane_number(cfg))
         with tempfile.TemporaryDirectory() as tmp:
             generated = Path(tmp) / unit_file.name
@@ -253,7 +253,8 @@ class Cfs(UnitType):
             # safe_copy asks before replacing an existing file, like every other unit
             safe_copy(ctx, console, prompter, generated, unit_file)
 
-    def _ask_first_uid(self, console: Console, prompter: Prompter, first: CfsBox) -> None:
+    def _ask_first_uid(self, console: Console, prompter: Prompter, first: CfsBox,
+                       given: str = "") -> None:
         """
         Ask for the first box's uid and write it to its section. A mistyped uid is asked
         for again; an empty answer leaves it for later.
@@ -261,6 +262,7 @@ class Cfs(UnitType):
         :param console: where messages go
         :param prompter: where the answer comes from
         :param first: the chain's first box
+        :param given: uid already chosen, asked for only if it isn't valid
         """
         console.print_msg(
             "INFO",
@@ -268,8 +270,10 @@ class Cfs(UnitType):
             f"AFC_CFS_STATUS UNIT={first.name} in the console and copy its box uid.",
         )
         while True:
-            answer = (prompter.ask(f"Box uid for {first.name} (press enter to set it later): ")
+            answer = (given
+                      or prompter.ask(f"Box uid for {first.name} (press enter to set it later): ")
                       or "").strip()
+            given = ""
             if not answer:
                 console.print_msg(
                     "WARNING",

@@ -107,6 +107,15 @@ class UnitTypeMenu:
             sel.additional_buffer_type = sel.buffer_type
         return "additional_options"
 
+    def choose(self, number: int) -> str:
+        """
+        Select a unit type without reading a choice.
+
+        :param number: 1 based position in the list
+        :return str: the options screen to open
+        """
+        return self._choose(number)
+
     def step(self) -> Optional[str]:
         """
         Draw the list, read one choice and handle it.

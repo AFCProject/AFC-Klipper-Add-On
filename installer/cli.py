@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, TextIO, Tuple
 
@@ -23,6 +23,40 @@ _VALUE_FLAGS: Dict[str, str] = {
     "b": "branch",
     "p": "printer_config_dir",
     "y": "klipper_venv",
+}
+# long flag -> the install toggle it sets
+TOGGLE_FLAGS: Dict[str, str] = {
+    "includes": "afc_includes",
+    "tip-forming": "tip_forming",
+    "toolhead-cutter": "toolhead_cutter",
+    "hub-cutter": "hub_cutter",
+    "kick": "kick_macro",
+    "park": "park_macro",
+    "poop": "poop_macro",
+    "wipe": "wipe_macro",
+    "tip-cut-servo": "tip_cut_servo",
+}
+_ADDITIONAL = "additional"      # the only long flag without a value
+# long flag -> its allowed values, None when checked later or free text
+_LONG_FLAGS: Dict[str, Optional[Tuple[str, ...]]] = {
+    "unit": None,
+    "name": None,
+    "existing": ("o", "s", "b"),
+    "extruder": None,
+    "extruder-section": None,
+    "toolhead": ("sensor", "ramming"),
+    "sensor-pin": None,
+    "buffer": None,
+    "advance-pin": None,
+    "trailing-pin": None,
+    "adc-pin": None,
+    "share-buffer": None,
+    "board": None,
+    "motor": None,
+    "lanes": None,
+    "ace-type": None,
+    "box-uid": None,
+    **{flag: ("on", "off") for flag in TOGGLE_FLAGS},
 }
 _HELP_LINES = (
     "Usage: install-afc.sh [options]",
@@ -47,6 +81,29 @@ _HELP_LINES = (
     "                              is NO support provided when this is used.",
     "  -h                          Display this help message",
     "",
+    "Install a unit without the menu (install-afc.sh only):",
+    "  --unit <unit>               BoxTurtle_4Lane, BoxTurtle_8Lane, NightOwl, HTLF, QuattroBox,",
+    "                              Claymore, EMU, ViViD, OpenAMS, ACE or CFS",
+    "  --additional                Add another unit to an existing install",
+    "  --name <name>               Unit name",
+    "  --existing <o|s|b>          Overwrite, skip or back up existing files",
+    "  --extruder <name>           Printer extruder the unit connects to",
+    "  --extruder-section <name>   Name for a new AFC_extruder section",
+    "  --toolhead <sensor|ramming> Toolhead sensor or ramming",
+    "  --sensor-pin <pin>          Toolhead sensor pin",
+    "  --buffer <type>             Buffer type",
+    "  --advance-pin <pin>         TurtleNeck advance pin",
+    "  --trailing-pin <pin>        TurtleNeck trailing pin",
+    "  --adc-pin <pin>             FPS/PSF buffer ADC pin",
+    "  --share-buffer <name>       Existing buffer an additional unit shares",
+    "  --board <type>              HTLF, NightOwl, QuattroBox, Claymore or EMU board",
+    "  --motor <type>              QuattroBox motor",
+    "  --lanes <number>            EMU lane count",
+    "  --ace-type <V1|V2_Pro>      ACE version",
+    "  --box-uid <uid>             First CFS box's uid, when adding another box",
+    "  --includes, --tip-forming, --toolhead-cutter, --hub-cutter, --kick, --park, --poop,",
+    "  --wipe, --tip-cut-servo     <on|off>",
+    "",
     "Example:",
     " {prog} [-a <moonraker address>] [-k <klipper_path>] [-s <klipper_service_name>] "
     "[-m <moonraker_config_path>] [-n <moonraker_port>] [-p <printer_config_dir>] "
@@ -67,6 +124,7 @@ class CliArgs:
     printer_config_dir: Optional[str] = None
     klipper_venv: Optional[str] = None
     test_mode: bool = False
+    options: Dict[str, str] = field(default_factory=dict)    # long flags by name
 
 
 def help_text(prog: str) -> str:
@@ -83,8 +141,8 @@ def _getopts(argv: List[str]) -> Iterator[Tuple[str, str]]:
     """
     Walk the flags as `getopts` would, yielding `(flag, value)` pairs.
 
-    `value` is empty for `t` and `h`. An unknown flag yields `("?", letter)` and a
-    flag missing its value yields `(":", letter)`; the walk stops after either.
+    `value` is empty for `t`, `h` and `--additional`. An unknown flag yields `("?", flag)`
+    and a flag missing its value yields `(":", flag)`; the walk stops after either.
 
     :param argv: arguments without the program name
     :return Iterator[Tuple[str, str]]: the flags in order
@@ -95,6 +153,22 @@ def _getopts(argv: List[str]) -> Iterator[Tuple[str, str]]:
         index += 1
         if word == "--" or len(word) < 2 or not word.startswith("-"):
             return
+        if word.startswith("--"):
+            name = word[2:]
+            if name == _ADDITIONAL:
+                yield name, ""
+                continue
+            if name not in _LONG_FLAGS:
+                yield "?", name
+                return
+            if (index >= len(argv)
+                or not argv[index]
+                or argv[index].startswith("--")):
+                yield ":", name
+                return
+            yield name, argv[index]
+            index += 1
+            continue
         position = 1
         while position < len(word):
             flag = word[position]
@@ -120,12 +194,13 @@ def parse_args(
     argv: List[str], prog: str, out: Optional[TextIO] = None, err: Optional[TextIO] = None
 ) -> CliArgs:
     """
-    Parse the flags `-a -k -s -m -n -b -p -y -t -h`.
+    Parse the flags `-a -k -s -m -n -b -p -y -t -h` and the long install flags.
 
     Flags are handled in order and may be clustered (`-ty /path`). Parsing stops at
     the first non-flag argument or `--`. `-h` prints the help and exits 0 on the spot.
     An unknown flag or a missing value prints getopts' message and exits 1, as does a
-    `-b` value starting with `-` (git would read it as an option).
+    `-b` value starting with `-` (git would read it as an option). A long flag with a
+    value it does not allow, or given without `--unit`, also exits 1.
 
     :param argv: arguments without the program name
     :param prog: program name for messages and the help example
@@ -151,8 +226,21 @@ def parse_args(
         elif flag == "b" and value.startswith("-"):
             err.write(f"{prog}: invalid branch name -- {value}\n")
             raise InstallerExit(1)
-        else:
+        elif flag in _VALUE_FLAGS:
             setattr(args, _VALUE_FLAGS[flag], value)
+        else:
+            allowed = _LONG_FLAGS.get(flag)
+            if ((allowed is not None
+                 and value not in allowed)
+                or (flag == "extruder-section"
+                    and any(ch.isspace() for ch in value))):
+                err.write(f"{prog}: invalid value for --{flag} -- {value}\n")
+                raise InstallerExit(1)
+            args.options[flag] = value
+    if (args.options
+        and "unit" not in args.options):
+        err.write(f"{prog}: --{next(iter(args.options))} requires --unit\n")
+        raise InstallerExit(1)
     return args
 
 
@@ -187,7 +275,7 @@ def build_context(args: CliArgs, script_dir: Path, home: Path, argv: List[str]) 
     :return Context: the new context
     """
     defaults = Context.create(afc_path=script_dir, home=home)
-    return Context.create(
+    ctx = Context.create(
         afc_path=script_dir,
         home=home,
         printer_config_dir=_path(args.printer_config_dir),
@@ -201,6 +289,8 @@ def build_context(args: CliArgs, script_dir: Path, home: Path, argv: List[str]) 
         test_mode=args.test_mode,
         original_args=list(argv),
     )
+    ctx.answers = dict(args.options)
+    return ctx
 
 
 def _path(value: Optional[str]) -> Optional[Path]:

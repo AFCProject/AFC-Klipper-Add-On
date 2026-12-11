@@ -382,6 +382,23 @@ class TestCfsAskFirstUid:
             "refuses the config while a box on the chain has none.",
         )]
 
+    def test_a_given_uid_is_written_without_asking(self, printer_tree: PrinterTree) -> None:
+        ctx = make_ctx(printer_tree)
+        first = self._first(ctx)
+        prompter = ScriptedPrompter([])
+        unit()._ask_first_uid(RecordingConsole(), prompter, first, UID_A)
+        assert find_cfs_boxes(ctx.afc_config_dir)[0].options["box_uid"] == UID_A
+        assert prompter.prompts == []
+
+    def test_an_invalid_given_uid_is_asked_for(self, printer_tree: PrinterTree) -> None:
+        ctx = make_ctx(printer_tree)
+        first = self._first(ctx)
+        console, prompter = RecordingConsole(), ScriptedPrompter([UID_A])
+        unit()._ask_first_uid(console, prompter, first, "nope")
+        assert find_cfs_boxes(ctx.afc_config_dir)[0].options["box_uid"] == UID_A
+        assert len(prompter.prompts) == 1
+        assert [kind for kind, _ in console.messages] == ["INFO", "WARNING"]
+
 
 class TestCfsBufferTarget:
     def test_first_unit(self, printer_tree: PrinterTree) -> None:

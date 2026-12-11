@@ -560,6 +560,25 @@ class TestResolveAfcExtruderSection:
         assert "pin_tool_start: x" in new_section
         assert "pin_tool_start: y" not in new_section
 
+    def test_a_given_section_name_is_used_without_asking(self, tmp_path: Path) -> None:
+        ctx = _ctx(tmp_path)
+        hardware = _write_hardware(ctx, "[AFC_extruder extruder]\n")
+        ctx.answers = {"extruder-section": "left"}
+        prompter = ScriptedPrompter([])
+        name = resolve_afc_extruder_section(ctx, RecordingConsole(), prompter, "extruder1")
+        assert name == "left"
+        assert "[AFC_extruder left]" in hardware.read_text()
+        assert prompter.prompts == []
+
+    def test_a_given_name_already_taken_is_asked_for(self, tmp_path: Path) -> None:
+        ctx = _ctx(tmp_path)
+        _write_hardware(ctx, "[AFC_extruder extruder]\n")
+        ctx.answers = {"extruder-section": "extruder"}
+        prompter = ScriptedPrompter(["right"])
+        name = resolve_afc_extruder_section(ctx, RecordingConsole(), prompter, "extruder1")
+        assert name == "right"
+        assert len(prompter.prompts) == 1
+
 
 class TestApplyUnitExtruderFillsPinToolStart:
     """pin_tool_start: on a newly created AFC_extruder section must match the unit's

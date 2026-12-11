@@ -201,6 +201,14 @@ class AdditionalOptionsMenu:
         state.message = message
         return "main"
 
+    def install(self) -> str:
+        """
+        Install the selected unit without reading a choice.
+
+        :return str: the next menu: "main" on success, this screen if the name is taken
+        """
+        return self._install()
+
     def step(self) -> Optional[str]:
         """
         Draw the screen, read one choice and handle it.

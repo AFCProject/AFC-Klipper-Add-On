@@ -16,6 +16,18 @@ afc_find_python() {
   # Prints the interpreter to use: the -y directory's python, then the Klipper venv, then
   # python3, then python (K1 OS only has /usr/bin/python). Returns 1 if none is 3.8+.
   local venv="" opt candidate
+  local short=()
+  # getopts can't read the long flags, so drop them and their values first
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --) break ;;
+      --additional) ;;
+      --?*) [ "$#" -gt 1 ] && shift ;;
+      *) short+=("$1") ;;
+    esac
+    shift
+  done
+  set -- "${short[@]}"
   OPTIND=1
   while getopts ":a:k:s:m:n:b:p:y:th" opt; do
     if [ "${opt}" == "y" ]; then

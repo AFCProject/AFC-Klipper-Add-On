@@ -444,3 +444,14 @@ class TestRegistry:
     def test_registered(self, tmp_path: Path) -> None:
         _, state, deps, _, _ = build(tmp_path, [])
         assert isinstance(MENUS["additional_options"](state, deps), AdditionalOptionsMenu)
+
+
+class TestInstall:
+    def test_installs_without_reading_a_choice(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        Recorder().install(monkeypatch)
+        menu, _, deps, _, prompter = build(tmp_path, [])
+        assert menu.install() == "main"
+        assert calls(deps) == ["install_additional"]
+        assert prompter.prompts == []
