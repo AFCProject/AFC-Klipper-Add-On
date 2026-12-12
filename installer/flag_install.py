@@ -6,9 +6,10 @@
 """Installing a unit from the long command line flags, without showing the menus."""
 from __future__ import annotations
 
-from typing import Dict, NoReturn, Tuple
+from typing import NoReturn, Set
 
-from installer.cli import TOGGLE_FLAGS
+from installer.cli import SCOPE_ADDITIONAL, SCOPE_FIRST, TOGGLE_FLAGS, flag_names
+from installer.platform_core.console import ask_until
 from installer.platform_core.errors import InstallerExit
 from installer.ui_menus.additional_options_menu import AdditionalOptionsMenu
 from installer.ui_menus.navigation import MenuDeps
@@ -18,33 +19,11 @@ from installer.unit_registry.base import UnitType
 from installer.unit_registry.buffers import list_existing_buffers
 from installer.unit_registry.extruders import find_printer_extruders
 from installer.unit_registry.naming import check_existing_unit_installed, valid_unit_name
-from installer.unit_registry.options import (
-    ACE_UNIT_TYPES,
-    CLAYMORE_BOARD_TYPES,
-    EMU_BOARD_TYPES,
-    EMU_EMB_C_LANE_OPTIONS,
-    EMU_LANE_OPTIONS,
-    HTLF_BOARD_TYPES,
-    NIGHTOWL_BOARD_TYPES,
-    QB_BOARD_TYPES,
-    QB_MOTOR_TYPES,
-    NameOption,
-)
+from installer.unit_registry.options import NameOption
 from installer.unit_registry.registry import UNIT_TYPES
 
-# unit key -> flag -> the selection attribute it sets and its allowed values
-_UNIT_FLAGS: Dict[str, Dict[str, Tuple[str, Tuple[str, ...]]]] = {
-    "HTLF": {"board": ("htlf_board_type", HTLF_BOARD_TYPES)},
-    "NightOwl": {"board": ("nightowl_board_type", NIGHTOWL_BOARD_TYPES)},
-    "Claymore": {"board": ("claymore_board_type", CLAYMORE_BOARD_TYPES)},
-    "QuattroBox": {"board": ("qb_board_type", QB_BOARD_TYPES),
-                   "motor": ("qb_motor_type", QB_MOTOR_TYPES)},
-    "EMU": {"board": ("emu_board_type", EMU_BOARD_TYPES),
-            "lanes": ("emu_num_lanes", EMU_LANE_OPTIONS)},
-    "ACE": {"ace-type": ("ace_unit_type", ACE_UNIT_TYPES)},
-}
-_UNIT_FLAG_NAMES = ("board", "motor", "lanes", "ace-type")
-_FIRST_ONLY = ("toolhead", "sensor-pin", *TOGGLE_FLAGS)
+_FIRST_ONLY = flag_names(SCOPE_FIRST)
+_ADDITIONAL_ONLY = flag_names(SCOPE_ADDITIONAL)
 _TOOLHEAD = {"sensor": "Sensor", "ramming": "Ramming"}
 _PIN_PROMPT = "Enter toolhead sensor pin (Example: nhk:gpio13): "
 
@@ -76,9 +55,18 @@ def _find_unit(deps: MenuDeps, key: str) -> UnitType:
     _fail(deps, f"Unknown unit '{key}'. Choose one of: {keys}")
 
 
+def _unit_flags() -> Set[str]:
+    """
+    The flags some unit declares on one of its options, such as `--board`.
+
+    :return Set[str]: the flag names
+    """
+    return {flag for unit in UNIT_TYPES for flag in unit.flag_options()}
+
+
 def _apply_unit_flags(state: MenuState, deps: MenuDeps, unit: UnitType) -> None:
     """
-    Store the board, motor, lane count and ACE version flags on the selection.
+    Store the flags the unit declares on its options, such as the board or the lane count.
 
     :param state: menu state
     :param deps: menu collaborators
@@ -86,22 +74,21 @@ def _apply_unit_flags(state: MenuState, deps: MenuDeps, unit: UnitType) -> None:
     """
     answers = state.ctx.answers
     sel = state.selection
-    allowed_flags = _UNIT_FLAGS.get(unit.key, {})
-    for flag in _UNIT_FLAG_NAMES:
-        if flag not in answers:
-            continue
-        if flag not in allowed_flags:
+    options = unit.flag_options()
+    declared = _unit_flags()
+    for flag in answers:
+        if (flag in declared
+            and flag not in options):
             _fail(deps, f"--{flag} does not apply to {unit.key}.")
-        attr, choices = allowed_flags[flag]
-        value = answers[flag]
-        if value not in choices:
-            _fail(deps, f"--{flag} for {unit.key} must be one of: {', '.join(choices)}")
-        setattr(sel, attr, int(value) if flag == "lanes" else value)
-    if (unit.key == "EMU"
-        and sel.emu_board_type == "EMB_C"
-        and "lanes" in answers
-        and answers["lanes"] not in EMU_EMB_C_LANE_OPTIONS):
-        _fail(deps, f"--lanes on EMB_C must be one of: {', '.join(EMU_EMB_C_LANE_OPTIONS)}")
+    given = [(flag, option) for flag, option in options.items() if flag in answers]
+    # set them all before checking, so a lane count meets the board whatever order they came in
+    for flag, option in given:
+        if answers[flag] in option.choices:
+            setattr(sel, option.attr, option.cast(answers[flag]))
+    for flag, option in given:
+        allowed = option.choices_for(sel)
+        if answers[flag] not in allowed:
+            _fail(deps, f"--{flag} for {unit.key} must be one of: {', '.join(allowed)}")
 
 
 def _apply_extruder(state: MenuState, deps: MenuDeps) -> None:
@@ -149,42 +136,10 @@ def _check_buffer(deps: MenuDeps, unit: UnitType, value: str) -> None:
         _fail(deps, f"--buffer for {unit.key} must be one of: {options}")
 
 
-def _ask_buffer(deps: MenuDeps, unit: UnitType) -> str:
-    """
-    Ask until a buffer type is given, for ramming without one.
-
-    :param deps: menu collaborators
-    :param unit: the unit being installed
-    :return str: the buffer type
-    """
-    choices = [option for option in unit.additional_buffer_options if option != "None"]
-    while True:
-        answer = deps.prompter.ask(f"Ramming requires a buffer type ({', '.join(choices)}): ")
-        if answer is None:
-            raise InstallerExit(1)
-        if answer.strip() in choices:
-            return answer.strip()
-
-
-def _ask_sensor_pin(deps: MenuDeps) -> str:
-    """
-    Ask until a toolhead sensor pin is given.
-
-    :param deps: menu collaborators
-    :return str: the pin
-    """
-    while True:
-        answer = deps.prompter.ask(_PIN_PROMPT)
-        if answer is None:
-            raise InstallerExit(1)
-        if answer.strip():
-            return answer.strip()
-
-
 def _apply_sensor_and_buffer(state: MenuState, deps: MenuDeps, unit: UnitType) -> None:
     """
-    Settle the toolhead sensor or ramming choice, the buffer and the sensor pin for a first
-    install, asking for whatever is still unknown.
+    Store the toolhead sensor or ramming choice and the buffer for a first install, and stop
+    on a flag the unit or the other flags rule out.
 
     :param state: menu state
     :param deps: menu collaborators
@@ -212,12 +167,28 @@ def _apply_sensor_and_buffer(state: MenuState, deps: MenuDeps, unit: UnitType) -
     if ("sensor-pin" in answers
         and sel.toolhead_sensor != "Sensor"):
         _fail(deps, "--sensor-pin needs --toolhead sensor.")
+
+
+def _ask_sensor_and_buffer(state: MenuState, deps: MenuDeps, unit: UnitType) -> None:
+    """
+    Ask for the buffer ramming needs and the toolhead sensor pin, when the flags left
+    them unknown.
+
+    :param state: menu state
+    :param deps: menu collaborators
+    :param unit: the unit being installed
+    """
+    sel = state.selection
     if (unit.buffer_selectable
         and sel.toolhead_sensor == "Ramming"
         and sel.buffer_type in ("Unknown", "None")):
-        sel.buffer_type = _ask_buffer(deps, unit)
+        choices = [option for option in unit.additional_buffer_options if option != "None"]
+        sel.buffer_type = ask_until(
+            deps.prompter, f"Ramming requires a buffer type ({', '.join(choices)}): ",
+            lambda answer: answer in choices)
     if sel.toolhead_sensor == "Sensor":
-        sel.toolhead_sensor_pin = answers.get("sensor-pin") or _ask_sensor_pin(deps)
+        sel.toolhead_sensor_pin = (state.ctx.answers.get("sensor-pin")
+                                   or ask_until(deps.prompter, _PIN_PROMPT, bool))
 
 
 def _install_first(state: MenuState, deps: MenuDeps, unit: UnitType) -> None:
@@ -229,9 +200,9 @@ def _install_first(state: MenuState, deps: MenuDeps, unit: UnitType) -> None:
     :param unit: the unit being installed
     """
     answers = state.ctx.answers
-    if ("share-buffer" in answers
-        or "box-uid" in answers):
-        _fail(deps, "--share-buffer and --box-uid need --additional.")
+    needs_additional = [flag for flag in _ADDITIONAL_ONLY if flag in answers]
+    if needs_additional:
+        _fail(deps, f"--{needs_additional[0]} needs --additional.")
     if ("name" in answers
         and not any(isinstance(option, NameOption) for option in unit.install_options())):
         _fail(deps, f"--name does not apply to a first install of {unit.key}.")
@@ -243,6 +214,7 @@ def _install_first(state: MenuState, deps: MenuDeps, unit: UnitType) -> None:
         if flag in answers:
             state.toggles[toggle] = answers[flag] == "on"
     _apply_sensor_and_buffer(state, deps, unit)
+    _ask_sensor_and_buffer(state, deps, unit)
     deps.actions.install(state)
 
 
@@ -291,6 +263,9 @@ def _install_additional(state: MenuState, deps: MenuDeps, unit: UnitType) -> Non
         _fail(deps, "--box-uid only applies to CFS.")
     if not check_existing_unit_installed(state.ctx):
         _fail(deps, f"No existing unit installation found in {state.ctx.afc_config_dir}.")
+    refusal = unit.additional_refusal(state.ctx)
+    if refusal is not None:
+        _fail(deps, refusal)
     _apply_unit_flags(state, deps, unit)
     UnitTypeMenu(state, deps, ADDITIONAL).choose(UNIT_TYPES.index(unit) + 1)
     menu = AdditionalOptionsMenu(state, deps)

@@ -156,7 +156,7 @@ class Ace(UnitType):
 
         :return List[UnitOption]: the options
         """
-        return [ChoiceOption("ACE Unit Type", "ace_unit_type", ACE_UNIT_TYPES)]
+        return [ChoiceOption("ACE Unit Type", "ace_unit_type", ACE_UNIT_TYPES, flag="ace-type")]
 
     def additional_options(self) -> List[UnitOption]:
         """

@@ -12,17 +12,41 @@ afc_python_ok() {
   "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1
 }
 
+afc_short_takes_next() {
+  # True if the short flag word "$1" ends in a flag whose value is the next argument.
+  local rest="${1#-}" flag
+  while [ -n "${rest}" ]; do
+    flag="${rest:0:1}"
+    rest="${rest:1}"
+    case "${flag}" in
+      [akmnsbpy]) [ -z "${rest}" ]; return ;;
+      [th]) ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
+
 afc_find_python() {
   # Prints the interpreter to use: the -y directory's python, then the Klipper venv, then
   # python3, then python (K1 OS only has /usr/bin/python). Returns 1 if none is 3.8+.
   local venv="" opt candidate
   local short=()
-  # getopts can't read the long flags, so drop them and their values first
+  # getopts can't read the long flags, so drop them and their values first. A short flag
+  # keeps its value even when that starts with --. --additional has no value, as in
+  # installer/cli.py, and has to stay in step with it.
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --) break ;;
       --additional) ;;
       --?*) [ "$#" -gt 1 ] && shift ;;
+      -?*)
+        short+=("$1")
+        if afc_short_takes_next "$1" && [ "$#" -gt 1 ]; then
+          shift
+          short+=("$1")
+        fi
+        ;;
       *) short+=("$1") ;;
     esac
     shift

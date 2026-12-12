@@ -8,9 +8,11 @@ import pytest
 from installer.platform_core.console import (
     Console,
     Prompter,
+    ask_until,
 )
 from installer.platform_core.errors import InstallerExit
 from installer.platform_core.system import CommandRunner
+from tests.installer.fakes import ScriptedPrompter
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -134,6 +136,49 @@ class TestPrompterAsk:
     ) -> None:
         monkeypatch.setattr(sys, "stdin", FakeStdin("tail", False))
         assert Prompter().ask("? ") is None
+
+
+class TestAskUntil:
+    def test_returns_the_first_valid_answer_without_surrounding_whitespace(self) -> None:
+        prompter = ScriptedPrompter(["  ok  "])
+        assert ask_until(prompter, "Q? ", lambda answer: answer == "ok") == "ok"
+        assert prompter.prompts == ["Q? "]
+
+    def test_asks_again_and_reports_each_rejected_answer(self) -> None:
+        prompter = ScriptedPrompter(["no", " bad ", "ok"])
+        rejected = []
+        answer = ask_until(prompter, "Q? ", lambda text: text == "ok", rejected.append)
+        assert answer == "ok"
+        assert prompter.prompts == ["Q? "] * 3
+        assert rejected == ["no", "bad"]
+
+    def test_a_rejected_answer_needs_no_handler(self) -> None:
+        prompter = ScriptedPrompter(["no", "ok"])
+        assert ask_until(prompter, "Q? ", lambda text: text == "ok") == "ok"
+        assert prompter.prompts == ["Q? "] * 2
+
+    def test_end_of_input_stops_the_installer(self) -> None:
+        prompter = ScriptedPrompter([])
+        with pytest.raises(InstallerExit) as stopped:
+            ask_until(prompter, "Q? ", lambda text: True)
+        assert stopped.value.code == 1
+        assert prompter.prompts == ["Q? "]
+
+    def test_end_of_input_returns_the_answer_given_for_it_unchecked(self) -> None:
+        checked = []
+        prompter = ScriptedPrompter([])
+        answer = ask_until(prompter, "Q? ", lambda text: checked.append(text) or False,
+                           at_eof="later")
+        assert answer == "later"
+        assert checked == []
+
+    def test_end_of_input_after_a_rejected_answer(self) -> None:
+        rejected = []
+        prompter = ScriptedPrompter(["no"])
+        answer = ask_until(prompter, "Q? ", lambda text: text == "ok", rejected.append,
+                           at_eof="")
+        assert (answer, rejected) == ("", ["no"])
+        assert prompter.prompts == ["Q? "] * 2
 
 
 class TestCommandRunnerRun:

@@ -308,6 +308,20 @@ class TestInstallAfcBehavior:
         hardware_text = (ctx.afc_config_dir / "AFC_Hardware.cfg").read_text()
         assert "[AFC_extruder extruder1]" not in hardware_text
 
+    def test_an_extruder_flag_applies_the_extruder_on_a_single_extruder_printer(
+        self, tmp_path: Path
+    ) -> None:
+        home = sandbox(tmp_path, Scenario())
+        ctx = Context.create(REPO_ROOT, home=home)
+        ctx.answers = {"extruder": "extruder1", "extruder-section": "MyExt"}
+        (ctx.printer_config_dir / "printer.cfg").write_text("[extruder1]\nstep_pin: PB1\n")
+        install_afc(ctx, RecordingConsole(), ScriptedPrompter([]), FakeCommandRunner(),
+                    InstallOptions(selection=UnitSelection(extruder="extruder1")))
+        assert "extruder: MyExt" in (ctx.afc_config_dir / "AFC_Turtle_1.cfg").read_text()
+        hardware_text = (ctx.afc_config_dir / "AFC_Hardware.cfg").read_text()
+        assert "[AFC_extruder MyExt]" in hardware_text
+        assert "extruder_name: extruder1" in hardware_text
+
     @pytest.mark.parametrize("itype", TYPES, ids=TYPES)
     def test_a_selected_extruder_is_applied_for_every_unit_type(
         self, tmp_path: Path, itype: str, monkeypatch: pytest.MonkeyPatch

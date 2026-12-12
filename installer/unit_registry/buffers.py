@@ -105,8 +105,8 @@ def query_tn_pins(
     :param unit_name: unit whose name forms the default pins
     :param default_advance_pin: board-specific advance pin, empty uses the unit default
     :param default_trailing_pin: board-specific trailing pin, empty uses the unit default
-    :param given_advance_pin: advance pin already chosen, which is not asked for
-    :param given_trailing_pin: trailing pin already chosen, which is not asked for
+    :param given_advance_pin: advance pin from the command line, so the prompt is skipped
+    :param given_trailing_pin: trailing pin from the command line, so the prompt is skipped
     :return Tuple[str, str]: advance pin, trailing pin
     """
     advance = default_advance_pin or f"^{unit_name}:TN_ADV"
@@ -145,7 +145,7 @@ def query_fps_pin(
     :param buffer_name: name shown in the messages
     :param unit_name: unit whose name forms the default pin
     :param default_pin: default pin, or empty for `<unit>:PSF`
-    :param given_pin: pin already chosen, which is not asked for
+    :param given_pin: pin from the command line, so the prompt is skipped
     :return str: the ADC pin
     """
     default = default_pin or f"{unit_name}:PSF"

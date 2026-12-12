@@ -13,6 +13,7 @@ from installer.unit_registry.units.cfs import (
     Cfs,
     CfsBox,
     _box_addr,
+    _free_addrs,
     _lane_sort_key,
     _next_lane_number,
     _strip_comment,
@@ -162,6 +163,22 @@ class TestBoxAddr:
         assert _box_addr(CfsBox("CFS_2", Path("x"), {"box_addr": "two"})) == 0
 
 
+class TestFreeAddrs:
+    def test_no_boxes_leaves_every_address(self) -> None:
+        assert _free_addrs([]) == [1, 2, 3, 4]
+
+    def test_addresses_in_use_are_left_out(self) -> None:
+        boxes = [CfsBox("CFS_1", Path("x"), {}), CfsBox("CFS_3", Path("x"), {"box_addr": "3"})]
+        assert _free_addrs(boxes) == [2, 4]
+
+    def test_an_unreadable_address_uses_none(self) -> None:
+        assert _free_addrs([CfsBox("CFS_2", Path("x"), {"box_addr": "two"})]) == [1, 2, 3, 4]
+
+    def test_a_full_chain_has_none_left(self) -> None:
+        boxes = [CfsBox(f"CFS_{n}", Path("x"), {"box_addr": str(n)}) for n in (1, 2, 3, 4)]
+        assert _free_addrs(boxes) == []
+
+
 class TestNextLaneNumber:
     def test_after_the_highest_lane(self, printer_tree: PrinterTree) -> None:
         ctx = make_ctx(printer_tree)
@@ -309,6 +326,25 @@ class TestCfsInstallAdditional:
         assert text_of(ctx, "AFC_CFS_2.cfg") == expected_box("CFS_2", 3, range(5, 9))
 
 
+class TestCfsAdditionalRefusal:
+    def test_no_cfs_yet_adds_one(self, printer_tree: PrinterTree) -> None:
+        assert unit().additional_refusal(make_ctx(printer_tree)) is None
+
+    def test_a_chain_with_room_adds_one(self, printer_tree: PrinterTree) -> None:
+        ctx = make_ctx(printer_tree)
+        put(ctx, "AFC_CFS_1.cfg", first_box_file(UID_A))
+        for n in (2, 3):
+            put(ctx, f"AFC_CFS_{n}.cfg", box_section(f"CFS_{n}", n))
+        assert unit().additional_refusal(ctx) is None
+
+    def test_a_full_chain_says_so(self, printer_tree: PrinterTree) -> None:
+        ctx = make_ctx(printer_tree)
+        put(ctx, "AFC_CFS_1.cfg", first_box_file(UID_A))
+        for n in (2, 3, 4):
+            put(ctx, f"AFC_CFS_{n}.cfg", box_section(f"CFS_{n}", n))
+        assert unit().additional_refusal(ctx) == "A CFS chain takes at most 4 boxes."
+
+
 def text_of(ctx: Context, name: str) -> str:
     return (ctx.afc_config_dir / name).read_text()
 
@@ -398,6 +434,42 @@ class TestCfsAskFirstUid:
         assert find_cfs_boxes(ctx.afc_config_dir)[0].options["box_uid"] == UID_A
         assert len(prompter.prompts) == 1
         assert [kind for kind, _ in console.messages] == ["INFO", "WARNING"]
+
+
+    def test_a_blank_given_uid_is_asked_for_without_a_warning(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        first = self._first(ctx)
+        console, prompter = RecordingConsole(), ScriptedPrompter([UID_A])
+        unit()._ask_first_uid(console, prompter, first, "  ")
+        assert find_cfs_boxes(ctx.afc_config_dir)[0].options["box_uid"] == UID_A
+        assert len(prompter.prompts) == 1
+        assert [kind for kind, _ in console.messages] == ["INFO"]
+
+    def test_a_given_uid_may_be_typed_as_status_prints_it(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        first = self._first(ctx)
+        prompter = ScriptedPrompter([])
+        unit()._ask_first_uid(RecordingConsole(), prompter, first,
+                              " 67:91:3B:48 24:22:B0:02 36:35:34:34 ")
+        assert find_cfs_boxes(ctx.afc_config_dir)[0].options["box_uid"] == UID_A
+        assert prompter.prompts == []
+
+    def test_an_invalid_given_uid_with_no_input_is_left_for_later(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        first = self._first(ctx)
+        before = first.path.read_text()
+        console = RecordingConsole()
+        unit()._ask_first_uid(console, ScriptedPrompter([]), first, "nope")
+        assert first.path.read_text() == before
+        assert [kind for kind, _ in console.messages] == ["INFO", "WARNING", "WARNING"]
+        assert console.messages[1][1].startswith("That isn't a box uid ('nope')")
+        assert console.messages[2][1].startswith("Set box_uid in [AFC_CFS CFS_1]")
 
 
 class TestCfsBufferTarget:

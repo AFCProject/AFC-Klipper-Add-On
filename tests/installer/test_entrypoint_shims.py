@@ -159,6 +159,56 @@ class TestInterpreterChoice:
         assert call[0] == str(venv)
         assert call[1] == f"-m installer install {' '.join(before)} -y {venv.parent}"
 
+    @pytest.mark.parametrize("before", [
+        ["-p", "--config"], ["-b", "--unit"], ["-p", "--config", "-m", "--additional"],
+        ["--unit", "CFS", "-n", "--name"]])
+    def test_a_short_flag_keeps_a_value_that_starts_with_dashes(
+        self, host: Host, tmp_path: Path, before: List[str]
+    ) -> None:
+        host.python("python3")
+        venv = host.venv_python(tmp_path / "venv")
+        result = host.run("install-afc.sh", *before, "-y", str(venv.parent))
+        assert result.returncode == 0, result.stderr
+        [call] = host.calls()
+        assert call[0] == str(venv)
+        assert call[1] == f"-m installer install {' '.join(before)} -y {venv.parent}"
+
+    def test_a_value_glued_to_its_flag_does_not_take_the_next_argument(
+        self, host: Host, tmp_path: Path
+    ) -> None:
+        host.python("python3")
+        venv = host.venv_python(tmp_path / "venv")
+        host.run("install-afc.sh", "-p/printer_data/config/y", "-y", str(venv.parent))
+        assert host.calls()[0][0] == str(venv)
+
+    def test_a_cluster_ending_in_a_value_flag_takes_the_next_argument(
+        self, host: Host, tmp_path: Path
+    ) -> None:
+        host.python("python3")
+        venv = host.venv_python(tmp_path / "venv")
+        host.run("install-afc.sh", "-tp", "-y", "-y", str(venv.parent))
+        assert host.calls()[0][0] == str(venv)
+
+    def test_an_unknown_short_flag_takes_no_value(self, host: Host, tmp_path: Path) -> None:
+        host.python("python3")
+        venv = host.venv_python(tmp_path / "venv")
+        host.run("install-afc.sh", "-x", "-y", str(venv.parent))
+        assert host.calls()[0][0] == str(venv)
+
+    def test_a_short_flag_without_a_value_at_the_end_is_left_to_the_installer(
+        self, host: Host
+    ) -> None:
+        host.python("python3")
+        result = host.run("install-afc.sh", "-t", "-y")
+        assert result.returncode == 0, result.stderr
+        assert host.calls()[0][1] == "-m installer install -t -y"
+
+    def test_nothing_after_the_double_dash_is_a_flag(self, host: Host, tmp_path: Path) -> None:
+        python = host.python("python3")
+        host.venv_python(tmp_path / "venv")
+        host.run("install-afc.sh", "--", "-y", str(tmp_path / "venv"))
+        assert host.calls()[0][0] == str(python)
+
 
 class TestHandOff:
     @pytest.mark.parametrize("script,command", SCRIPTS)

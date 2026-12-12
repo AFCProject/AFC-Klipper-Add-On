@@ -65,6 +65,21 @@ def find_printer_extruders(ctx: Context, env: Optional[Mapping[str, str]] = None
     return found
 
 
+def should_apply_unit_extruder(ctx: Context) -> bool:
+    """
+    Whether to point a unit at the chosen printer extruder.
+
+    A single extruder leaves nothing to choose, unless an extruder flag names one, as the
+    printer's only extruder may not be the one the unit's default section targets.
+
+    :param ctx: installer context
+    :return bool: True with more than one printer extruder or an extruder flag
+    """
+    return (len(find_printer_extruders(ctx)) > 1
+            or "extruder" in ctx.answers
+            or "extruder-section" in ctx.answers)
+
+
 def _forced_extruder_count(env: Mapping[str, str]) -> Optional[int]:
     """
     Parse the `AFC_EXTRUDER_COUNT` testing override.

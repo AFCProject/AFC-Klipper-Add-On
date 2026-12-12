@@ -127,7 +127,7 @@ class Htlf(UnitType):
         """
         return [
             NameOption("HTLF Name"),
-            ChoiceOption("HTLF Board Type", "htlf_board_type", HTLF_BOARD_TYPES),
+            ChoiceOption("HTLF Board Type", "htlf_board_type", HTLF_BOARD_TYPES, flag="board"),
         ]
 
     def additional_options(self) -> List[UnitOption]:

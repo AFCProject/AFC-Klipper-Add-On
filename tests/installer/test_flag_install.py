@@ -79,16 +79,41 @@ class TestFindUnit:
         assert errors(deps) == [f"Unknown unit 'cfs'. Choose one of: {keys}"]
 
 
+class TestUnitFlags:
+    def test_every_flag_some_unit_declares(self):
+        assert flag_install._unit_flags() == {"board", "motor", "lanes", "ace-type"}
+
+
 class TestApplyUnitFlags:
     def test_sets_attributes(self, make):
         state, deps = make({"board": "SLB", "lanes": "3"})
         flag_install._apply_unit_flags(state, deps, unit("EMU"))
         assert (state.selection.emu_board_type, state.selection.emu_num_lanes) == ("SLB", 3)
 
+    @pytest.mark.parametrize("key,flags,attrs", [
+        ("HTLF", {"board": "MMB_1.0"}, {"htlf_board_type": "MMB_1.0"}),
+        ("NightOwl", {"board": "OWLFC_Mini"}, {"nightowl_board_type": "OWLFC_Mini"}),
+        ("Claymore", {"board": "AFC_Lite"}, {"claymore_board_type": "AFC_Lite"}),
+        ("QuattroBox", {"board": "MMB_1.1", "motor": "NEMA_17"},
+         {"qb_board_type": "MMB_1.1", "qb_motor_type": "NEMA_17"}),
+        ("ACE", {"ace-type": "V2_Pro"}, {"ace_unit_type": "V2_Pro"}),
+    ])
+    def test_sets_what_the_unit_declares(self, make, key, flags, attrs):
+        state, deps = make(flags)
+        flag_install._apply_unit_flags(state, deps, unit(key))
+        for attr, value in attrs.items():
+            assert getattr(state.selection, attr) == value
+
     def test_no_flags_keeps_defaults(self, make):
         state, deps = make({})
         flag_install._apply_unit_flags(state, deps, unit("QuattroBox"))
         assert state.selection == UnitSelection()
+
+    def test_flags_that_no_unit_declares_are_left_alone(self, make):
+        state, deps = make({"unit": "HTLF", "name": "x", "buffer": "None"})
+        flag_install._apply_unit_flags(state, deps, unit("HTLF"))
+        assert state.selection == UnitSelection()
+        assert deps.console.messages == []
 
     def test_flag_for_another_unit(self, make):
         state, deps = make({"motor": "NEMA_17"})
@@ -99,13 +124,18 @@ class TestApplyUnitFlags:
         state, deps = make({"board": "ERB"})
         assert refused(flag_install._apply_unit_flags, state, deps, unit("QuattroBox")) == [
             "--board for QuattroBox must be one of: MMB_1.0, MMB_1.1, MMB_2.0"]
+        assert state.selection == UnitSelection()
 
-    def test_emb_c_lane_limit(self, make):
-        state, deps = make({"board": "EMB_C", "lanes": "8"})
+    @pytest.mark.parametrize("flags", [{"board": "EMB_C", "lanes": "8"},
+                                       {"lanes": "8", "board": "EMB_C"},
+                                       {"lanes": "1", "board": "EMB_C"}])
+    def test_emb_c_lane_limit(self, make, flags):
+        state, deps = make(flags)
         assert refused(flag_install._apply_unit_flags, state, deps, unit("EMU")) == [
-            "--lanes on EMB_C must be one of: 2, 3, 4, 5"]
+            "--lanes for EMU must be one of: 2, 3, 4, 5"]
 
     @pytest.mark.parametrize("flags", [{"board": "EMB_C"}, {"board": "EMB_C", "lanes": "2"},
+                                       {"lanes": "3", "board": "EMB_C"},
                                        {"board": "EBB", "lanes": "8"}])
     def test_allowed_lanes(self, make, flags):
         state, deps = make(flags)
@@ -163,58 +193,27 @@ class TestCheckBuffer:
         assert errors(deps) == ["--buffer for OpenAMS must be one of: None, Compensator, FPS_PSF"]
 
 
-class TestAskBuffer:
-    def test_asks_until_valid(self, make):
-        _, deps = make({}, ["None", "bad", " TurtleNeck "])
-        assert flag_install._ask_buffer(deps, unit("HTLF")) == "TurtleNeck"
-        assert len(deps.prompter.prompts) == 3
-
-    def test_end_of_input(self, make):
-        _, deps = make({})
-        with pytest.raises(InstallerExit) as stopped:
-            flag_install._ask_buffer(deps, unit("HTLF"))
-        assert stopped.value.code == 1
-
-
-class TestAskSensorPin:
-    def test_asks_until_given(self, make):
-        _, deps = make({}, ["  ", " PA10 "])
-        assert flag_install._ask_sensor_pin(deps) == "PA10"
-        assert len(deps.prompter.prompts) == 2
-
-    def test_end_of_input(self, make):
-        _, deps = make({})
-        with pytest.raises(InstallerExit) as stopped:
-            flag_install._ask_sensor_pin(deps)
-        assert stopped.value.code == 1
-
-
 class TestApplySensorAndBuffer:
-    def run(self, make, key, flags, answers=()):
-        state, deps = make(flags, answers)
+    def run(self, make, key, flags):
+        state, deps = make(flags)
         unit(key).on_select(state.selection)
         flag_install._apply_sensor_and_buffer(state, deps, unit(key))
         return state.selection, deps
 
-    def test_sensor_with_pin(self, make):
+    def test_sensor(self, make):
         sel, deps = self.run(make, "HTLF", {"toolhead": "sensor", "sensor-pin": "PA10"})
-        assert (sel.toolhead_sensor, sel.buffer_type, sel.toolhead_sensor_pin) == (
-            "Sensor", "None", "PA10")
+        assert (sel.toolhead_sensor, sel.buffer_type) == ("Sensor", "None")
+        assert sel.toolhead_sensor_pin == "Unknown"
         assert deps.prompter.prompts == []
-
-    def test_sensor_asks_for_the_pin(self, make):
-        sel, deps = self.run(make, "CFS", {}, ["PA10"])
-        assert sel.toolhead_sensor_pin == "PA10"
-        assert deps.prompter.prompts == [flag_install._PIN_PROMPT]
-
-    def test_ramming_asks_for_the_buffer(self, make):
-        sel, deps = self.run(make, "HTLF", {}, ["TurtleNeck"])
-        assert (sel.toolhead_sensor, sel.buffer_type) == ("Ramming", "TurtleNeck")
-        assert len(deps.prompter.prompts) == 1
 
     def test_ramming_with_buffer(self, make):
         sel, deps = self.run(make, "HTLF", {"toolhead": "ramming", "buffer": "FPS_PSF"})
         assert sel.buffer_type == "FPS_PSF"
+        assert deps.prompter.prompts == []
+
+    def test_no_flags_keeps_the_unit_defaults(self, make):
+        sel, deps = self.run(make, "HTLF", {})
+        assert (sel.toolhead_sensor, sel.buffer_type) == ("Ramming", "Unknown")
         assert deps.prompter.prompts == []
 
     def test_back_to_ramming(self, make):
@@ -222,11 +221,6 @@ class TestApplySensorAndBuffer:
         state.selection.toolhead_sensor = "Sensor"
         flag_install._apply_sensor_and_buffer(state, deps, unit("HTLF"))
         assert state.selection.toolhead_sensor == "Ramming"
-
-    def test_ramming_without_buffer_choice_does_not_ask(self, make):
-        sel, deps = self.run(make, "OpenAMS", {})
-        assert (sel.toolhead_sensor, sel.buffer_type) == ("Ramming", "FPS_PSF")
-        assert deps.prompter.prompts == []
 
     @pytest.mark.parametrize("key,flags,message", [
         ("CFS", {"toolhead": "ramming"}, "CFS always uses a toolhead sensor."),
@@ -246,6 +240,69 @@ class TestApplySensorAndBuffer:
         assert sel.buffer_type == "None"
 
 
+class TestAskSensorAndBuffer:
+    BUFFER_PROMPT = ("Ramming requires a buffer type (TurtleNeck, TurtleNeckV2, "
+                     "TurtleNeck2Remastered, Compensator, FPS_PSF): ")
+
+    def run(self, make, key, flags, answers=()):
+        state, deps = make(flags, answers)
+        unit(key).on_select(state.selection)
+        flag_install._apply_sensor_and_buffer(state, deps, unit(key))
+        flag_install._ask_sensor_and_buffer(state, deps, unit(key))
+        return state.selection, deps
+
+    def test_given_pin_is_not_asked_for(self, make):
+        sel, deps = self.run(make, "HTLF", {"toolhead": "sensor", "sensor-pin": "PA10"})
+        assert (sel.toolhead_sensor_pin, sel.buffer_type) == ("PA10", "None")
+        assert deps.prompter.prompts == []
+
+    def test_asks_for_the_pin(self, make):
+        sel, deps = self.run(make, "CFS", {}, ["PA10"])
+        assert sel.toolhead_sensor_pin == "PA10"
+        assert deps.prompter.prompts == [flag_install._PIN_PROMPT]
+
+    def test_asks_for_the_pin_until_given(self, make):
+        sel, deps = self.run(make, "CFS", {}, ["  ", " PA10 "])
+        assert sel.toolhead_sensor_pin == "PA10"
+        assert deps.prompter.prompts == [flag_install._PIN_PROMPT] * 2
+
+    def test_pin_end_of_input(self, make):
+        with pytest.raises(InstallerExit) as stopped:
+            self.run(make, "CFS", {})
+        assert stopped.value.code == 1
+
+    def test_ramming_asks_for_the_buffer_until_valid(self, make):
+        sel, deps = self.run(make, "HTLF", {}, ["None", "bad", " TurtleNeck "])
+        assert (sel.toolhead_sensor, sel.buffer_type) == ("Ramming", "TurtleNeck")
+        assert deps.prompter.prompts == [self.BUFFER_PROMPT] * 3
+
+    def test_buffer_end_of_input(self, make):
+        with pytest.raises(InstallerExit) as stopped:
+            self.run(make, "HTLF", {})
+        assert stopped.value.code == 1
+
+    def test_ramming_with_a_buffer_does_not_ask(self, make):
+        sel, deps = self.run(make, "HTLF", {"toolhead": "ramming", "buffer": "FPS_PSF"})
+        assert sel.buffer_type == "FPS_PSF"
+        assert deps.prompter.prompts == []
+
+    def test_a_unit_without_a_buffer_choice_does_not_ask(self, make):
+        state, deps = make({})
+        sel = state.selection
+        sel.toolhead_sensor, sel.buffer_type = "Ramming", "Unknown"
+        flag_install._ask_sensor_and_buffer(state, deps, unit("OpenAMS"))
+        assert sel.buffer_type == "Unknown"
+        assert deps.prompter.prompts == []
+
+    def test_a_toolhead_sensor_does_not_ask_for_a_buffer(self, make):
+        state, deps = make({"sensor-pin": "PA10"})
+        sel = state.selection
+        sel.toolhead_sensor, sel.buffer_type = "Sensor", "None"
+        flag_install._ask_sensor_and_buffer(state, deps, unit("HTLF"))
+        assert (sel.buffer_type, sel.toolhead_sensor_pin) == ("None", "PA10")
+        assert deps.prompter.prompts == []
+
+
 class TestInstallFirst:
     def test_installs_cfs_without_questions(self, make):
         state, deps = make({**CFS_FLAGS, "kick": "off", "hub-cutter": "on"})
@@ -260,8 +317,8 @@ class TestInstallFirst:
         assert state.ctx.files_updated_or_installed
 
     @pytest.mark.parametrize("key,flags,message", [
-        ("CFS", {"share-buffer": "x"}, "--share-buffer and --box-uid need --additional."),
-        ("CFS", {"box-uid": "x"}, "--share-buffer and --box-uid need --additional."),
+        ("CFS", {"share-buffer": "x"}, "--share-buffer needs --additional."),
+        ("CFS", {"box-uid": "x"}, "--box-uid needs --additional."),
         ("CFS", {"name": "x"}, "--name does not apply to a first install of CFS."),
     ])
     def test_refusals_install_nothing(self, make, key, flags, message):
@@ -336,6 +393,17 @@ class TestInstallAdditional:
         state, deps = make({})
         assert refused(flag_install._install_additional, state, deps, unit("CFS")) == [
             f"No existing unit installation found in {state.ctx.afc_config_dir}."]
+
+    def test_a_full_chain_is_refused(self, make):
+        install(make, CFS_FLAGS)
+        install(make, {"unit": "CFS", "additional": "", "name": "CFS_2"},
+                ["0123456789abcdef01234567"])
+        install(make, {"unit": "CFS", "additional": "", "name": "CFS_3"})
+        install(make, {"unit": "CFS", "additional": "", "name": "CFS_4"})
+        state, deps = make({"unit": "CFS", "additional": "", "name": "CFS_5"})
+        assert refused(flag_install._install_additional, state, deps, unit("CFS")) == [
+            "A CFS chain takes at most 4 boxes."]
+        assert not (state.ctx.afc_config_dir / "AFC_CFS_5.cfg").exists()
 
 
 class TestRunFlagInstall:

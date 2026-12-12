@@ -9,7 +9,7 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, TextIO, Tuple
+from typing import Dict, Iterator, List, NamedTuple, Optional, TextIO, Tuple
 
 from installer.platform_core.context import Context
 from installer.platform_core.errors import InstallerExit
@@ -24,40 +24,113 @@ _VALUE_FLAGS: Dict[str, str] = {
     "p": "printer_config_dir",
     "y": "klipper_venv",
 }
+SCOPE_ANY = "any"
+SCOPE_FIRST = "first"
+SCOPE_ADDITIONAL = "additional"
+# The shell filter in include/py_installer.sh cannot read the table below, so it skips the
+# one flag without a value, `--additional`, by name. Keep the two in step.
+NO_VALUE: Tuple[str, ...] = ()
+_ON_OFF: Tuple[str, ...] = ("on", "off")
+_USAGE_WIDTH = 28
+
+
+class Flag(NamedTuple):
+    """
+    One long flag.
+
+    `values` holds the allowed values, `None` for free text or a value checked later, and
+    `NO_VALUE` for a flag without a value. `toggle` is the install toggle an on/off flag
+    sets. `scope` is the kind of install the flag applies to. `metavar` names the value in
+    the help when `values` does not.
+    """
+
+    name: str
+    values: Optional[Tuple[str, ...]]
+    help: str
+    toggle: str = ""
+    scope: str = SCOPE_ANY
+    metavar: str = ""
+
+
+# The one table of long flags: parsing, the toggle flags, the install scopes and the help
+# are all derived from it.
+LONG_FLAGS: Tuple[Flag, ...] = (
+    Flag("unit", None,
+         "BoxTurtle_4Lane, BoxTurtle_8Lane, NightOwl, HTLF, QuattroBox,\n"
+         "Claymore, EMU, ViViD, OpenAMS, ACE or CFS", metavar="<unit>"),
+    Flag("additional", NO_VALUE, "Add another unit to an existing install"),
+    Flag("name", None, "Unit name", metavar="<name>"),
+    Flag("existing", ("o", "s", "b"), "Overwrite, skip or back up existing files"),
+    Flag("extruder", None, "Printer extruder the unit connects to", metavar="<name>"),
+    Flag("extruder-section", None, "Name for a new AFC_extruder section", metavar="<name>"),
+    Flag("toolhead", ("sensor", "ramming"), "Toolhead sensor or ramming", scope=SCOPE_FIRST),
+    Flag("sensor-pin", None, "Toolhead sensor pin", scope=SCOPE_FIRST, metavar="<pin>"),
+    Flag("buffer", None, "Buffer type", metavar="<type>"),
+    Flag("advance-pin", None, "TurtleNeck advance pin", metavar="<pin>"),
+    Flag("trailing-pin", None, "TurtleNeck trailing pin", metavar="<pin>"),
+    Flag("adc-pin", None, "FPS/PSF buffer ADC pin", metavar="<pin>"),
+    Flag("share-buffer", None, "Existing buffer an additional unit shares",
+         scope=SCOPE_ADDITIONAL, metavar="<name>"),
+    Flag("board", None, "HTLF, NightOwl, QuattroBox, Claymore or EMU board", metavar="<type>"),
+    Flag("motor", None, "QuattroBox motor", metavar="<type>"),
+    Flag("lanes", None, "EMU lane count", metavar="<number>"),
+    Flag("ace-type", None, "ACE version", metavar="<V1|V2_Pro>"),
+    Flag("box-uid", None, "First CFS box's uid, when adding another box",
+         scope=SCOPE_ADDITIONAL, metavar="<uid>"),
+    Flag("includes", _ON_OFF, "Add AFC includes", "afc_includes", SCOPE_FIRST),
+    Flag("tip-forming", _ON_OFF, "Enable tip-forming", "tip_forming", SCOPE_FIRST),
+    Flag("toolhead-cutter", _ON_OFF, "Enable toolhead cutter", "toolhead_cutter", SCOPE_FIRST),
+    Flag("hub-cutter", _ON_OFF, "Enable hub cutter", "hub_cutter", SCOPE_FIRST),
+    Flag("kick", _ON_OFF, "Enable kick macro", "kick_macro", SCOPE_FIRST),
+    Flag("park", _ON_OFF, "Enable park macro", "park_macro", SCOPE_FIRST),
+    Flag("poop", _ON_OFF, "Enable poop macro", "poop_macro", SCOPE_FIRST),
+    Flag("wipe", _ON_OFF, "Enable wipe macro", "wipe_macro", SCOPE_FIRST),
+    Flag("tip-cut-servo", _ON_OFF, "Include the tip cut servo example", "tip_cut_servo",
+         SCOPE_FIRST),
+)
+_FLAGS: Dict[str, Flag] = {flag.name: flag for flag in LONG_FLAGS}
 # long flag -> the install toggle it sets
-TOGGLE_FLAGS: Dict[str, str] = {
-    "includes": "afc_includes",
-    "tip-forming": "tip_forming",
-    "toolhead-cutter": "toolhead_cutter",
-    "hub-cutter": "hub_cutter",
-    "kick": "kick_macro",
-    "park": "park_macro",
-    "poop": "poop_macro",
-    "wipe": "wipe_macro",
-    "tip-cut-servo": "tip_cut_servo",
-}
-_ADDITIONAL = "additional"      # the only long flag without a value
-# long flag -> its allowed values, None when checked later or free text
-_LONG_FLAGS: Dict[str, Optional[Tuple[str, ...]]] = {
-    "unit": None,
-    "name": None,
-    "existing": ("o", "s", "b"),
-    "extruder": None,
-    "extruder-section": None,
-    "toolhead": ("sensor", "ramming"),
-    "sensor-pin": None,
-    "buffer": None,
-    "advance-pin": None,
-    "trailing-pin": None,
-    "adc-pin": None,
-    "share-buffer": None,
-    "board": None,
-    "motor": None,
-    "lanes": None,
-    "ace-type": None,
-    "box-uid": None,
-    **{flag: ("on", "off") for flag in TOGGLE_FLAGS},
-}
+TOGGLE_FLAGS: Dict[str, str] = {flag.name: flag.toggle for flag in LONG_FLAGS if flag.toggle}
+
+
+def flag_names(scope: str) -> Tuple[str, ...]:
+    """
+    The long flags that only apply to one kind of install.
+
+    :param scope: `SCOPE_FIRST` or `SCOPE_ADDITIONAL`
+    :return Tuple[str, ...]: the flag names, in table order
+    """
+    return tuple(flag.name for flag in LONG_FLAGS if flag.scope == scope)
+
+
+def _usage(flag: Flag) -> str:
+    """
+    The flag with its value as the help shows it.
+
+    :param flag: the long flag
+    :return str: for example `--existing <o|s|b>`
+    """
+    if flag.metavar:
+        return f"--{flag.name} {flag.metavar}"
+    if flag.values:
+        return f"--{flag.name} <{'|'.join(flag.values)}>"
+    return f"--{flag.name}"
+
+
+def _flag_help_lines() -> Tuple[str, ...]:
+    """
+    The help lines of the long flags, a line break in a help text continues under it.
+
+    :return Tuple[str, ...]: one line per flag, or more for a long help text
+    """
+    lines: List[str] = []
+    for flag in LONG_FLAGS:
+        first, *rest = flag.help.split("\n")
+        lines.append(f"  {_usage(flag):<{_USAGE_WIDTH}}{first}")
+        lines.extend(" " * (_USAGE_WIDTH + 2) + line for line in rest)
+    return tuple(lines)
+
+
 _HELP_LINES = (
     "Usage: install-afc.sh [options]",
     "",
@@ -82,27 +155,7 @@ _HELP_LINES = (
     "  -h                          Display this help message",
     "",
     "Install a unit without the menu (install-afc.sh only):",
-    "  --unit <unit>               BoxTurtle_4Lane, BoxTurtle_8Lane, NightOwl, HTLF, QuattroBox,",
-    "                              Claymore, EMU, ViViD, OpenAMS, ACE or CFS",
-    "  --additional                Add another unit to an existing install",
-    "  --name <name>               Unit name",
-    "  --existing <o|s|b>          Overwrite, skip or back up existing files",
-    "  --extruder <name>           Printer extruder the unit connects to",
-    "  --extruder-section <name>   Name for a new AFC_extruder section",
-    "  --toolhead <sensor|ramming> Toolhead sensor or ramming",
-    "  --sensor-pin <pin>          Toolhead sensor pin",
-    "  --buffer <type>             Buffer type",
-    "  --advance-pin <pin>         TurtleNeck advance pin",
-    "  --trailing-pin <pin>        TurtleNeck trailing pin",
-    "  --adc-pin <pin>             FPS/PSF buffer ADC pin",
-    "  --share-buffer <name>       Existing buffer an additional unit shares",
-    "  --board <type>              HTLF, NightOwl, QuattroBox, Claymore or EMU board",
-    "  --motor <type>              QuattroBox motor",
-    "  --lanes <number>            EMU lane count",
-    "  --ace-type <V1|V2_Pro>      ACE version",
-    "  --box-uid <uid>             First CFS box's uid, when adding another box",
-    "  --includes, --tip-forming, --toolhead-cutter, --hub-cutter, --kick, --park, --poop,",
-    "  --wipe, --tip-cut-servo     <on|off>",
+    *_flag_help_lines(),
     "",
     "Example:",
     " {prog} [-a <moonraker address>] [-k <klipper_path>] [-s <klipper_service_name>] "
@@ -141,8 +194,9 @@ def _getopts(argv: List[str]) -> Iterator[Tuple[str, str]]:
     """
     Walk the flags as `getopts` would, yielding `(flag, value)` pairs.
 
-    `value` is empty for `t`, `h` and `--additional`. An unknown flag yields `("?", flag)`
-    and a flag missing its value yields `(":", flag)`; the walk stops after either.
+    `value` is empty for `t`, `h` and a long flag without a value. An unknown flag yields
+    `("?", flag)` and a flag missing its value yields `(":", flag)`; the walk stops after
+    either.
 
     :param argv: arguments without the program name
     :return Iterator[Tuple[str, str]]: the flags in order
@@ -155,12 +209,12 @@ def _getopts(argv: List[str]) -> Iterator[Tuple[str, str]]:
             return
         if word.startswith("--"):
             name = word[2:]
-            if name == _ADDITIONAL:
-                yield name, ""
-                continue
-            if name not in _LONG_FLAGS:
+            if name not in _FLAGS:
                 yield "?", name
                 return
+            if _FLAGS[name].values == NO_VALUE:
+                yield name, ""
+                continue
             if (index >= len(argv)
                 or not argv[index]
                 or argv[index].startswith("--")):
@@ -229,8 +283,8 @@ def parse_args(
         elif flag in _VALUE_FLAGS:
             setattr(args, _VALUE_FLAGS[flag], value)
         else:
-            allowed = _LONG_FLAGS.get(flag)
-            if ((allowed is not None
+            allowed = _FLAGS[flag].values
+            if ((allowed
                  and value not in allowed)
                 or (flag == "extruder-section"
                     and any(ch.isspace() for ch in value))):

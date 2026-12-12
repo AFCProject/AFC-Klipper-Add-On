@@ -11,6 +11,7 @@ from installer.unit_registry.extruders import (
     find_printer_extruders,
     resolve_afc_extruder_section,
     section_for_extruder,
+    should_apply_unit_extruder,
 )
 from installer.unit_registry.selection import UnitSelection
 from tests.installer.fakes import RecordingConsole, ScriptedPrompter
@@ -155,6 +156,38 @@ def _write_template(ctx: Context, text: str) -> Path:
     path = templates / "AFC_Hardware-AFC.cfg"
     path.write_text(text)
     return path
+
+
+class TestShouldApplyUnitExtruder:
+    def ctx(self, tmp_path: Path, printer: str, **answers: str) -> Context:
+        ctx = _ctx(tmp_path)
+        (ctx.printer_config_dir / "printer.cfg").write_text(printer)
+        ctx.answers = dict(answers)
+        return ctx
+
+    def test_one_extruder_and_no_flags_leaves_it_alone(self, tmp_path: Path) -> None:
+        assert should_apply_unit_extruder(self.ctx(tmp_path, "[extruder]\n")) is False
+
+    def test_no_printer_config_and_no_flags_leaves_it_alone(self, tmp_path: Path) -> None:
+        assert should_apply_unit_extruder(_ctx(tmp_path)) is False
+
+    def test_flags_that_name_no_extruder_leave_it_alone(self, tmp_path: Path) -> None:
+        ctx = self.ctx(tmp_path, "[extruder]\n", unit="CFS", name="Box", buffer="None")
+        assert should_apply_unit_extruder(ctx) is False
+
+    def test_more_than_one_extruder_applies_it(self, tmp_path: Path) -> None:
+        assert should_apply_unit_extruder(
+            self.ctx(tmp_path, "[extruder]\n[extruder1]\n")) is True
+
+    def test_the_extruder_flag_applies_it_with_one_extruder(self, tmp_path: Path) -> None:
+        ctx = self.ctx(tmp_path, "[extruder1]\n", extruder="extruder1")
+        assert should_apply_unit_extruder(ctx) is True
+
+    def test_the_extruder_section_flag_applies_it_with_one_extruder(
+        self, tmp_path: Path
+    ) -> None:
+        ctx = self.ctx(tmp_path, "[extruder1]\n", **{"extruder-section": "MyExt"})
+        assert should_apply_unit_extruder(ctx) is True
 
 
 class TestFindAfcExtruderSections:
