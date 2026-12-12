@@ -29,8 +29,9 @@ except:
     err_str = f"Error when trying to import afc_lib.utils\n{trace}"
     raise config_error(err_str)
 
-try: from extras.AFC_respond import AFCprompt
-except: raise config_error(ERROR_STR.format(import_lib="AFC_respond", trace=traceback.format_exc()))
+try: from afc_lib.prompt import AFCprompt
+except: raise config_error(
+    ERROR_STR.format(import_lib="afc_lib.prompt", trace=traceback.format_exc()))
 
 try: from extras.AFC_lane import SpeedMode, AssistActive, AFCHomingPoints, MoveDirection
 except:

@@ -39,8 +39,8 @@ try: from afc_lib.utils import ERROR_STR
 except: raise error("Error when trying to import afc_lib.utils.ERROR_STR\n{trace}".format(
                     trace=traceback.format_exc()))
 
-try: from extras.AFC_respond import AFCprompt
-except: raise error(ERROR_STR.format(import_lib="AFC_respond", trace=traceback.format_exc()))
+try: from afc_lib.prompt import AFCprompt
+except: raise error(ERROR_STR.format(import_lib="afc_lib.prompt", trace=traceback.format_exc()))
 
 try: from extras.AFC_lane import AssistActive, MoveDirection
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))

@@ -539,9 +539,9 @@ class TestModuleImportGuards:
 
     def test_afc_respond_import_failure_raises_configparser_error(self):
         with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_ace_with_blocked_dependency("extras.AFC_respond")
+            _exec_afc_ace_with_blocked_dependency("afc_lib.prompt")
         assert str(exc_info.value).startswith(
-            "Error trying to import AFC_respond, please rerun install-afc.sh")
+            "Error trying to import afc_lib.prompt, please rerun install-afc.sh")
 
 
 class TestAfcACEInit:

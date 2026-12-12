@@ -4924,12 +4924,18 @@ class TestModuleImportGuards:
         assert str(e.value).startswith(
             "Error when trying to import afc_lib.utils.ERROR_STR")
 
-    @pytest.mark.parametrize("module", ["AFC_unit", "AFC_lane", "AFC_respond"])
+    @pytest.mark.parametrize("module", ["AFC_unit", "AFC_lane"])
     def test_afc_modules(self, module):
         with pytest.raises(P.CONFIG_ERROR) as e:
             _exec_with_blocked_dependency(f"extras.{module}")
         assert str(e.value).startswith(f"Error trying to import {module}, please rerun "
                                        f"install-afc.sh")
+
+    def test_afc_prompt(self):
+        with pytest.raises(P.CONFIG_ERROR) as e:
+            _exec_with_blocked_dependency("afc_lib.prompt")
+        assert str(e.value).startswith(
+            "Error trying to import afc_lib.prompt, please rerun install-afc.sh")
 
 
 # Unit hooks AFC calls

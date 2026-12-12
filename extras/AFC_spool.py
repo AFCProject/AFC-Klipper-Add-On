@@ -18,8 +18,9 @@ try: from afc_lib.utils import natural_sort_key
 except: raise error("Error when trying to import afc_lib.utils.natural_sort_key\n{trace}".format(
                     trace=traceback.format_exc()))
 
-try: from extras.AFC_respond import AFCprompt
-except: raise error("Error when trying to import AFC_respond.AFCprompt\n{trace}".format(trace=traceback.format_exc()))
+try: from afc_lib.prompt import AFCprompt
+except: raise error("Error when trying to import afc_lib.prompt.AFCprompt\n{trace}".format(
+                    trace=traceback.format_exc()))
 
 if TYPE_CHECKING:
     from gcode import GCodeCommand
