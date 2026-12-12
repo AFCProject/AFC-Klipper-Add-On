@@ -3,6 +3,7 @@ from typing import List, Sequence
 
 import pytest
 
+from installer.cli import LONG_FLAGS
 from installer.platform_core.context import Context
 from installer.unit_registry.base import UnitType
 from installer.unit_registry.options import (
@@ -41,6 +42,13 @@ class TestChoiceOption:
     def test_value_is_the_current_attribute_text(self) -> None:
         sel = UnitSelection(htlf_board_type="b")
         assert self.option().value(sel) == "b"
+
+    def test_it_has_no_flag_unless_given_one(self) -> None:
+        assert self.option().flag == ""
+        assert ChoiceOption("Thing", "htlf_board_type", ("a",), flag="board").flag == "board"
+
+    def test_choices_for_is_every_choice(self) -> None:
+        assert self.option().choices_for(UnitSelection()) == ("a", "b", "c")
 
     def test_activate_steps_to_the_next_choice_and_reports_it(self, tmp_path: Path) -> None:
         sel = UnitSelection(htlf_board_type="a")
@@ -102,6 +110,22 @@ class TestEmuLaneOptionActivate:
         sel.emu_num_lanes = 5
         assert activate(option, tmp_path, sel) == "EMU Lane Count: 6"
         assert sel.emu_num_lanes == 6
+        assert option.choices == EMU_LANE_OPTIONS
+
+
+class TestEmuLaneOptionChoicesFor:
+    @pytest.mark.parametrize("board,expected", [
+        ("EBB", ("1", "2", "3", "4", "5", "6", "7", "8")),
+        ("SLB", ("1", "2", "3", "4", "5", "6", "7", "8")),
+        ("EMB_C", ("2", "3", "4", "5")),
+    ])
+    def test_counts_the_board_supports(self, board: str, expected: tuple) -> None:  # type: ignore
+        option = EmuLaneOption("EMU Lane Count", "emu_num_lanes", EMU_LANE_OPTIONS, cast=int)
+        assert option.choices_for(UnitSelection(emu_board_type=board)) == expected
+
+    def test_the_option_keeps_its_own_choices(self) -> None:
+        option = EmuLaneOption("EMU Lane Count", "emu_num_lanes", EMU_LANE_OPTIONS, cast=int)
+        option.choices_for(UnitSelection(emu_board_type="EMB_C"))
         assert option.choices == EMU_LANE_OPTIONS
 
 
@@ -192,6 +216,61 @@ class TestUnitTypeDefaults:
         assert unit.buffer_selectable is not no_choice
         expected = "an FPS Board" if unit.key == "OpenAMS" else "a TurtleNeck buffer"
         assert unit.ramming_hardware == expected
+
+
+class PlainUnit(UnitType):
+    display_name = "Plain"
+    key = "Plain"
+    additional_name_prefix = "Plain"
+
+    def copy_files(self, ctx, console, prompter, sel) -> None:  # type: ignore
+        pass
+
+    def install_options(self) -> List[UnitOption]:
+        return [
+            NameOption("Plain Name"),
+            ChoiceOption("Plain Size", "htlf_board_type", ("a", "b")),
+            ChoiceOption("Plain Board", "claymore_board_type", ("c",), flag="board"),
+        ]
+
+
+FLAG_ATTRS = {
+    "BoxTurtle_4Lane": {}, "BoxTurtle_8Lane": {}, "OpenAMS": {}, "ViViD": {}, "CFS": {},
+    "NightOwl": {"board": "nightowl_board_type"},
+    "HTLF": {"board": "htlf_board_type"},
+    "Claymore": {"board": "claymore_board_type"},
+    "QuattroBox": {"board": "qb_board_type", "motor": "qb_motor_type"},
+    "EMU": {"board": "emu_board_type", "lanes": "emu_num_lanes"},
+    "ACE": {"ace-type": "ace_unit_type"},
+}
+
+
+class TestUnitTypeFlagOptions:
+    @pytest.mark.parametrize("key", FLAG_ATTRS)
+    def test_each_unit_declares_its_flags(self, key: str) -> None:
+        unit = next(item for item in UNIT_TYPES if item.key == key)
+        flags = {flag: option.attr for flag, option in unit.flag_options().items()}
+        assert flags == FLAG_ATTRS[key]
+
+    def test_only_choices_that_name_a_flag_count(self) -> None:
+        options = PlainUnit().flag_options()
+        assert list(options) == ["board"]
+        assert options["board"].attr == "claymore_board_type"
+
+    def test_every_unit_is_covered_above(self) -> None:
+        assert set(FLAG_ATTRS) == {unit.key for unit in UNIT_TYPES}
+
+    def test_every_declared_flag_is_in_the_flag_table(self) -> None:
+        table = {flag.name: flag for flag in LONG_FLAGS}
+        for unit in UNIT_TYPES:
+            for name in unit.flag_options():
+                assert name in table, (unit.key, name)
+                assert table[name].values is None, (unit.key, name)
+
+
+class TestUnitTypeAdditionalRefusal:
+    def test_a_unit_adds_another_by_default(self, tmp_path: Path) -> None:
+        assert PlainUnit().additional_refusal(make_ctx(tmp_path)) is None
 
 
 class TestQuattroBoxCycling:

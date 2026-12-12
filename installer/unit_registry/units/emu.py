@@ -109,8 +109,9 @@ class Emu(UnitType):
         :return List[UnitOption]: the hardware options
         """
         return [
-            EmuLaneOption("EMU Lane Count", "emu_num_lanes", EMU_LANE_OPTIONS, cast=int),
-            EmuBoardOption("EMU Board Type", "emu_board_type", EMU_BOARD_TYPES),
+            EmuLaneOption("EMU Lane Count", "emu_num_lanes", EMU_LANE_OPTIONS, cast=int,
+                          flag="lanes"),
+            EmuBoardOption("EMU Board Type", "emu_board_type", EMU_BOARD_TYPES, flag="board"),
         ]
 
     def install_options(self) -> List[UnitOption]:

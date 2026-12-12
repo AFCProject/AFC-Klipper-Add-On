@@ -140,8 +140,8 @@ class QuattroBox(UnitType):
 
     def _hardware_options(self) -> List[UnitOption]:
         return [
-            ChoiceOption("QuattroBox Board Type", "qb_board_type", QB_BOARD_TYPES),
-            ChoiceOption("QuattroBox Motor Type", "qb_motor_type", QB_MOTOR_TYPES),
+            ChoiceOption("QuattroBox Board Type", "qb_board_type", QB_BOARD_TYPES, flag="board"),
+            ChoiceOption("QuattroBox Motor Type", "qb_motor_type", QB_MOTOR_TYPES, flag="motor"),
         ]
 
     def install_options(self) -> List[UnitOption]:

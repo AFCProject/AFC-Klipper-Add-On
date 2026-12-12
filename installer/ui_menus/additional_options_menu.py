@@ -20,7 +20,11 @@ from installer.unit_registry.buffers import (
     apply_unit_buffer,
     prompt_shared_buffer_name,
 )
-from installer.unit_registry.extruders import apply_unit_extruder, find_printer_extruders
+from installer.unit_registry.extruders import (
+    apply_unit_extruder,
+    find_printer_extruders,
+    should_apply_unit_extruder,
+)
 from installer.unit_registry.options import UnitOption
 from installer.unit_registry.naming import name_in_use_message, verify_name_not_in_use
 from installer.unit_registry.registry import (
@@ -158,7 +162,7 @@ class AdditionalOptionsMenu:
         if supported and sel.additional_buffer_type == "None":
             shared = prompt_shared_buffer_name(ctx, deps.console, deps.prompter)
         deps.actions.install_additional(state)
-        if len(find_printer_extruders(ctx)) > 1:
+        if should_apply_unit_extruder(ctx):
             apply_unit_extruder(ctx, deps.console, deps.prompter, sel)
         if supported:
             if sel.additional_buffer_type != "None":
@@ -200,6 +204,14 @@ class AdditionalOptionsMenu:
         )
         state.message = message
         return "main"
+
+    def install(self) -> str:
+        """
+        Install the selected unit without reading a choice.
+
+        :return str: the next menu: "main" on success, this screen if the name is taken
+        """
+        return self._install()
 
     def step(self) -> Optional[str]:
         """

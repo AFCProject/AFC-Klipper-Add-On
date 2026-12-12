@@ -219,3 +219,11 @@ class TestRegistry:
         state = make_state(tmp_path)
         assert isinstance(MENUS["unit_type_install"](state, deps), UnitTypeMenu)
         assert isinstance(MENUS["unit_type_additional"](state, deps), UnitTypeMenu)
+
+
+class TestChoose:
+    def test_selects_by_number_without_reading(self, tmp_path: Path) -> None:
+        menu, state, _, _, prompter = build(tmp_path, INSTALL, [])
+        assert menu.choose(len(NAMES)) == "install_options"
+        assert state.selection.installation_type == NAMES[-1]
+        assert prompter.prompts == []

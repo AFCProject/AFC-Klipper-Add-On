@@ -15,7 +15,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 from installer.config_editor.blocks import section_names, set_key_in_section
 from installer.config_editor.document import ConfigDocument
 from installer.config_editor.edits import replace_text
-from installer.platform_core.console import Console, Prompter
+from installer.platform_core.console import Console, Prompter, ask_until
 from installer.platform_core.context import Context
 from installer.platform_core.fsops import safe_copy
 from installer.unit_registry.base import BufferTarget, UnitType
@@ -98,6 +98,17 @@ def _box_addr(box: CfsBox) -> int:
         return int(box.options.get("box_addr", "1"))
     except ValueError:
         return 0
+
+
+def _free_addrs(boxes: List[CfsBox]) -> List[int]:
+    """
+    The box addresses on the chain that no box uses yet.
+
+    :param boxes: the boxes already configured
+    :return List[int]: the free addresses, lowest first
+    """
+    used = {_box_addr(box) for box in boxes}
+    return [addr for addr in range(1, MAX_BOXES + 1) if addr not in used]
 
 
 def _next_lane_number(cfg_dir: Path) -> int:
@@ -235,8 +246,7 @@ class Cfs(UnitType):
             if safe_copy(ctx, console, prompter, template, unit_file) == "copied":
                 replace_text(unit_file, FIRST_NAME, name)
             return
-        used = {_box_addr(box) for box in boxes}
-        free = [addr for addr in range(1, MAX_BOXES + 1) if addr not in used]
+        free = _free_addrs(boxes)
         if not free:
             console.print_msg(
                 "WARNING",
@@ -245,7 +255,7 @@ class Cfs(UnitType):
             return
         first = boxes[0]
         if not first.options.get("box_uid"):
-            self._ask_first_uid(console, prompter, first)
+            self._ask_first_uid(console, prompter, first, ctx.answers.get("box-uid", ""))
         text = additional_box_config(name, first, free[0], _next_lane_number(cfg))
         with tempfile.TemporaryDirectory() as tmp:
             generated = Path(tmp) / unit_file.name
@@ -253,7 +263,19 @@ class Cfs(UnitType):
             # safe_copy asks before replacing an existing file, like every other unit
             safe_copy(ctx, console, prompter, generated, unit_file)
 
-    def _ask_first_uid(self, console: Console, prompter: Prompter, first: CfsBox) -> None:
+    def additional_refusal(self, ctx: Context) -> Optional[str]:
+        """
+        Refuse another box once every address on the chain is taken.
+
+        :param ctx: installer context
+        :return Optional[str]: the reason when the chain is full, otherwise None
+        """
+        if _free_addrs(find_cfs_boxes(ctx.afc_config_dir)):
+            return None
+        return f"A CFS chain takes at most {MAX_BOXES} boxes."
+
+    def _ask_first_uid(self, console: Console, prompter: Prompter, first: CfsBox,
+                       given: str = "") -> None:
         """
         Ask for the first box's uid and write it to its section. A mistyped uid is asked
         for again; an empty answer leaves it for later.
@@ -261,34 +283,41 @@ class Cfs(UnitType):
         :param console: where messages go
         :param prompter: where the answer comes from
         :param first: the chain's first box
+        :param given: uid from the command line, so the prompt is skipped when it is valid
         """
         console.print_msg(
             "INFO",
             f"Every box on a CFS chain needs box_uid, and {first.name} has none yet. Run "
             f"AFC_CFS_STATUS UNIT={first.name} in the console and copy its box uid.",
         )
-        while True:
-            answer = (prompter.ask(f"Box uid for {first.name} (press enter to set it later): ")
-                      or "").strip()
-            if not answer:
-                console.print_msg(
-                    "WARNING",
-                    f"Set box_uid in [AFC_CFS {first.name}] in {first.path} before restarting "
-                    "Klipper; it refuses the config while a box on the chain has none.",
-                )
-                return
-            uid = normalize_uid(answer)
-            if uid is not None:
-                # the header exactly as found (trailing spaces, CRLF line ends), or nothing
-                # matches and the uid isn't written
-                header = first.header or f"[AFC_CFS {first.name}]"
-                set_key_in_section(first.path, header, "box_uid", uid)
-                return
+
+        def reject(answer: str) -> None:
             console.print_msg(
                 "WARNING",
                 f"That isn't a box uid ({answer!r}): it is 24 hex digits, as AFC_CFS_STATUS "
                 "shows it. Try again, or press enter to set it later.",
             )
+
+        uid = normalize_uid(given)
+        if (uid is None
+            and given.strip()):
+            reject(given.strip())
+        if uid is None:
+            uid = normalize_uid(ask_until(
+                prompter, f"Box uid for {first.name} (press enter to set it later): ",
+                lambda answer: not answer or normalize_uid(answer) is not None, reject,
+                at_eof=""))
+        if uid is None:
+            console.print_msg(
+                "WARNING",
+                f"Set box_uid in [AFC_CFS {first.name}] in {first.path} before restarting "
+                "Klipper; it refuses the config while a box on the chain has none.",
+            )
+            return
+        # the header exactly as found (trailing spaces, CRLF line ends), or nothing
+        # matches and the uid isn't written
+        header = first.header or f"[AFC_CFS {first.name}]"
+        set_key_in_section(first.path, header, "box_uid", uid)
 
     def buffer_target(self, ctx: Context, sel: UnitSelection) -> BufferTarget:
         """

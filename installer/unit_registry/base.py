@@ -8,11 +8,11 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import List, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from installer.platform_core.console import Console, Prompter
 from installer.platform_core.context import Context
-from installer.unit_registry.options import UnitOption
+from installer.unit_registry.options import ChoiceOption, UnitOption
 from installer.unit_registry.selection import UnitSelection
 
 GENERIC_BUFFER_OPTIONS: Tuple[str, ...] = (
@@ -131,6 +131,28 @@ class UnitType(ABC):
         :return List[UnitOption]: the options, in display order
         """
         return []
+
+    def flag_options(self) -> Dict[str, ChoiceOption]:
+        """
+        The install options a long command line flag can set, by flag name.
+
+        :return Dict[str, ChoiceOption]: the options that declare a flag
+        """
+        return {
+            option.flag: option
+            for option in self.install_options()
+            if (isinstance(option, ChoiceOption)
+                and option.flag)
+        }
+
+    def additional_refusal(self, ctx: Context) -> Optional[str]:
+        """
+        Why another unit of this type cannot be added, or None when it can.
+
+        :param ctx: installer context
+        :return Optional[str]: the reason, or None
+        """
+        return None
 
     def refresh_additional_name(self, ctx: Context, sel: UnitSelection) -> None:
         """
