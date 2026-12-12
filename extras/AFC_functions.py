@@ -45,8 +45,8 @@ except: raise error(ERROR_STR.format(import_lib="afc_lib.prompt", trace=tracebac
 try: from extras.AFC_lane import AssistActive, MoveDirection
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
 
-try: from extras.AFC_unit import CALI_WARN
-except: raise error(ERROR_STR.format(import_lib="AFC_unit", trace=traceback.format_exc()))
+try: from afc_lib.unit import CALI_WARN
+except: raise error(ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc()))
 
 # BUTTON_CALIBRATION_PRESS_DELTA, BUTTON_CALIBRATION_RANGE, BUTTON_CALIBRATION_SAMPLE_COUNT, and
 # ADC_SATURATION_RATIO live on AFCButton itself as per-button config options, since the right value

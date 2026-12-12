@@ -1,5 +1,5 @@
 """
-Unit tests for extras/AFC_unit.py
+Unit tests for lib/src/afc_lib/unit/unit.py
 
 Covers:
   - afcUnit.__str__: returns name
@@ -18,7 +18,7 @@ from unittest.mock import MagicMock, call
 
 import pytest
 
-from extras.AFC_unit import afcUnit
+from afc_lib.unit import afcUnit
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -1560,7 +1560,7 @@ class TestCmdUnitLaneCalibration:
         Run UNIT_LANE_CALIBRATION and return the prompt's create_custom_p call.
         """
         prompt = MagicMock()
-        monkeypatch.setattr("extras.AFC_unit.AFCprompt", MagicMock(return_value=prompt))
+        monkeypatch.setattr("afc_lib.unit.unit.AFCprompt", MagicMock(return_value=prompt))
         unit._eject_to_calibrate = False
         unit.cmd_UNIT_LANE_CALIBRATION(MagicMock())
         prompt.create_custom_p.assert_called_once()

@@ -26,8 +26,8 @@ try: from extras.AFC_lane import (
 )
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
 
-try: from extras.AFC_unit import afcUnit
-except: raise error(ERROR_STR.format(import_lib="AFC_unit", trace=traceback.format_exc()))
+try: from afc_lib.unit import afcUnit
+except: raise error(ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc()))
 
 class afcBoxTurtle(afcUnit):
     MAX_NUM_MOVES = 40

@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from extras.AFC_hub import afc_hub
     from extras.AFC_buffer import AFCBuffer
     from extras.AFC_stepper import AFCExtruderStepper
-    from extras.AFC_unit import afcUnit
+    from afc_lib.unit import afcUnit
     from pins import PrinterPins
     from query_endstops import QueryEndstops
 

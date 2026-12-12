@@ -61,7 +61,7 @@ def _make_real_unit_obj(afc):
     object so lane.unit_obj.afc is the same instance the test already
     wired up, for tests that need lane_fault()'s LED logic to run for
     real rather than as a mocked call."""
-    from extras.AFC_unit import afcUnit
+    from afc_lib.unit import afcUnit
     from tests.conftest import MockConfig, MockPrinter
 
     printer = MockPrinter(afc=afc)

@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from extras.AFC_spool import AFCSpool
     from extras.AFC_error import afcError
     from extras.AFC_stepper import AFCExtruderStepper
-    from extras.AFC_unit import afcUnit
+    from afc_lib.unit import afcUnit
     from afc_lib.utils import AFCGcmd
 
 ERROR_STR = "Error trying to import {import_lib}, please rerun install-afc.sh script in your AFC-Klipper-Add-On directory then restart klipper\n\n{trace}"
