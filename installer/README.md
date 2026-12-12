@@ -163,9 +163,10 @@ A unit that cannot take another unit of its type returns the reason from
 ### The shell filter
 
 `afc_find_python` in `include/py_installer.sh` looks for `-y` before Python starts, so it cannot
-read the table. It skips every long flag and the value after it, and keeps each short flag with
-its value, which may start with `--` as `getopts` allows. The one long flag without a value,
-`--additional`, is named there. Keep it in step with `NO_VALUE` in `cli.py`.
+read the table. It names no flag: it drops every long flag and the word after it, unless that
+word is another flag, and keeps each short flag with its value, which may start with `--` as
+`getopts` allows. A new row in the table needs no change there, and a shim test runs every row
+through the filter.
 
 ### The flow
 

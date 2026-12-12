@@ -16,6 +16,7 @@ from installer.cli import (
     Flag,
     build_context,
     flag_names,
+    flag_values,
     help_text,
     parse_args,
     requested_branch,
@@ -195,6 +196,18 @@ class TestFlagNames:
         assert flag_names(SCOPE_ANY) == (
             "unit", "additional", "name", "existing", "extruder", "extruder-section", "buffer",
             "advance-pin", "trailing-pin", "adc-pin", "board", "motor", "lanes", "ace-type")
+
+
+class TestFlagValues:
+    def test_the_listed_values(self) -> None:
+        assert flag_values("toolhead") == ("sensor", "ramming")
+        assert flag_values("kick") == ("on", "off")
+
+    def test_free_text_lists_none(self) -> None:
+        assert flag_values("name") == ()
+
+    def test_a_flag_without_a_value_lists_none(self) -> None:
+        assert flag_values("additional") == ()
 
 
 class TestToggleFlags:

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import NoReturn, Set
 
-from installer.cli import SCOPE_ADDITIONAL, SCOPE_FIRST, TOGGLE_FLAGS, flag_names
+from installer.cli import SCOPE_ADDITIONAL, SCOPE_FIRST, TOGGLE_FLAGS, flag_names, flag_values
 from installer.platform_core.console import ask_until
 from installer.platform_core.errors import InstallerExit
 from installer.ui_menus.additional_options_menu import AdditionalOptionsMenu
@@ -24,7 +24,7 @@ from installer.unit_registry.registry import UNIT_TYPES
 
 _FIRST_ONLY = flag_names(SCOPE_FIRST)
 _ADDITIONAL_ONLY = flag_names(SCOPE_ADDITIONAL)
-_TOOLHEAD = {"sensor": "Sensor", "ramming": "Ramming"}
+_TOOLHEAD = {value: value.capitalize() for value in flag_values("toolhead")}
 _PIN_PROMPT = "Enter toolhead sensor pin (Example: nhk:gpio13): "
 
 

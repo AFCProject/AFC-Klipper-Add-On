@@ -8,6 +8,7 @@ from typing import List, Optional, Tuple
 
 import pytest
 
+from installer.cli import LONG_FLAGS, NO_VALUE, Flag
 from tests.installer.paths import REPO_ROOT
 
 SCRIPTS = [("install-afc.sh", "install"), ("update-afc.sh", "update")]
@@ -158,6 +159,28 @@ class TestInterpreterChoice:
         [call] = host.calls()
         assert call[0] == str(venv)
         assert call[1] == f"-m installer install {' '.join(before)} -y {venv.parent}"
+
+    @pytest.mark.parametrize("flag", LONG_FLAGS, ids=[flag.name for flag in LONG_FLAGS])
+    def test_every_long_flag_in_the_table_leaves_the_venv_flag_findable(
+        self, host: Host, tmp_path: Path, flag: Flag
+    ) -> None:
+        host.python("python3")
+        venv = host.venv_python(tmp_path / "venv")
+        value = [] if flag.values == NO_VALUE else list(flag.values or ("x",))[:1]
+        for argv in ([f"--{flag.name}", *value, "-y", str(venv.parent)],
+                     ["-y", str(venv.parent), f"--{flag.name}", *value]):
+            host.run("install-afc.sh", *argv)
+            assert host.calls()[-1][0] == str(venv)
+            assert host.calls()[-1][1] == f"-m installer install {' '.join(argv)}"
+
+    def test_a_long_flag_at_the_end_is_left_to_the_installer(
+        self, host: Host, tmp_path: Path
+    ) -> None:
+        host.python("python3")
+        venv = host.venv_python(tmp_path / "venv")
+        host.run("install-afc.sh", "-y", str(venv.parent), "--name")
+        assert host.calls()[0][0] == str(venv)
+        assert host.calls()[0][1] == f"-m installer install -y {venv.parent} --name"
 
     @pytest.mark.parametrize("before", [
         ["-p", "--config"], ["-b", "--unit"], ["-p", "--config", "-m", "--additional"],

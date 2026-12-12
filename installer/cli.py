@@ -27,8 +27,6 @@ _VALUE_FLAGS: Dict[str, str] = {
 SCOPE_ANY = "any"
 SCOPE_FIRST = "first"
 SCOPE_ADDITIONAL = "additional"
-# The shell filter in include/py_installer.sh cannot read the table below, so it skips the
-# one flag without a value, `--additional`, by name. Keep the two in step.
 NO_VALUE: Tuple[str, ...] = ()
 _ON_OFF: Tuple[str, ...] = ("on", "off")
 _USAGE_WIDTH = 28
@@ -53,7 +51,9 @@ class Flag(NamedTuple):
 
 
 # The one table of long flags: parsing, the toggle flags, the install scopes and the help
-# are all derived from it.
+# are all derived from it. include/py_installer.sh drops long flags without reading it, so a
+# value here must not start with -. Keep the two in step: a test in
+# tests/installer/test_entrypoint_shims.py runs every row through that script.
 LONG_FLAGS: Tuple[Flag, ...] = (
     Flag("unit", None,
          "BoxTurtle_4Lane, BoxTurtle_8Lane, NightOwl, HTLF, QuattroBox,\n"
@@ -91,6 +91,16 @@ LONG_FLAGS: Tuple[Flag, ...] = (
 _FLAGS: Dict[str, Flag] = {flag.name: flag for flag in LONG_FLAGS}
 # long flag -> the install toggle it sets
 TOGGLE_FLAGS: Dict[str, str] = {flag.name: flag.toggle for flag in LONG_FLAGS if flag.toggle}
+
+
+def flag_values(name: str) -> Tuple[str, ...]:
+    """
+    The values a long flag allows.
+
+    :param name: the flag without its dashes
+    :return Tuple[str, ...]: the values, empty for free text or a flag without a value
+    """
+    return _FLAGS[name].values or ()
 
 
 def flag_names(scope: str) -> Tuple[str, ...]:

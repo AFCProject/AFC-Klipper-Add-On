@@ -32,14 +32,20 @@ afc_find_python() {
   # python3, then python (K1 OS only has /usr/bin/python). Returns 1 if none is 3.8+.
   local venv="" opt candidate
   local short=()
-  # getopts can't read the long flags, so drop them and their values first. A short flag
-  # keeps its value even when that starts with --. --additional has no value, as in
-  # installer/cli.py, and has to stay in step with it.
+  # getopts can't read the long flags, so drop them first, with the word after each unless
+  # that is another flag. A short flag keeps its value even when that starts with --.
+  # The long flags are the LONG_FLAGS table in installer/cli.py. This reads none of them, so
+  # a value there must not start with -. Keep the two in step: a test in
+  # tests/installer/test_entrypoint_shims.py runs every row of that table through this loop.
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --) break ;;
-      --additional) ;;
-      --?*) [ "$#" -gt 1 ] && shift ;;
+      --?*)
+        case "${2-}" in
+          -*|"") ;;
+          *) shift ;;
+        esac
+        ;;
       -?*)
         short+=("$1")
         if afc_short_takes_next "$1" && [ "$#" -gt 1 ]; then

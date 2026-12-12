@@ -56,6 +56,11 @@ def install(make, flags, answers=()):
 CFS_FLAGS = {"unit": "CFS", "sensor-pin": "nozzle_mcu:PA10"}
 
 
+class TestToolheadValues:
+    def test_each_toolhead_value_names_a_toolhead_choice(self):
+        assert flag_install._TOOLHEAD == {"sensor": "Sensor", "ramming": "Ramming"}
+
+
 class TestFail:
     def test_prints_and_exits(self, make):
         _, deps = make({})
