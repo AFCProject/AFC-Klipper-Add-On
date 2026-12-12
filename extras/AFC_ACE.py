@@ -54,9 +54,9 @@ except:
     error_str = ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc())
     raise error(error_str)
 
-try: from extras.AFC_unit import afcUnit
+try: from afc_lib.unit import afcUnit
 except:
-    error_str = ERROR_STR.format(import_lib="AFC_unit", trace=traceback.format_exc())
+    error_str = ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc())
     raise error(error_str)
 
 try: from afc_lib.prompt import AFCprompt

@@ -19,8 +19,8 @@ try: from afc_lib.sensors import add_filament_switch
 except: raise config_error(
     ERROR_STR.format(import_lib="afc_lib.sensors", trace=traceback.format_exc()))
 
-try: from extras.AFC_unit import SENSORLESS_UNITS
-except: raise config_error(ERROR_STR.format(import_lib="AFC_unit", trace=traceback.format_exc()))
+try: from afc_lib.unit import SENSORLESS_UNITS
+except: raise config_error(ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc()))
 
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from klippy import Printer
     from extras.AFC import afc
     from extras.AFC_lane import AFCLane
-    from extras.AFC_unit import afcUnit
+    from afc_lib.unit import afcUnit
 
 class afc_hub:
     def __init__(self, config: ConfigWrapper) -> None:
