@@ -817,7 +817,7 @@ class TestAFCStatsPrintStats:
         formatting, so this can't drift out of sync with the source again.
         fwd/rwd may each be None, mirroring a lane with only one motor pin
         defined."""
-        from extras.AFC_assist import Espooler
+        from afc_lib.assist import Espooler
         fake_self = MagicMock()
         fake_self.afc_motor_fwd = MagicMock() if fwd is not None else None
         fake_self.afc_motor_rwd = MagicMock() if rwd is not None else None

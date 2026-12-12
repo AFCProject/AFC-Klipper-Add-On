@@ -35,8 +35,8 @@ except: raise error("Error when trying to import afc_lib.utils\n{trace}".format(
 try: from afc_lib.sensors import add_filament_switch
 except: raise error(ERROR_STR.format(import_lib="afc_lib.sensors", trace=traceback.format_exc()))
 
-try: from extras import AFC_assist
-except: raise error(ERROR_STR.format(import_lib="AFC_assist", trace=traceback.format_exc()))
+try: from afc_lib.assist import Espooler
+except: raise error(ERROR_STR.format(import_lib="afc_lib.assist", trace=traceback.format_exc()))
 
 try: from afc_lib.stats import AFCStats_var
 except: raise error(ERROR_STR.format(import_lib="afc_lib.stats", trace=traceback.format_exc()))
@@ -255,7 +255,7 @@ class AFCLane:
 
         self.selector: str = config.get("selector", None)
 
-        self.espooler: AFC_assist.Espooler = AFC_assist.Espooler(self.name, config)
+        self.espooler: Espooler = Espooler(self.name, config)
         self.lane_load_count = None
 
         self.filament_diameter: float  = config.getfloat("filament_diameter", 1.75)    # Diameter of filament being used

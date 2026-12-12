@@ -1,5 +1,5 @@
 """
-Unit tests for extras/AFC_assist.py
+Unit tests for lib/src/afc_lib/assist/assist.py
 
 All test objects are built through their real __init__ (mocking only the
 Klipper-level dependencies -- config/printer/reactor/pins via MockConfig/
@@ -32,7 +32,7 @@ import importlib.util
 from unittest.mock import MagicMock
 import pytest
 
-from extras.AFC_assist import (
+from afc_lib.assist import (
     AFCassistMotor, EspoolerDir, AFCEspoolerStats, Espooler, RESEND_HOST_TIME,
 )
 
@@ -82,7 +82,7 @@ def _expected_cruise_time(weight, cfg=ESPOOLER_VALUES_CONFIG):
 def _make_espooler_values(printer=None, **config_overrides):
     """Build a real Espooler_values via its actual __init__."""
     from tests.conftest import MockConfig, MockPrinter
-    from extras.AFC_assist import Espooler_values
+    from afc_lib.assist import Espooler_values
 
     printer = printer or MockPrinter()
     values = dict(ESPOOLER_VALUES_CONFIG)
@@ -1953,11 +1953,11 @@ class TestCmdAfcResetMotorTime:
 # ═════════════════════════════════════════════════════════════════════════
 
 def _exec_afc_assist_with_blocked_dependency(blocked_module_name):
-    """Execute a throw-away copy of extras/AFC_assist.py's module-level code
+    """Execute a throw-away copy of afc_lib/assist/assist.py's module-level code
     with `blocked_module_name` forced to fail import, to exercise the file's
     top-level ``try: from X import Y / except: raise error(...)`` guards.
 
-    This never touches the real, already-imported ``extras.AFC_assist``
+    This never touches the real, already-imported ``afc_lib.assist.assist``
     module that the rest of this test suite depends on: the copy is loaded
     under a throwaway module name and discarded afterward, whether or not it
     raises. Blocking an import via ``sys.modules[name] = None`` is a standard
@@ -1970,8 +1970,8 @@ def _exec_afc_assist_with_blocked_dependency(blocked_module_name):
     producing new, distinct class objects that no longer match what other
     test files already imported and bound references to.
     """
-    import extras.AFC_assist as real_module
-    fresh_name = "extras.AFC_assist_import_guard_probe"
+    import afc_lib.assist.assist as real_module
+    fresh_name = "afc_lib.assist.assist_import_guard_probe"
     original_blocked_module = sys.modules.get(blocked_module_name)
     sys.modules[blocked_module_name] = None
     try:
@@ -1991,10 +1991,10 @@ def _exec_afc_assist_with_blocked_dependency(blocked_module_name):
 
 class TestModuleImportGuard:
     """Covers the two module-level `try/except: raise error(...)` guards
-    around AFC_assist.py's imports of afc_lib.utils.ERROR_STR and
+    around afc_lib/assist/assist.py's imports of afc_lib.utils.ERROR_STR and
     afc_lib.stats.AFCStats_var.
 
-    AFC_assist.py imports `error` from `configfile` (unlike AFC_buffer.py,
+    afc_lib/assist/assist.py imports `error` from `configfile` (unlike AFC_buffer.py,
     which imports it from `configparser` directly) -- under this test
     suite's Klipper stubs that's a distinct exception type, so we import it
     fresh here rather than assuming configparser.Error applies."""
