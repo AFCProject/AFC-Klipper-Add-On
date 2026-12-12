@@ -22,7 +22,7 @@ import pytest
 
 from extras.AFC_QuattroBox import afcQuattroBox, load_config_prefix
 from extras.AFC_NightOwl import afcNightOwl
-from extras.AFC_unit import afcUnit
+from afc_lib.unit import afcUnit
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
