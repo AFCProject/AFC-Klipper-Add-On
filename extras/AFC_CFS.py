@@ -73,9 +73,9 @@ except Exception:
     raise CONFIG_ERROR(error_str)
 
 try:
-    from extras.AFC_respond import AFCprompt
+    from afc_lib.prompt import AFCprompt
 except Exception:
-    error_str = ERROR_STR.format(import_lib="AFC_respond", trace=traceback.format_exc())
+    error_str = ERROR_STR.format(import_lib="afc_lib.prompt", trace=traceback.format_exc())
     raise CONFIG_ERROR(error_str)
 
 
