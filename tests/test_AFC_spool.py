@@ -59,14 +59,14 @@ class TestNaturalSortKeyImportGuard:
 class TestAfcpromptImportGuard:
     def test_raises_configfile_error_when_import_fails(self):
         """Covers the module-level try/except around importing AFCprompt from
-        extras.AFC_respond, mirroring TestNaturalSortKeyImportGuard above."""
+        afc_lib.prompt, mirroring TestNaturalSortKeyImportGuard above."""
         import sys
         import importlib.util
         from configfile import error as ConfigFileError
 
-        afc_respond = sys.modules["extras.AFC_respond"]
-        real_afc_prompt = afc_respond.AFCprompt
-        del afc_respond.AFCprompt
+        afc_prompt_pkg = sys.modules["afc_lib.prompt"]
+        real_afc_prompt = afc_prompt_pkg.AFCprompt
+        del afc_prompt_pkg.AFCprompt
         try:
             spec = importlib.util.spec_from_file_location(
                 "extras.AFC_spool_import_guard_test_2",
@@ -80,7 +80,7 @@ class TestAfcpromptImportGuard:
             finally:
                 del sys.modules[spec.name]
         finally:
-            afc_respond.AFCprompt = real_afc_prompt
+            afc_prompt_pkg.AFCprompt = real_afc_prompt
 
 
 # ── _format_color_hex ─────────────────────────────────────────────────────────
