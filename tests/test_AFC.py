@@ -2053,6 +2053,16 @@ class TestChangeTool_ExceptionHandling:
         obj.TOOL_LOAD.side_effect = exc
         return obj, cur_lane
 
+    def test_unresolved_lane_returns_after_reporting_failure(self):
+        obj, _, _ = _make_afc_for_change_tool()
+        obj.next_lane_load = "previous"
+        obj.CHANGE_TOOL(None, gcmd=MagicMock())
+        obj.error.AFC_error.assert_called_once()
+        assert obj.logger.messages == [("error", "Unexpected error during CHANGE_TOOL:\n")]
+        assert obj.next_lane_load is None
+        obj.function.log_toolhead_pos.assert_called_once()
+        obj.TOOL_LOAD.assert_not_called()
+
     def test_unexpected_exception_is_swallowed(self):
         """An unexpected exception from TOOL_LOAD must not propagate to the caller."""
         gcmd = MagicMock()
