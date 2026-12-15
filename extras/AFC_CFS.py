@@ -2566,6 +2566,10 @@ class afcCFS(afcUnit):
         """
         self._tool_load(lane, gcmd=gcmd)
 
+    def clear_runout_load(self, lane: AFCLane) -> None:
+        """Release the speed cap even if load validation skipped unit_load_lane."""
+        self._runout_loading.discard(lane.name)
+
     def unit_load_lane(self, cur_lane: AFCLane, cur_extruder: Any, load_to_gears: bool=False, *,
                        gcmd: AFCGcmd) -> bool:
         """

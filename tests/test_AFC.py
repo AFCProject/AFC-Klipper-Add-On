@@ -1226,6 +1226,20 @@ def _make_afc_for_change_tool(lane_name="lane2", next_extruder_name="extruder1",
 class TestChangeTool_NewExtruderTemp:
     """Tests for CHANGE_TOOL with new_extruder_temp (non-infinite-runout path)."""
 
+    def test_rejected_replacement_releases_cap_after_load_attempt(self):
+        obj, lane, _ = _make_afc_for_change_tool()
+        lane.unit_obj = MagicMock(spec=["clear_runout_load"])
+
+        def reject(*args, **kwargs):
+            lane.unit_obj.clear_runout_load.assert_not_called()
+            return False
+
+        obj.TOOL_LOAD.side_effect = reject
+        obj.CHANGE_TOOL(lane, gcmd=MagicMock())
+        obj.TOOL_LOAD.assert_called_once()
+        obj.error.AFC_error.assert_not_called()
+        lane.unit_obj.clear_runout_load.assert_called_once_with(lane)
+
     def test_heat_next_called_with_explicit_temp(self):
         """Providing new_extruder_temp causes _heat_next_extruder to receive that value."""
         gcmd = MagicMock()

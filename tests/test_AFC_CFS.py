@@ -4458,6 +4458,15 @@ class TestAfcCFSPurgeRunoutTail:
         assert unit.unit_load_lane(requested, requested.extruder_obj, gcmd=cmd)
         assert not unit._runout_loading
 
+    def test_abandoned_replacement_releases_only_requested_cap(self):
+        unit, lane, requested = self._unit()
+        sensor(lane, False)
+        assert unit._tool_unload(lane, gcmd=gcmd())
+        assert unit._runout_loading == {requested.name}
+        unit._runout_loading.add("other")
+        unit.clear_runout_load(requested)
+        assert unit._runout_loading == {"other"}
+
     def test_failed_second_purge_releases_change_and_preserves_lane(self):
         unit, lane, requested = self._unit()
         unit.afc.do_poop_kick_wipe.side_effect = [None, RuntimeError("purge failed")]

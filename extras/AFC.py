@@ -2907,6 +2907,9 @@ class afc:
             )
         finally:
             self.next_lane_load = None
+            cleanup = getattr(cur_lane.unit_obj, "clear_runout_load", None)
+            if cleanup is not None:
+                cleanup(cur_lane)
             self.function.log_toolhead_pos("Final Change Tool: Error State: {}, Is Paused {}, Position_saved {}, in toolchange: {}, POS: ".format(
                     self.error_state, self.function.is_paused(), self.position_saved, self.in_toolchange ))
 
