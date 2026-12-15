@@ -4303,15 +4303,16 @@ class TestAfcCFSCmdToolUnload:
         assert lane._load_state is False
         assert unit._mark_tool_state.calls == [((lane,), {"loaded": False, "gcmd": cmd})]
 
-    def test_tool_change_with_pending_tail_fails_before_cut(self):
+    def test_manual_unload_with_pending_tail_fails_before_cut(self):
         unit, lane = self._unit()
+        unit.afc.in_toolchange = False
         unit._runout_pending.add(lane.name)
         sensor(lane)
         cmd = gcmd()
         assert not unit._tool_unload(lane, gcmd=cmd)
         assert not unit._run_cutter_sequence.called
         assert not unit._retract_to_box.called
-        self._failed(unit, lane, "runout tail is still in the toolhead", cmd)
+        self._failed(unit, lane, "runout tail clearance did not complete", cmd)
 
     def test_offline_box_connects(self):
         unit, lane = self._unit()
@@ -4411,6 +4412,96 @@ class TestAfcCFSCmdToolUnload:
         assert debug[1] == "CFS lane1: unload error: serial gone"
         self._failed(unit, lane, "unload failed: error: serial gone", gcmd=cmd)
         assert unit._operation_depth == 0
+
+
+class TestAfcCFSPurgeRunoutTail:
+    def _unit(self):
+        unit, (lane, requested, backup) = ready_unit(lanes=(1, 2, 3))
+        lane.runout_lane = backup.name
+        lane.tool_loaded = True
+        lane._load_state = True
+        lane.select_lane = Recorder()
+        lane.disable_buffer = Recorder()
+        lane._perform_infinite_runout = MagicMock()
+        unit._runout_pending.add(lane.name)
+        unit.afc.lanes = {requested.name: requested, backup.name: backup}
+        unit.afc.next_lane_load = requested.name
+        unit.afc.in_toolchange = True
+        unit.afc.error_state = False
+        unit.afc.function.is_printing.return_value = True
+        unit.afc.poop = True
+        unit.afc.poop_cmd = "AFC_POOP"
+        unit.afc.do_poop_kick_wipe = MagicMock()
+        unit._run_cutter_sequence = Recorder()
+        unit._retract_to_box = Recorder()
+        sensor(lane)
+        return unit, lane, requested
+
+    def test_slicer_change_owns_tail_clear_and_load(self):
+        unit, lane, requested = self._unit()
+        cmd = gcmd()
+
+        def purge(outgoing, extruder, *, gcmd):
+            assert outgoing is lane and extruder is lane.extruder_obj and gcmd is cmd
+            if unit.afc.do_poop_kick_wipe.call_count == 2:
+                sensor(lane, False)
+                unit.handle_toolhead_runout(lane, "tool_start", gcmd="callback")
+
+        unit.afc.do_poop_kick_wipe.side_effect = purge
+        assert unit._tool_unload(lane, gcmd=cmd)
+        assert unit.afc.do_poop_kick_wipe.call_count == 2
+        assert not unit._runout_pending and not lane._load_state
+        assert not unit._run_cutter_sequence.called and not unit._retract_to_box.called
+        lane._perform_infinite_runout.assert_not_called()
+        assert unit._runout_loading == {requested.name}
+        unit._tool_load = MagicMock(return_value=True)
+        assert unit.unit_load_lane(requested, requested.extruder_obj, gcmd=cmd)
+        assert not unit._runout_loading
+
+    def test_failed_second_purge_releases_change_and_preserves_lane(self):
+        unit, lane, requested = self._unit()
+        unit.afc.do_poop_kick_wipe.side_effect = [None, RuntimeError("purge failed")]
+        assert not unit._tool_unload(lane, gcmd=gcmd())
+        assert unit.afc.do_poop_kick_wipe.call_count == 2
+        assert not unit.afc.in_toolchange
+        assert unit._runout_pending == {lane.name}
+        assert lane.tool_loaded and lane._load_state
+        assert unit.afc.error.handle_lane_failure.called
+
+    def test_failed_automatic_swap_retains_tail_for_recovery(self):
+        unit, lane, requested = self._unit()
+        unit.afc.in_toolchange = False
+        unit.present_last[lane.name] = False
+        sensor(lane, False)
+
+        def fail(*, gcmd):
+            unit.afc.error_state = True
+
+        lane._perform_infinite_runout.side_effect = fail
+        unit._finish_pending_runout(lane, gcmd="callback")
+        assert unit._runout_pending == {lane.name}
+        assert not unit._runout_swapping and not unit._runout_loading
+
+    def test_stuck_switch_preserves_lane(self):
+        unit, lane, requested = self._unit()
+        assert not unit._tool_unload(lane, gcmd=gcmd())
+        assert unit.afc.do_poop_kick_wipe.call_count == 20
+        assert lane.tool_loaded and lane._load_state
+        assert unit._runout_pending == {lane.name} and not unit._runout_loading
+        assert not unit._run_cutter_sequence.called and not unit._retract_to_box.called
+
+    @pytest.mark.parametrize("field", ["poop", "poop_cmd", "next_lane_load", "in_toolchange"])
+    def test_requires_purge_and_change(self, field):
+        unit, lane, requested = self._unit()
+        setattr(unit.afc, field, False)
+        assert not unit._purge_runout_tail(lane, gcmd=gcmd())
+        unit.afc.do_poop_kick_wipe.assert_not_called()
+
+    def test_cancel_during_purge(self):
+        unit, lane, requested = self._unit()
+        unit.afc.function.is_printing.side_effect = [True, False]
+        assert not unit._purge_runout_tail(lane, gcmd=gcmd())
+        assert unit.afc.do_poop_kick_wipe.call_count == 1
 
 
 class TestAfcCFSMarkToolState:
