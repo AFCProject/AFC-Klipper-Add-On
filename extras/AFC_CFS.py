@@ -2331,6 +2331,10 @@ class afcCFS(afcUnit):
             lane._perform_infinite_runout(gcmd=gcmd)
         finally:
             self._runout_swapping.discard(lane.name)
+            if (lane.tool_loaded
+                and self.afc.error_state
+                and self.present_last.get(lane.name) is False):
+                self._runout_pending.add(lane.name)
             if behind_tail:
                 target_unit._runout_loading.discard(target.name)
 
@@ -2576,8 +2580,11 @@ class afcCFS(afcUnit):
         :param gcmd: command context for the macros, if any
         :return bool: True if the lane is loaded to the nozzle
         """
-        if not self._tool_load(cur_lane, load_to_gears, gcmd=gcmd):
-            return False
+        try:
+            if not self._tool_load(cur_lane, load_to_gears, gcmd=gcmd):
+                return False
+        finally:
+            self._runout_loading.discard(cur_lane.name)
         cur_lane.status = AFCLaneState.TOOL_LOADED
         self.afc.save_vars()
         return True
@@ -2845,6 +2852,36 @@ class afcCFS(afcUnit):
         cur_lane.status = AFCLaneState.NONE
         return True
 
+    def _purge_runout_tail(self, lane: AFCLane, *, gcmd: AFCGcmd) -> bool:
+        """
+        Feed a loose tail forward during a requested tool change.
+
+        :param lane: outgoing CFS lane
+        :param gcmd: tool change command context
+        :return bool: whether the switch cleared during the active change
+        """
+        if (not self.afc.in_toolchange
+            or not self.afc.next_lane_load
+            or not self.afc.poop
+            or not self.afc.poop_cmd):
+            return False
+
+        # Each purge includes cleanup and wait_moves. Limit a stuck switch
+        # to 20 cycles, about 1.4 m at the default 72 mm per purge.
+        for _ in range(20):
+            if (self.afc.error_state
+                or not self.afc.function.is_printing()
+                or lane.name not in self._runout_pending):
+                return False
+            try:
+                self.afc.do_poop_kick_wipe(lane, lane.extruder_obj, gcmd=gcmd)
+            except Exception:
+                self.logger.debug(traceback.format_exc())
+                return False
+            if not self._toolhead_sensor(lane):
+                return not self.afc.error_state and self.afc.function.is_printing()
+        return False
+
     def _tool_unload(self, lane: AFCLane, *, gcmd: AFCGcmd) -> bool:
         """
         Cut, then RETRUDE start, extruder retract and RETRUDE finish (see _retract_to_box).
@@ -2861,14 +2898,23 @@ class afcCFS(afcUnit):
         self.afc._check_extruder_temp(lane)
         lane.disable_buffer()
 
-        if lane.name in self._runout_pending or lane.name in self._runout_swapping:
-            if self._toolhead_sensor(lane):
-                self._lane_fail(lane, "runout tail is still in the toolhead", gcmd=gcmd)
+        if (lane.name in self._runout_pending
+            or lane.name in self._runout_swapping):
+            if (self._toolhead_sensor(lane)
+                and not self._purge_runout_tail(lane, gcmd=gcmd)):
+                self._lane_fail(lane, "runout tail clearance did not complete", gcmd=gcmd)
+                self.afc.in_toolchange = False
                 return False
-            self._runout_pending.discard(lane.name)
             if self.afc.park and self.afc.park_cmd:
                 self.afc.run_script(
                     f"{self.afc.park_cmd} EXTRUDER={lane.extruder_obj.name}", gcmd=gcmd)
+            if lane.name in self._runout_pending:
+                target = self.afc.lanes.get(self.afc.next_lane_load)
+                if (target is not None
+                    and isinstance(target.unit_obj, afcCFS)
+                    and target.extruder_obj is lane.extruder_obj):
+                    target.unit_obj._runout_loading.add(target.name)
+                self._runout_pending.discard(lane.name)
             lane._load_state = False
             self._mark_tool_state(lane, loaded=False, gcmd=gcmd)
             self._lane_trace(lane, "runout_tail_cleared")
