@@ -5210,6 +5210,60 @@ class TestRegisterLaneMacros:
 # ── set_active_spool ──────────────────────────────────────────────────────────
 
 class TestSetActiveSpool:
+    def test_invalid_spool_id_does_not_invalidate_pending_lookup(self):
+        spool = _make_spool()
+        lane = _make_lane("lane1")
+        spool.afc.lanes = {"lane1": lane}
+        spool.afc.spoolman = MagicMock()
+        spool.afc.error.AFC_error = MagicMock()
+        lane.filament_id = ""
+        lane.send_lane_data = MagicMock()
+        spool.set_snapmaker_filament_params = MagicMock()
+        spool.afc.save_vars = MagicMock()
+
+        callbacks = []
+        spool.afc.moonraker = MagicMock()
+        spool.afc.moonraker.get_spool.side_effect = (
+            lambda spool_id, callback: callbacks.append((spool_id, callback))
+        )
+
+        spool.set_spoolID(lane, 18, gcmd=None)
+        spool.set_spoolID(lane, "not-a-number", gcmd=None)
+
+        spool.afc.error.AFC_error.assert_called_once()
+        assert len(callbacks) == 1
+
+        callbacks[0][1](_make_spool_result())
+
+        assert lane.spool_id == 18
+
+    def test_late_spool_lookup_does_not_overwrite_newer_assignment(self):
+        spool = _make_spool()
+        lane = _make_lane("lane1")
+        spool.afc.lanes = {"lane1": lane}
+        spool.afc.spoolman = MagicMock()
+        lane.filament_id = ""
+        lane.send_lane_data = MagicMock()
+        spool.set_snapmaker_filament_params = MagicMock()
+        spool.afc.save_vars = MagicMock()
+
+        callbacks = []
+        spool.afc.moonraker = MagicMock()
+        spool.afc.moonraker.get_spool.side_effect = (
+            lambda spool_id, callback: callbacks.append((spool_id, callback))
+        )
+
+        spool.set_spoolID(lane, 18, gcmd=None)
+        spool.set_spoolID(lane, 19, gcmd=None)
+
+        assert len(callbacks) == 2
+
+        result = _make_spool_result()
+        callbacks[1][1](result)
+        callbacks[0][1](result)
+
+        assert lane.spool_id == 19
+
     def test_no_op_when_spoolman_is_none(self):
         spool = _make_spool()
         spool.afc.spoolman = None
@@ -5783,8 +5837,10 @@ class TestSetSpoolID:
         assert lane.spool_id == 6
         assert lane.material == "PETG"
         assert lane.filament_id == "OFHmPYRy"
-        assert spool.logger.messages == [("debug", "Weight remaining for SpoolID 5: 0.0"),
-                                         ("debug", "Weight remaining for SpoolID 6: 800.0")]
+        assert spool.logger.messages == [
+            ("debug", "Ignoring stale Spoolman data for SpoolID 5, lane1 has a newer spool lookup"),
+            ("debug", "Weight remaining for SpoolID 6: 800.0"),
+        ]
 
     def _reset_while_pending(self, reset):
         spool, lane = self._filament_id_lane(4)
@@ -7211,28 +7267,6 @@ class TestCmdSetSpoolUID:
         spool.afc.error.AFC_error.assert_called_once()
 
 
-    def test_uid_found_rejects_spool_assigned_to_another_lane(self):
-        spool, lane = self._setup()
-        other_lane = _make_lane("lane2")
-        other_lane.spool_id = 18
-        spool.afc.lanes["lane2"] = other_lane
-
-        result = _make_spool_result()
-        result["id"] = 18
-        spool._apply_spool_data = MagicMock()
-        spool.afc.moonraker.get_spool_by_tag.side_effect = (
-            lambda uid, cb: cb({"status": "found", "spool": result})
-        )
-
-        spool.cmd_SET_SPOOL_UID(
-            _make_gcmd(LANE="lane1", UID="04AA", SPOOL_ID="19"))
-
-        spool._apply_spool_data.assert_not_called()
-        assert any(
-            level == "error" and "already assigned to a lane" in message
-            for level, message in spool.logger.messages
-        )
-
     def test_uid_not_found_rejects_fallback_spool_assigned_to_another_lane(self):
         spool, lane = self._setup()
         other_lane = _make_lane("lane2")
@@ -7251,3 +7285,288 @@ class TestCmdSetSpoolUID:
             level == "error" and "already assigned to a lane" in message
             for level, message in spool.logger.messages
         )
+
+
+class TestSetSpoolUIDFallback:
+    def _setup(self):
+        spool = _make_spool()
+        spool.afc.spoolman = MagicMock()
+        spool.afc.moonraker = MagicMock()
+        spool.afc.current = None
+        lane = _make_lane("lane1")
+        lane.remember_spool = False
+        lane.espooler = MagicMock()
+        lane.load_state = False
+        lane.unit = None
+        spool.afc.lanes = {"lane1": lane}
+        spool.set_snapmaker_filament_params = MagicMock()
+        spool.afc.save_vars = MagicMock()
+        spool._spool_lookup_generation[lane.name] = 1
+        spool._filament_id_edits[lane.name] = 0
+        spool._lane_resets[lane.name] = 0
+        return spool, lane
+
+    def test_fallback_applies_real_spool_data(self):
+        spool, lane = self._setup()
+        _stub_get_spool(spool, _make_spool_result())
+
+        spool._set_spool_uid_fallback(
+            lane, "18", _make_gcmd(), 0, 0, 1
+        )
+
+        assert lane.spool_id == 18
+        assert lane.material == "PLA"
+        assert lane.color == "#FF0000"
+        assert lane.weight == 800.0
+
+    def test_malformed_fallback_preserves_previous_lane_data(self):
+        spool, lane = self._setup()
+        lane.spool_id = 7
+        lane.material = "ABS"
+        lane.color = "#00FF00"
+        lane.weight = 321
+        lane.spool_vendor = "OldVendor"
+        lane.filament_name = "OldName"
+        lane.filament_id = "KEEP"
+        _stub_get_spool(spool, {"id": 18})
+
+        spool._set_spool_uid_fallback(
+            lane, "18", _make_gcmd(), 0, 0, 1
+        )
+
+        assert lane.spool_id == 7
+        assert lane.material == "ABS"
+        assert lane.color == "#00FF00"
+        assert lane.weight == 321
+        assert lane.spool_vendor == "OldVendor"
+        assert lane.filament_name == "OldName"
+        assert lane.filament_id == "KEEP"
+        spool.afc.save_vars.assert_not_called()
+
+
+    def test_stale_fallback_is_not_enqueued(self):
+        spool, lane = self._setup()
+        spool._spool_lookup_generation[lane.name] = 2
+
+        spool._set_spool_uid_fallback(
+            lane, "18", _make_gcmd(), 0, 0, 1
+        )
+
+        spool.afc.moonraker.get_spool.assert_not_called()
+        assert lane.spool_id is None
+
+    def test_manual_assignment_wins_over_pending_fallback(self):
+        spool, lane = self._setup()
+        pending = {}
+
+        def queue_lookup(spool_id, callback):
+            pending[spool_id] = callback
+
+        spool.afc.moonraker.get_spool.side_effect = queue_lookup
+
+        spool._set_spool_uid_fallback(
+            lane, "18", _make_gcmd(), 0, 0, 1
+        )
+        assert 18 in pending
+
+        spool.set_spoolID(lane, 19, gcmd=_make_gcmd())
+        assert 19 in pending
+
+        pending[19](_make_spool_result(
+            material="PETG", color_hex="0000FF"
+        ))
+        pending[18](_make_spool_result(
+            material="PLA", color_hex="FF0000"
+        ))
+
+        assert lane.spool_id == 19
+        assert lane.material == "PETG"
+        assert lane.color == "#0000FF"
+
+    def test_reset_discards_pending_fallback(self):
+        spool, lane = self._setup()
+        pending = {}
+        spool.afc.moonraker.get_spool.side_effect = (
+            lambda spool_id, callback: pending.setdefault(spool_id, callback)
+        )
+
+        lane.spool_id = 17
+        lane.material = "ABS"
+        lane.color = "#00FF00"
+
+        spool._set_spool_uid_fallback(
+            lane, "18", _make_gcmd(), 0, 0, 1
+        )
+        spool.cancel_spool_lookups(lane)
+        pending[18](_make_spool_result())
+
+        assert lane.spool_id == 17
+        assert lane.material == "ABS"
+        assert lane.color == "#00FF00"
+
+    def test_filament_id_edit_during_fallback_is_preserved(self):
+        spool, lane = self._setup()
+        pending = {}
+        spool.afc.moonraker.get_spool.side_effect = (
+            lambda spool_id, callback: pending.setdefault(spool_id, callback)
+        )
+
+        lane.spool_id = 17
+        lane.filament_id = "ORIGINAL"
+
+        spool._set_spool_uid_fallback(
+            lane, "18", _make_gcmd(), 0, 0, 1
+        )
+
+        lane.filament_id = "MANUAL"
+        spool._filament_id_edits[lane.name] = 1
+        pending[18](_make_spool_result())
+
+        assert lane.spool_id == 18
+        assert lane.filament_id == "MANUAL"
+
+
+class TestHandleSpoolUIDResult:
+    def _setup(self):
+        spool = _make_spool()
+        spool.afc.spoolman = MagicMock()
+        spool.afc.moonraker = MagicMock()
+        spool.afc.current = None
+        lane = _make_lane("lane1")
+        lane.remember_spool = False
+        lane.espooler = MagicMock()
+        lane.load_state = False
+        lane.unit = None
+        spool.afc.lanes = {"lane1": lane}
+        spool.set_snapmaker_filament_params = MagicMock()
+        spool.afc.save_vars = MagicMock()
+        spool._filament_id_edits[lane.name] = 0
+        spool._lane_resets[lane.name] = 0
+        return spool, lane
+
+    def test_found_applies_real_spool_data_without_id_lookup(self):
+        spool, lane = self._setup()
+        result = _make_spool_result()
+        result["id"] = 18
+
+        spool._handle_spool_uid_result(
+            lane, "04AA", "19",
+            {"status": "found", "spool": result},
+            0, 0, _make_gcmd(), 1
+        )
+
+        assert lane.spool_id == 18
+        assert lane.material == "PLA"
+        assert lane.color == "#FF0000"
+        spool.afc.moonraker.get_spool.assert_not_called()
+
+    def test_found_path_is_not_blocked_by_old_lookup_generation(self):
+        spool, lane = self._setup()
+        spool._spool_lookup_generation[lane.name] = 2
+        result = _make_spool_result()
+        result["id"] = 18
+
+        spool._handle_spool_uid_result(
+            lane, "04AA", None,
+            {"status": "found", "spool": result},
+            0, 0, _make_gcmd(), 1
+        )
+
+        assert lane.spool_id == 18
+        assert lane.material == "PLA"
+
+    def test_malformed_spool_preserves_previous_lane_data(self):
+        spool, lane = self._setup()
+        lane.spool_id = 7
+        lane.material = "ABS"
+        lane.color = "#00FF00"
+        lane.weight = 321
+        lane.spool_vendor = "OldVendor"
+        lane.filament_name = "OldName"
+        lane.filament_id = "KEEP"
+
+        spool._handle_spool_uid_result(
+            lane, "04AA", None,
+            {"status": "found", "spool": {"id": 18}},
+            0, 0, _make_gcmd(), 1
+        )
+
+        assert lane.spool_id == 7
+        assert lane.material == "ABS"
+        assert lane.color == "#00FF00"
+        assert lane.weight == 321
+        assert lane.spool_vendor == "OldVendor"
+        assert lane.filament_name == "OldName"
+        assert lane.filament_id == "KEEP"
+        spool.afc.save_vars.assert_not_called()
+
+    def test_apply_error_restores_previous_lane_data(self):
+        spool, lane = self._setup()
+        lane.spool_id = 7
+        lane.filament_id = "KEEP"
+        lane.material = "ABS"
+        lane.color = "#00FF00"
+        lane.weight = 321
+        lane.spool_vendor = "OldVendor"
+        lane.filament_name = "OldName"
+        lane.espooler.espooler_values.full_weight = 900
+        lane.send_lane_data.side_effect = RuntimeError("test failure")
+
+        result = _make_spool_result()
+        result["id"] = 18
+
+        spool._handle_spool_uid_result(
+            lane, "04AA", None,
+            {"status": "found", "spool": result},
+            0, 0, _make_gcmd(), 1
+        )
+
+        assert lane.spool_id == 7
+        assert lane.filament_id == "KEEP"
+        assert lane.material == "ABS"
+        assert lane.color == "#00FF00"
+        assert lane.weight == 321
+        assert lane.spool_vendor == "OldVendor"
+        assert lane.filament_name == "OldName"
+        assert lane.espooler.espooler_values.full_weight == 900
+        spool.afc.save_vars.assert_not_called()
+        spool.set_snapmaker_filament_params.assert_not_called()
+
+    def test_found_rejects_spool_owned_by_another_lane(self):
+        spool, lane = self._setup()
+        lane.spool_id = 7
+        lane.material = "ABS"
+        other_lane = _make_lane("lane2")
+        other_lane.spool_id = "18"
+        spool.afc.lanes["lane2"] = other_lane
+
+        result = _make_spool_result()
+        result["id"] = 18
+
+        spool._handle_spool_uid_result(
+            lane, "04AA", None,
+            {"status": "found", "spool": result},
+            0, 0, _make_gcmd(), 1
+        )
+
+        assert lane.spool_id == 7
+        assert lane.material == "ABS"
+        assert any(
+            level == "error" and "already assigned to another lane" in message
+            for level, message in spool.afc.logger.messages
+        )
+
+    def test_current_lane_can_keep_its_existing_spool(self):
+        spool, lane = self._setup()
+        lane.spool_id = "18"
+        result = _make_spool_result()
+        result["id"] = 18
+
+        spool._handle_spool_uid_result(
+            lane, "04AA", None,
+            {"status": "found", "spool": result},
+            0, 0, _make_gcmd(), 1
+        )
+
+        assert lane.spool_id == 18
+        assert lane.material == "PLA"

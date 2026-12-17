@@ -88,6 +88,7 @@ class AFCSpool:
         self._unrecognized_material_warned: set[tuple[str, str]] = set()
         # Per lane count of spool data resets, so a lookup sent before one is dropped
         self._lane_resets: dict[str, int] = {}
+        self._spool_lookup_generation: dict[str, int] = {}
 
     def register_commands(self, afc: afc) -> None:
         """
@@ -1588,23 +1589,34 @@ class AFCSpool:
             return
 
         cur_lane = self.afc.lanes[lane_name]
+        generation = self._spool_lookup_generation.get(cur_lane.name, 0) + 1
+        self._spool_lookup_generation[cur_lane.name] = generation
         uid = gcmd.get('UID', '')
         spool_id = gcmd.get('SPOOL_ID', '')
         edits = self._filament_id_edits.get(cur_lane.name, 0)
         resets = self._lane_resets.get(cur_lane.name, 0)
         if not uid:
-            self._set_spool_uid_fallback(cur_lane, spool_id, gcmd, edits, resets)
+            self._set_spool_uid_fallback(cur_lane, spool_id, gcmd, edits, resets, generation)
             return
 
         self.afc.moonraker.get_spool_by_tag(
             str(uid),
             lambda response: self._handle_spool_uid_result(
-                cur_lane, str(uid), spool_id, response, edits, resets, gcmd))
+                cur_lane, str(uid), spool_id, response, edits, resets, gcmd, generation))
 
     def _set_spool_uid_fallback(self, cur_lane: AFCLane, spool_id: Any,
                                 gcmd: AFCGcmd, filament_id_edits: int,
-                                lane_resets: int) -> None:
-        """Use AFC's existing spool-ID path after UID is absent or not found."""
+                                lane_resets: int, lookup_generation: int) -> None:
+        """
+        Use AFC's existing spool-ID path after UID is absent or not found.
+
+        :param cur_lane: AFC lane to assign the spool to
+        :param spool_id: Spoolman spool ID to use as fallback
+        :param gcmd: Command context for the assignment
+        :param filament_id_edits: Lane filament ID edit count when lookup started
+        :param lane_resets: Lane reset count when lookup started
+        :param lookup_generation: Generation of the active UID lookup
+        """
         if spool_id in (None, ''):
             # No valid identifier: leave the RFID values already applied by the
             # caller untouched. Calling set_spoolID with an empty value would
@@ -1615,12 +1627,21 @@ class AFCSpool:
         except (TypeError, ValueError):
             self.logger.error(f"Invalid spool ID: {spool_id}")
             return
+        if self._spool_lookup_generation.get(cur_lane.name, 0) != lookup_generation:
+            self.logger.debug(f"Ignoring stale Native Tag fallback for {cur_lane.name}")
+            return
         if spool_id <= 0:
             self.logger.error(f"Invalid spool ID: {spool_id}")
             return
-        if (cur_lane.spool_id != spool_id
-            and any(spool_id == lane.spool_id
-                    for lane in self.afc.lanes.values())):
+        if (cur_lane.spool_id not in (None, '')
+            and str(cur_lane.spool_id) == str(spool_id)):
+            pass
+        elif any(
+            lane is not cur_lane
+            and lane.spool_id not in (None, '')
+            and str(lane.spool_id) == str(spool_id)
+            for lane in self.afc.lanes.values()
+        ):
             self.logger.error(
                 f"SpoolId {spool_id} already assigned to a lane, cannot assign to {cur_lane.name}.")
             return
@@ -1628,12 +1649,25 @@ class AFCSpool:
         self.set_spoolID(
             cur_lane, spool_id, gcmd=gcmd,
             on_done=lambda: self._update_active_spool_if_current(cur_lane),
-            filament_id_edits=filament_id_edits, lane_resets=lane_resets)
+            filament_id_edits=filament_id_edits, lane_resets=lane_resets,
+            lookup_generation=lookup_generation)
 
     def _handle_spool_uid_result(self, cur_lane: AFCLane, uid: str, spool_id: Any,
                                  response: Any, filament_id_edits: int,
-                                 lane_resets: int, gcmd: AFCGcmd) -> None:
-        """Apply a UID match, or fall back only when Spoolman says not found."""
+                                 lane_resets: int, gcmd: AFCGcmd,
+                                 lookup_generation: int) -> None:
+        """
+        Apply a UID match, or fall back only when Spoolman says not found.
+
+        :param cur_lane: AFC lane associated with the physical tag
+        :param uid: Physical tag UID queried in Spoolman
+        :param spool_id: Spoolman spool ID to use when the UID is not found
+        :param response: Result returned by the Native Tags lookup
+        :param filament_id_edits: Lane filament ID edit count when lookup started
+        :param lane_resets: Lane reset count when lookup started
+        :param gcmd: Command context for the assignment
+        :param lookup_generation: Generation of the active UID lookup
+        """
         if not isinstance(response, dict):
             self.afc.error.AFC_error(
                 f"Spoolman Native Tag lookup failed for UID {uid}; no ID fallback was attempted.",
@@ -1643,7 +1677,8 @@ class AFCSpool:
         status = response.get('status')
         if status == 'not_found':
             self._set_spool_uid_fallback(
-                cur_lane, spool_id, gcmd, filament_id_edits, lane_resets)
+                cur_lane, spool_id, gcmd, filament_id_edits, lane_resets,
+                lookup_generation)
             return
         if status != 'found':
             detail = (response.get('message') or response.get('error')
@@ -1664,13 +1699,6 @@ class AFCSpool:
             return
 
         resolved_id = result['id']
-        if (cur_lane.spool_id != resolved_id
-            and any(resolved_id == lane.spool_id
-                    for lane in self.afc.lanes.values())):
-            self.logger.error(
-                f"SpoolId {resolved_id} already assigned to a lane, cannot assign to {cur_lane.name}.")
-            return
-
         self._apply_spool_data(
             cur_lane, resolved_id, result, True,
             lambda: self._update_active_spool_if_current(cur_lane),
@@ -1785,11 +1813,14 @@ class AFCSpool:
         :param cur_lane: AFC lane whose pending lookups are dropped
         """
         self._lane_resets[cur_lane.name] = self._lane_resets.get(cur_lane.name, 0) + 1
+        self._spool_lookup_generation[cur_lane.name] = (
+            self._spool_lookup_generation.get(cur_lane.name, 0) + 1)
 
     def set_spoolID(self, cur_lane: AFCLane, SpoolID: Optional[Union[int, str]],
                     save_vars: bool = True, on_done: Optional[Callable[[], None]] = None, *,
                     gcmd: AFCGcmd, filament_id_edits: Optional[int] = None,
-                    lane_resets: Optional[int] = None) -> None:
+                    lane_resets: Optional[int] = None,
+                    lookup_generation: Optional[int] = None) -> None:
         """
         Assigns a spool from Spoolman to a lane, pulling material, color, weight,
         and temperature values from Spoolman and updating the lane accordingly.
@@ -1804,8 +1835,26 @@ class AFCSpool:
         :param on_done:   Called once this lane's spool data has actually been
                           applied (immediately for the synchronous branches
                           below, or once the async Spoolman fetch resolves)
-        :param gcmd: command context the int-conversion-error pause is run through, if any
+        :param gcmd: Command context for any int-conversion error pause
+        :param lookup_generation: Generation used to reject stale lookups
         """
+        if lookup_generation is None:
+            valid_new_lookup = True
+            if (self.afc.spoolman is not None
+                and self.afc.moonraker is not None
+                and SpoolID not in (None, '')):
+                try:
+                    int(SpoolID)
+                except Exception:
+                    valid_new_lookup = False
+
+            if valid_new_lookup:
+                lookup_generation = self._spool_lookup_generation.get(cur_lane.name, 0) + 1
+                self._spool_lookup_generation[cur_lane.name] = lookup_generation
+            else:
+                lookup_generation = self._spool_lookup_generation.get(cur_lane.name, 0)
+        elif self._spool_lookup_generation.get(cur_lane.name, 0) != lookup_generation:
+            return
         if (self.afc.spoolman is not None
             and self.afc.moonraker is not None):
             if (SpoolID is not None
@@ -1826,7 +1875,7 @@ class AFCSpool:
                         spool_id_int,
                         lambda result: self._apply_spool_data(cur_lane, spool_id_value, result,
                                                               save_vars, on_done, edits,
-                                                              resets))
+                                                              resets, lookup_generation))
                     return
             elif not cur_lane.remember_spool:
                 self.clear_values(cur_lane)
@@ -1845,7 +1894,8 @@ class AFCSpool:
     def _apply_spool_data(self, cur_lane: AFCLane, SpoolID: Union[int, str],
                           result: Optional[dict], save_vars: bool,
                           on_done: Optional[Callable[[], None]] = None,
-                          filament_id_edits: int = 0, lane_resets: int = 0) -> None:
+                          filament_id_edits: int = 0, lane_resets: int = 0,
+                          lookup_generation: Optional[int] = None) -> None:
         """
         Applies a Spoolman spool lookup result to a lane: material, color,
         weight, temperatures, etc. Runs as the completion callback for
@@ -1863,8 +1913,11 @@ class AFCSpool:
                           on every exit path (success, invalid weight, or error)
         :param filament_id_edits: The lane's filament id edit count when the lookup was sent
         :param lane_resets: The lane's spool data reset count when the lookup was sent
+        :param lookup_generation: Generation used to reject stale lookup results
         """
         lane_was_reset = False
+        lane_snapshot = None
+        full_weight_snapshot = None
         try:
             try:
                 if result is None:
@@ -1876,6 +1929,107 @@ class AFCSpool:
                     lane_was_reset = True
                     return
 
+                if (lookup_generation is not None
+                    and self._spool_lookup_generation.get(cur_lane.name, 0) != lookup_generation):
+                    self.afc.logger.debug(
+                        f"Ignoring stale Spoolman data for SpoolID {SpoolID}, "
+                        f"{cur_lane.name} has a newer spool lookup"
+                    )
+                    lane_was_reset = True
+                    return
+
+                # Validate and extract every value before changing the lane.
+                try:
+                    if not isinstance(result, dict):
+                        raise ValueError("Spoolman response is not a dictionary")
+
+                    filament = result.get("filament")
+                    if not isinstance(filament, dict):
+                        raise ValueError("Spoolman response has no valid filament dictionary")
+
+                    vendor_result = filament.get("vendor")
+                    if vendor_result is not None and not isinstance(vendor_result, dict):
+                        raise ValueError("Spoolman filament vendor is not a dictionary")
+
+                    material = self._get_filament_values(filament, "material")
+                    extruder_temp = self._get_filament_values(filament, "settings_extruder_temp")
+                    bed_temp = self._get_filament_values(filament, "settings_bed_temp")
+                    filament_density = self._get_filament_values(filament, "density")
+                    filament_diameter = self._get_filament_values(filament, "diameter")
+                    empty_spool_weight = self._get_filament_values(
+                        result, "spool_weight", default=190
+                    )
+                    remaining_weight = self._get_filament_values(result, "remaining_weight")
+                    full_weight = self._get_filament_values(result, "initial_weight", default=1000)
+                    filament_name = self._get_filament_values(filament, "name", default="")
+                    spool_vendor = (
+                        self._get_filament_values(vendor_result, "name", None)
+                        if vendor_result else ""
+                    )
+                    filament_id = self._get_spoolman_extra(filament, "orca_filament_id")
+
+                    multi_color_hex = self._get_filament_values(filament, "multi_color_hexes")
+                    if multi_color_hex and not isinstance(multi_color_hex, str):
+                        raise ValueError("Spoolman multi_color_hexes is not a string")
+                    multi_color = multi_color_hex.split(",") if multi_color_hex else []
+                    multi_color_direction = self._get_filament_values(
+                        filament, "multi_color_direction"
+                    )
+                    color_hex = self._get_filament_values(filament, "color_hex")
+
+                    if (
+                        remaining_weight is not None
+                        and not isinstance(remaining_weight, (int, float))
+                    ):
+                        raise ValueError("Spoolman remaining_weight is not numeric")
+                except Exception:
+                    # Do not save or otherwise process a partially understood response.
+                    lane_was_reset = True
+                    raise
+
+                # The final ownership check must happen immediately before mutation.
+                if (
+                    cur_lane.spool_id not in (None, "")
+                    and str(cur_lane.spool_id) == str(SpoolID)
+                ):
+                    pass
+                elif any(
+                    lane is not cur_lane
+                    and lane.spool_id not in (None, "")
+                    and str(lane.spool_id) == str(SpoolID)
+                    for lane in self.afc.lanes.values()
+                ):
+                    self.afc.logger.error(
+                        f"SpoolID {SpoolID} is already assigned to another lane; "
+                        f"rejecting assignment to {cur_lane.name}"
+                    )
+                    lane_was_reset = True
+                    return
+
+                lane_snapshot = {
+                    field: getattr(cur_lane, field)
+                    for field in (
+                        "filament_id",
+                        "spool_id",
+                        "auto_switch_triggered",
+                        "material",
+                        "extruder_temp",
+                        "bed_temp",
+                        "filament_density",
+                        "filament_diameter",
+                        "empty_spool_weight",
+                        "weight",
+                        "filament_name",
+                        "spool_vendor",
+                        "multi_color",
+                        "color",
+                        "color_mode",
+                    )
+                }
+                full_weight_snapshot = (
+                    cur_lane.espooler.espooler_values.full_weight
+                )
+
                 id_edited = self._filament_id_edits.get(cur_lane.name, 0) != filament_id_edits
                 if (not id_edited
                     and cur_lane.spool_id not in (None, '')
@@ -1885,26 +2039,21 @@ class AFCSpool:
                 cur_lane.spool_id = SpoolID
                 cur_lane.auto_switch_triggered = False
 
-                cur_lane.material           = self._get_filament_values(result['filament'], 'material')
+                cur_lane.material           = material
                 if not self.afc.ignore_spoolman_material_temps:
-                    cur_lane.extruder_temp      = self._get_filament_values(result['filament'], 'settings_extruder_temp')
-                cur_lane.bed_temp           = self._get_filament_values(result['filament'], 'settings_bed_temp')
-                cur_lane.filament_density   = self._get_filament_values(result['filament'], 'density')
-                cur_lane.filament_diameter  = self._get_filament_values(result['filament'], 'diameter')
-                cur_lane.empty_spool_weight = self._get_filament_values(result, 'spool_weight', default=190)
-                cur_lane.weight             = self._get_filament_values(result, 'remaining_weight')
-                full_weight                 = self._get_filament_values(result, 'initial_weight', default=1000)
+                    cur_lane.extruder_temp      = extruder_temp
+                cur_lane.bed_temp           = bed_temp
+                cur_lane.filament_density   = filament_density
+                cur_lane.filament_diameter  = filament_diameter
+                cur_lane.empty_spool_weight = empty_spool_weight
+                cur_lane.weight             = remaining_weight
                 cur_lane.espooler.espooler_values.full_weight = full_weight
-                cur_lane.filament_name      = self._get_filament_values(result['filament'], 'name', default="")
+                cur_lane.filament_name      = filament_name
 
-                vendor_result  = result["filament"].get("vendor", None)
-                cur_lane.spool_vendor       = ""
-                if vendor_result:
-                    cur_lane.spool_vendor   = self._get_filament_values(vendor_result, "name", None)
+                cur_lane.spool_vendor       = spool_vendor
 
                 # The slicer filament id, when Spoolman stores one on the filament:
                 # it names a product, so it lives on the filament, not the spool
-                filament_id = self._get_spoolman_extra(result["filament"], "orca_filament_id")
                 if (filament_id
                     and not id_edited):
                     cur_lane.filament_id = filament_id
@@ -1930,15 +2079,14 @@ class AFCSpool:
 
                 # A multi-color filament keeps every color; the lane's color is the first one.
                 # Spoolman's multi_color_direction is 'longitudinal' (gradient) or 'coaxial'
-                multi_color_hex = self._get_filament_values(result['filament'], 'multi_color_hexes')
                 if multi_color_hex:
-                    cur_lane.multi_color = multi_color_hex.split(",")
+                    cur_lane.multi_color = multi_color
                     cur_lane.color = f"#{cur_lane.multi_color[0]}"
-                    direction = self._get_filament_values(result['filament'], 'multi_color_direction')
-                    cur_lane.color_mode = "coaxial" if direction == "coaxial" else "gradient"
+                    cur_lane.color_mode = (
+                        "coaxial" if multi_color_direction == "coaxial" else "gradient"
+                    )
                 else:
                     # A filament without a color in Spoolman leaves the lane without one
-                    color_hex = self._get_filament_values(result['filament'], 'color_hex')
                     cur_lane.color = f"#{color_hex}" if color_hex else ""
                     cur_lane.multi_color = []
                     cur_lane.color_mode = ""
@@ -1950,6 +2098,14 @@ class AFCSpool:
                         cur_lane.unit_obj.lane_loaded(cur_lane, force=True, gcmd="callback")
 
             except Exception as e:
+                if lane_snapshot is not None:
+                    for field, value in lane_snapshot.items():
+                        setattr(cur_lane, field, value)
+                    cur_lane.espooler.espooler_values.full_weight = (
+                        full_weight_snapshot
+                    )
+                    lane_was_reset = True
+
                 self.afc.error.AFC_error(
                     f"Error when trying to get Spoolman data for ID:{SpoolID}, Error: {e}",
                     False, gcmd="callback")
