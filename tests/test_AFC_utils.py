@@ -15,6 +15,7 @@ import json
 import threading
 from io import StringIO
 from urllib.error import HTTPError
+from urllib.parse import parse_qsl
 from unittest.mock import MagicMock, patch, call
 import pytest
 
@@ -548,9 +549,11 @@ class TestAFCMoonraker:
         # override this to inspect the raw callback instead.
         reactor.register_async_callback = lambda cb, waketime=None: cb(0.0)
         mr = AFC_moonraker(host, port, logger, reactor)
-        # The real background writer thread is already parked on the original
-        # queue at this point (blocked in queue.get()); swapping it out here
-        # keeps tests deterministic instead of racing the live thread.
+        # Stop the real background writer before replacing its queue.
+        # Otherwise it may race with the queue swap and read from the MagicMock.
+        mr._write_queue.put_nowait((mr.sentinel, ""))
+        mr._write_thread.join(timeout=5)
+        assert not mr._write_thread.is_alive(), "Moonraker writer thread did not stop"
         mr._write_queue = MagicMock()
         return mr
 
@@ -628,6 +631,104 @@ class TestAFCMoonraker:
              patch("extras.AFC_utils.json.load", return_value=payload):
             result = mr._get_results("http://localhost:7125/server/info")
         assert result == {"state": "ready"}
+
+    def test_get_spool_by_tag_queues_sync_lookup(self):
+        mr = self._make_moonraker()
+        callback = MagicMock()
+        mr.get_spool_by_tag("0422DC11D92A81", callback)
+        mr._write_queue.put_nowait.assert_called_once_with(
+            (mr._get_spool_by_tag_sync, ("0422DC11D92A81", callback)))
+
+    def test_get_spool_by_tag_sync_returns_matching_spool_directly(self):
+        mr = self._make_moonraker()
+        spool = {"id": 18, "filament": {"name": "PLA Verde"}}
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.__enter__ = lambda s: s
+        mock_resp.__exit__ = MagicMock(return_value=False)
+        callback = MagicMock()
+        with (
+            patch("extras.AFC_utils.urlopen", return_value=mock_resp) as mock_urlopen,
+            patch("extras.AFC_utils.json.load", return_value={"result": [spool]}),
+        ):
+            mr._get_spool_by_tag_sync("0422DC11D92A81", callback)
+        request = mock_urlopen.call_args.args[0]
+        payload = dict(parse_qsl(request.data.decode()))
+        assert payload["request_method"] == "GET"
+        assert payload["path"] == (
+            "/v1/spool?tag=0422DC11D92A81&limit=1000&allow_archived=true")
+        callback.assert_called_once()
+        assert callback.call_args.args[0] == {"status": "found", "spool": spool}
+
+    def test_get_spool_by_tag_sync_returns_not_found_for_empty_result(self):
+        mr = self._make_moonraker()
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.__enter__ = lambda s: s
+        mock_resp.__exit__ = MagicMock(return_value=False)
+        callback = MagicMock()
+        with (
+            patch("extras.AFC_utils.urlopen", return_value=mock_resp),
+            patch("extras.AFC_utils.json.load", return_value={"result": []}),
+        ):
+            mr._get_spool_by_tag_sync("0422DC11D92A81", callback)
+        assert callback.call_args.args[0] == {"status": "not_found"}
+
+    def test_get_spool_by_tag_sync_returns_ambiguous_for_multiple_matches(self):
+        mr = self._make_moonraker()
+        matches = [{"id": 18}, {"id": 19}]
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.__enter__ = lambda s: s
+        mock_resp.__exit__ = MagicMock(return_value=False)
+        callback = MagicMock()
+        with (
+            patch("extras.AFC_utils.urlopen", return_value=mock_resp),
+            patch("extras.AFC_utils.json.load", return_value={"result": matches}),
+        ):
+            mr._get_spool_by_tag_sync("0422DC11D92A81", callback)
+        assert callback.call_args.args[0] == {
+            "status": "ambiguous", "matches": matches}
+
+    def test_get_spool_by_tag_sync_treats_http_300_as_error(self):
+        mr = self._make_moonraker()
+        callback = MagicMock()
+        mock_resp = MagicMock()
+        mock_resp.status = 300
+        mock_resp.reason = "Multiple Choices"
+        mock_resp.__enter__ = lambda s: s
+        mock_resp.__exit__ = MagicMock(return_value=False)
+
+        with patch("extras.AFC_utils.urlopen", return_value=mock_resp):
+            mr._get_spool_by_tag_sync("0422DC11D92A81", callback)
+
+        outcome = callback.call_args.args[0]
+        assert outcome["status"] == "error"
+        assert "HTTP 300" in outcome["error"]
+
+    def test_get_spool_by_tag_sync_treats_http_404_as_error(self):
+        mr = self._make_moonraker()
+        callback = MagicMock()
+        error = HTTPError(
+            "http://localhost:7125/server/spoolman/proxy",
+            404, "Not Found", {}, None
+        )
+
+        with patch("extras.AFC_utils.urlopen", side_effect=error):
+            mr._get_spool_by_tag_sync("0422DC11D92A81", callback)
+
+        outcome = callback.call_args.args[0]
+        assert outcome["status"] == "error"
+        assert "404" in outcome["error"] or "Not Found" in outcome["error"]
+
+    def test_get_spool_by_tag_sync_distinguishes_request_error(self):
+        mr = self._make_moonraker()
+        callback = MagicMock()
+        with patch("extras.AFC_utils.urlopen", side_effect=OSError("connection refused")):
+            mr._get_spool_by_tag_sync("0422DC11D92A81", callback)
+        outcome = callback.call_args.args[0]
+        assert outcome["status"] == "error"
+        assert "connection refused" in outcome["error"]
 
     def test_check_and_return_helper(self):
         # Ensure the standalone helper works (already tested above, but

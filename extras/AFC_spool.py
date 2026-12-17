@@ -159,6 +159,7 @@ class AFCSpool:
                                         self.cmd_SET_FILAMENT_INFO,
                                         desc=self.cmd_SET_FILAMENT_INFO_help)
         self.gcode.register_mux_command('SET_SPOOL_ID',         "LANE", lane_obj.name, self.cmd_SET_SPOOL_ID,           desc=self.cmd_SET_SPOOL_ID_help)
+        self.gcode.register_mux_command('SET_SPOOL_UID',        "LANE", lane_obj.name, self.cmd_SET_SPOOL_UID,          desc=self.cmd_SET_SPOOL_UID_help)
         self.gcode.register_mux_command('SET_RUNOUT',           "LANE", lane_obj.name, self.cmd_SET_RUNOUT,             desc=self.cmd_SET_RUNOUT_help)
         self.gcode.register_mux_command('SET_MAP',              "LANE", lane_obj.name, self.cmd_SET_MAP,                desc=self.cmd_SET_MAP_help)
         self.gcode.register_mux_command('AFC_SET_SPOOL_TEMP',   "LANE", lane_obj.name, self.cmd_AFC_SET_SPOOL_TEMP,     desc=self.cmd_AFC_SET_SPOOL_TEMP_help)
@@ -1566,6 +1567,115 @@ class AFCSpool:
             self.set_spoolID(cur_lane, SpoolID, gcmd=gcmd,
                              on_done=lambda: self._update_active_spool_if_current(cur_lane))
 
+    cmd_SET_SPOOL_UID_help = "Set lane spool by Spoolman Native Tag UID, falling back to spool ID"
+    def cmd_SET_SPOOL_UID(self, gcmd: GCodeCommand) -> None:
+        """Resolve a Native Tag UID first, then fall back to the supplied spool ID.
+
+        The UID lookup returns the complete Spoolman spool object. A successful
+        UID match is applied directly; its returned ID is not looked up again.
+        Only a definitive not-found response permits the ID fallback. Transport,
+        malformed-response, and ambiguous-match errors stop the operation.
+        """
+        if self.afc.spoolman is None or self.afc.moonraker is None:
+            return
+
+        lane_name = gcmd.get('LANE', None)
+        if lane_name is None:
+            self.logger.info("No LANE Defined")
+            return
+        if lane_name not in self.afc.lanes:
+            self.logger.info(f"{lane_name} Unknown")
+            return
+
+        cur_lane = self.afc.lanes[lane_name]
+        uid = gcmd.get('UID', '')
+        spool_id = gcmd.get('SPOOL_ID', '')
+        edits = self._filament_id_edits.get(cur_lane.name, 0)
+        resets = self._lane_resets.get(cur_lane.name, 0)
+        if not uid:
+            self._set_spool_uid_fallback(cur_lane, spool_id, gcmd, edits, resets)
+            return
+
+        self.afc.moonraker.get_spool_by_tag(
+            str(uid),
+            lambda response: self._handle_spool_uid_result(
+                cur_lane, str(uid), spool_id, response, edits, resets, gcmd))
+
+    def _set_spool_uid_fallback(self, cur_lane: AFCLane, spool_id: Any,
+                                gcmd: AFCGcmd, filament_id_edits: int,
+                                lane_resets: int) -> None:
+        """Use AFC's existing spool-ID path after UID is absent or not found."""
+        if spool_id in (None, ''):
+            # No valid identifier: leave the RFID values already applied by the
+            # caller untouched. Calling set_spoolID with an empty value would
+            # clear those values on lanes that do not remember their spool.
+            return
+        try:
+            spool_id = int(spool_id)
+        except (TypeError, ValueError):
+            self.logger.error(f"Invalid spool ID: {spool_id}")
+            return
+        if spool_id <= 0:
+            self.logger.error(f"Invalid spool ID: {spool_id}")
+            return
+        if (cur_lane.spool_id != spool_id
+            and any(spool_id == lane.spool_id
+                    for lane in self.afc.lanes.values())):
+            self.logger.error(
+                f"SpoolId {spool_id} already assigned to a lane, cannot assign to {cur_lane.name}.")
+            return
+
+        self.set_spoolID(
+            cur_lane, spool_id, gcmd=gcmd,
+            on_done=lambda: self._update_active_spool_if_current(cur_lane),
+            filament_id_edits=filament_id_edits, lane_resets=lane_resets)
+
+    def _handle_spool_uid_result(self, cur_lane: AFCLane, uid: str, spool_id: Any,
+                                 response: Any, filament_id_edits: int,
+                                 lane_resets: int, gcmd: AFCGcmd) -> None:
+        """Apply a UID match, or fall back only when Spoolman says not found."""
+        if not isinstance(response, dict):
+            self.afc.error.AFC_error(
+                f"Spoolman Native Tag lookup failed for UID {uid}; no ID fallback was attempted.",
+                False, gcmd="callback")
+            return
+
+        status = response.get('status')
+        if status == 'not_found':
+            self._set_spool_uid_fallback(
+                cur_lane, spool_id, gcmd, filament_id_edits, lane_resets)
+            return
+        if status != 'found':
+            detail = (response.get('message') or response.get('error')
+                  or status or 'invalid response')
+            self.afc.error.AFC_error(
+                f"Spoolman Native Tag lookup for UID {uid} failed: {detail}; no ID fallback was attempted.",
+                False, gcmd="callback")
+            return
+
+        result = response.get('spool')
+        if (not isinstance(result, dict)
+            or isinstance(result.get('id'), bool)
+            or not isinstance(result.get('id'), int)
+            or result['id'] <= 0):
+            self.afc.error.AFC_error(
+                f"Spoolman returned invalid spool data for Native Tag UID {uid}; no ID fallback was attempted.",
+                False, gcmd="callback")
+            return
+
+        resolved_id = result['id']
+        if (cur_lane.spool_id != resolved_id
+            and any(resolved_id == lane.spool_id
+                    for lane in self.afc.lanes.values())):
+            self.logger.error(
+                f"SpoolId {resolved_id} already assigned to a lane, cannot assign to {cur_lane.name}.")
+            return
+
+        self._apply_spool_data(
+            cur_lane, resolved_id, result, True,
+            lambda: self._update_active_spool_if_current(cur_lane),
+            filament_id_edits, lane_resets)
+
     def _update_active_spool_if_current(self, cur_lane: AFCLane) -> None:
         """
         Pushes a lane's spool ID to Spoolman as the active spool if this lane
@@ -1678,7 +1788,8 @@ class AFCSpool:
 
     def set_spoolID(self, cur_lane: AFCLane, SpoolID: Optional[Union[int, str]],
                     save_vars: bool = True, on_done: Optional[Callable[[], None]] = None, *,
-                    gcmd: AFCGcmd) -> None:
+                    gcmd: AFCGcmd, filament_id_edits: Optional[int] = None,
+                    lane_resets: Optional[int] = None) -> None:
         """
         Assigns a spool from Spoolman to a lane, pulling material, color, weight,
         and temperature values from Spoolman and updating the lane accordingly.
@@ -1707,8 +1818,10 @@ class AFCSpool:
                         f"Error when trying to get Spoolman data for ID:{SpoolID}, Error: {e}",
                         False, gcmd=gcmd)
                 else:
-                    edits = self._filament_id_edits.get(cur_lane.name, 0)
-                    resets = self._lane_resets.get(cur_lane.name, 0)
+                    edits = (self._filament_id_edits.get(cur_lane.name, 0)
+                             if filament_id_edits is None else filament_id_edits)
+                    resets = (self._lane_resets.get(cur_lane.name, 0)
+                              if lane_resets is None else lane_resets)
                     self.afc.moonraker.get_spool(
                         spool_id_int,
                         lambda result: self._apply_spool_data(cur_lane, spool_id_value, result,
@@ -1751,6 +1864,7 @@ class AFCSpool:
         :param filament_id_edits: The lane's filament id edit count when the lookup was sent
         :param lane_resets: The lane's spool data reset count when the lookup was sent
         """
+        lane_was_reset = False
         try:
             try:
                 if result is None:
@@ -1759,6 +1873,7 @@ class AFCSpool:
                 if self._lane_resets.get(cur_lane.name, 0) != lane_resets:
                     self.afc.logger.debug(f"Ignoring Spoolman data for SpoolID {SpoolID}, "
                                           f"{cur_lane.name} was reset after the lookup was sent")
+                    lane_was_reset = True
                     return
 
                 id_edited = self._filament_id_edits.get(cur_lane.name, 0) != filament_id_edits
@@ -1839,12 +1954,10 @@ class AFCSpool:
                     f"Error when trying to get Spoolman data for ID:{SpoolID}, Error: {e}",
                     False, gcmd="callback")
         finally:
-            self.set_snapmaker_filament_params(cur_lane)
-            if save_vars: self.afc.save_vars()
-            # Runs on every exit path (early return, exception, or the happy
-            # path) so on_done fires exactly once regardless of which branch
-            # was taken -- matching the original synchronous behavior where
-            # callers resumed right after set_spoolID() returned either way.
+            if not lane_was_reset:
+                self.set_snapmaker_filament_params(cur_lane)
+                if save_vars: self.afc.save_vars()
+            # The completion callback still runs when a stale lookup is discarded.
             if on_done is not None:
                 on_done()
 

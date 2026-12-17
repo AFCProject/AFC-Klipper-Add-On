@@ -5188,12 +5188,12 @@ class TestHandleConnect:
 
 
 class TestRegisterLaneMacros:
-    def test_registers_eight_mux_commands(self):
+    def test_registers_nine_mux_commands(self):
         spool = _make_spool()
         spool.gcode.register_mux_command = MagicMock()
         lane = _make_lane("lane1")
         spool.register_lane_macros(lane)
-        assert spool.gcode.register_mux_command.call_count == 8
+        assert spool.gcode.register_mux_command.call_count == 9
 
     def test_all_commands_use_correct_lane_name(self):
         spool = _make_spool()
@@ -5790,6 +5790,7 @@ class TestSetSpoolID:
         spool, lane = self._filament_id_lane(4)
         lane.material = "ABS"
         spool.afc.save_vars = MagicMock()
+        spool.set_snapmaker_filament_params = MagicMock()
         on_done = MagicMock()
         callbacks = self._pending_lookup(spool)
         spool.set_spoolID(lane, 5, on_done=on_done, gcmd=_make_gcmd())
@@ -5806,7 +5807,8 @@ class TestSetSpoolID:
         assert lane.material == ""
         assert lane.filament_id == ""
         lane.send_lane_data.assert_not_called()
-        spool.afc.save_vars.assert_called_once_with()
+        spool.afc.save_vars.assert_not_called()
+        spool.set_snapmaker_filament_params.assert_not_called()
         on_done.assert_called_once_with()
         assert spool.logger.messages == [
             ("debug", "Ignoring Spoolman data for SpoolID 5, lane1 was reset after the lookup "
@@ -5818,6 +5820,8 @@ class TestSetSpoolID:
         assert lane.spool_id == 4
         assert lane.material == "ABS"
         assert lane.filament_id == "OFDSrzZ8"
+        spool.afc.save_vars.assert_not_called()
+        spool.set_snapmaker_filament_params.assert_not_called()
         on_done.assert_called_once_with()
         assert spool.logger.messages == [
             ("debug", "Ignoring Spoolman data for SpoolID 5, lane1 was reset after the lookup "
@@ -7068,4 +7072,182 @@ class TestLoadConfig:
         config = MockConfig(name="AFC_Spool", printer=printer)
         load_config(config)
         assert printer._event_handlers.get("klippy:connect")
-    
+
+
+# ── Native Tag UID lookup ────────────────────────────────────────────────────
+
+class TestCmdSetSpoolUID:
+    def _setup(self):
+        spool = _make_spool()
+        spool.afc.spoolman = MagicMock()
+        lane = _make_lane("lane1")
+        spool.afc.lanes = {"lane1": lane}
+        spool.afc.current = None
+        spool.afc.moonraker = MagicMock()
+        return spool, lane
+
+    def test_uid_lookup_is_started_with_both_identifiers(self):
+        spool, lane = self._setup()
+        gcmd = _make_gcmd(LANE="lane1", UID="0422DC11D92A81", SPOOL_ID="18")
+        spool.cmd_SET_SPOOL_UID(gcmd)
+        spool.afc.moonraker.get_spool_by_tag.assert_called_once()
+        args = spool.afc.moonraker.get_spool_by_tag.call_args.args
+        assert args[0] == "0422DC11D92A81"
+        assert callable(args[1])
+
+    def test_missing_uid_uses_id_fallback(self):
+        spool, lane = self._setup()
+        spool.set_spoolID = MagicMock()
+        spool.cmd_SET_SPOOL_UID(_make_gcmd(LANE="lane1", SPOOL_ID="18"))
+        spool.afc.moonraker.get_spool_by_tag.assert_not_called()
+        spool.set_spoolID.assert_called_once()
+        assert spool.set_spoolID.call_args.args == (lane, 18)
+
+    def test_missing_uid_and_id_preserves_rfid_values(self):
+        spool, lane = self._setup()
+        lane.color = "#228B22"
+        lane.material = "PLA"
+        spool.set_spoolID = MagicMock()
+        spool.cmd_SET_SPOOL_UID(_make_gcmd(LANE="lane1"))
+        spool.set_spoolID.assert_not_called()
+        assert lane.color == "#228B22"
+        assert lane.material == "PLA"
+
+    def test_uid_not_found_falls_back_to_id(self):
+        spool, lane = self._setup()
+        spool.set_spoolID = MagicMock()
+        spool.afc.moonraker.get_spool_by_tag.side_effect = lambda uid, cb: cb({"status": "not_found"})
+        spool.cmd_SET_SPOOL_UID(_make_gcmd(LANE="lane1", UID="04AA", SPOOL_ID="18"))
+        spool.set_spoolID.assert_called_once()
+        assert spool.set_spoolID.call_args.args == (lane, 18)
+
+    def test_uid_not_found_fallback_preserves_original_async_guards(self):
+        spool, lane = self._setup()
+        spool.set_spoolID = MagicMock()
+        pending = {}
+        spool.afc.moonraker.get_spool_by_tag.side_effect = (
+            lambda uid, cb: pending.setdefault("callback", cb))
+        spool._filament_id_edits[lane.name] = 4
+        spool._lane_resets[lane.name] = 7
+
+        spool.cmd_SET_SPOOL_UID(
+            _make_gcmd(LANE="lane1", UID="04AA", SPOOL_ID="18"))
+
+        # Simulate edits/reset while the Native Tag lookup is in flight.
+        spool._filament_id_edits[lane.name] = 5
+        spool._lane_resets[lane.name] = 8
+        pending["callback"]({"status": "not_found"})
+
+        kwargs = spool.set_spoolID.call_args.kwargs
+        assert kwargs["filament_id_edits"] == 4
+        assert kwargs["lane_resets"] == 7
+
+    def test_uid_lookup_error_does_not_fall_back(self):
+        spool, lane = self._setup()
+        spool.set_spoolID = MagicMock()
+        spool.afc.moonraker.get_spool_by_tag.side_effect = lambda uid, cb: cb({"status": "error"})
+        spool.cmd_SET_SPOOL_UID(_make_gcmd(LANE="lane1", UID="04AA", SPOOL_ID="18"))
+        spool.set_spoolID.assert_not_called()
+
+    def test_uid_found_applies_returned_spool_without_id_lookup(self):
+        spool, lane = self._setup()
+        result = _make_spool_result()
+        result["id"] = 18
+        spool._apply_spool_data = MagicMock()
+        spool.afc.moonraker.get_spool_by_tag.side_effect = lambda uid, cb: cb(
+            {"status": "found", "spool": result})
+        spool.cmd_SET_SPOOL_UID(_make_gcmd(LANE="lane1", UID="04AA", SPOOL_ID="19"))
+        spool.afc.moonraker.get_spool.assert_not_called()
+        spool._apply_spool_data.assert_called_once()
+        assert spool._apply_spool_data.call_args.args[1:3] == (18, result)
+
+    def test_uid_found_rejects_non_positive_or_boolean_spool_ids(self):
+        for invalid_id in (0, -1, True):
+            spool, lane = self._setup()
+            result = _make_spool_result()
+            result["id"] = invalid_id
+            spool._apply_spool_data = MagicMock()
+            spool.afc.moonraker.get_spool_by_tag.side_effect = (
+                lambda uid, cb, result=result: cb(
+                    {"status": "found", "spool": result})
+            )
+
+            spool.cmd_SET_SPOOL_UID(
+                _make_gcmd(LANE="lane1", UID="04AA", SPOOL_ID="19"))
+
+            spool._apply_spool_data.assert_not_called()
+            spool.afc.error.AFC_error.assert_called_once()
+
+    def test_uid_lookup_error_reports_error_detail(self):
+        spool, lane = self._setup()
+        spool.set_spoolID = MagicMock()
+        spool.afc.moonraker.get_spool_by_tag.side_effect = (
+            lambda uid, cb: cb({
+                "status": "error",
+                "error": "Connection refused",
+            })
+        )
+
+        spool.cmd_SET_SPOOL_UID(
+            _make_gcmd(LANE="lane1", UID="04AA", SPOOL_ID="18"))
+
+        spool.set_spoolID.assert_not_called()
+        error_message = spool.afc.error.AFC_error.call_args.args[0]
+        assert "Connection refused" in error_message
+
+    def test_uid_found_rejects_missing_spool_id(self):
+        spool, lane = self._setup()
+        result = _make_spool_result()
+        result.pop("id", None)
+        spool._apply_spool_data = MagicMock()
+        spool.afc.moonraker.get_spool_by_tag.side_effect = (
+            lambda uid, cb: cb({"status": "found", "spool": result})
+        )
+
+        spool.cmd_SET_SPOOL_UID(
+            _make_gcmd(LANE="lane1", UID="04AA", SPOOL_ID="19"))
+
+        spool._apply_spool_data.assert_not_called()
+        spool.afc.error.AFC_error.assert_called_once()
+
+
+    def test_uid_found_rejects_spool_assigned_to_another_lane(self):
+        spool, lane = self._setup()
+        other_lane = _make_lane("lane2")
+        other_lane.spool_id = 18
+        spool.afc.lanes["lane2"] = other_lane
+
+        result = _make_spool_result()
+        result["id"] = 18
+        spool._apply_spool_data = MagicMock()
+        spool.afc.moonraker.get_spool_by_tag.side_effect = (
+            lambda uid, cb: cb({"status": "found", "spool": result})
+        )
+
+        spool.cmd_SET_SPOOL_UID(
+            _make_gcmd(LANE="lane1", UID="04AA", SPOOL_ID="19"))
+
+        spool._apply_spool_data.assert_not_called()
+        assert any(
+            level == "error" and "already assigned to a lane" in message
+            for level, message in spool.logger.messages
+        )
+
+    def test_uid_not_found_rejects_fallback_spool_assigned_to_another_lane(self):
+        spool, lane = self._setup()
+        other_lane = _make_lane("lane2")
+        other_lane.spool_id = 18
+        spool.afc.lanes["lane2"] = other_lane
+        spool.set_spoolID = MagicMock()
+        spool.afc.moonraker.get_spool_by_tag.side_effect = (
+            lambda uid, cb: cb({"status": "not_found"})
+        )
+
+        spool.cmd_SET_SPOOL_UID(
+            _make_gcmd(LANE="lane1", UID="04AA", SPOOL_ID="18"))
+
+        spool.set_spoolID.assert_not_called()
+        assert any(
+            level == "error" and "already assigned to a lane" in message
+            for level, message in spool.logger.messages
+        )

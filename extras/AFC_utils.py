@@ -934,6 +934,70 @@ class AFC_moonraker:
             self._log_async(self.logger.info, f"SpoolID: {id} not found")
         self.reactor.register_async_callback(lambda et, resp=resp: callback(resp))
 
+    def get_spool_by_tag(self, uid: str,
+                         callback: Callable[[dict[str, Any]], None]) -> None:
+        """
+        Queues a Spoolman Native Tags lookup by physical tag UID.
+
+        The callback receives a result with status "found", "not_found",
+        "ambiguous", or "error". Unlike get_spool(), this method preserves
+        the distinction between an empty search result and a failed request.
+        The callback runs on the reactor thread.
+        """
+        self._write_queue.put_nowait((self._get_spool_by_tag_sync, (uid, callback)))
+
+    def _get_spool_by_tag_sync(self, uid: str,
+                               callback: Callable[[dict[str, Any]], None]) -> None:
+        """
+        Performs the Native Tags lookup on the background writer thread.
+
+        Spoolman returns matching spool objects directly from
+        GET /v1/spool?tag=<uid>; no follow-up lookup by spool ID is made.
+        """
+        outcome: dict[str, Any]
+        try:
+            if not isinstance(uid, str) or not uid.strip():
+                raise ValueError("A non-empty tag UID is required")
+
+            query = urlencode({
+                "tag": uid.strip(),
+                "limit": 1000,
+                "allow_archived": "true",
+            })
+            request_payload = {
+                "request_method": "GET",
+                "path": f"/v1/spool?{query}",
+            }
+            spool_url = urljoin(self.host, "server/spoolman/proxy")
+            req = Request(spool_url, urlencode(request_payload).encode())
+
+            with urlopen(req, timeout=self.REQUEST_TIMEOUT) as resp:
+                if not 200 <= resp.status < 300:
+                    raise RuntimeError(
+                        f"Spoolman tag lookup returned HTTP {resp.status}: {resp.reason}")
+                data = json.load(resp)
+
+            if not isinstance(data, dict) or not isinstance(data.get("result"), list):
+                raise ValueError("Invalid response from Spoolman Native Tags lookup")
+
+            matches = data["result"]
+            if not matches:
+                outcome = {"status": "not_found"}
+            elif len(matches) == 1 and isinstance(matches[0], dict):
+                outcome = {"status": "found", "spool": matches[0]}
+            elif len(matches) > 1:
+                outcome = {"status": "ambiguous", "matches": matches}
+            else:
+                raise ValueError("Invalid spool entry in Spoolman Native Tags response")
+        except Exception as e:
+            self._log_async(self.logger.error,
+                            f"Error looking up Spoolman Native Tag UID {uid}: {e}",
+                            traceback=traceback.format_exc())
+            outcome = {"status": "error", "error": str(e)}
+
+        self.reactor.register_async_callback(
+            lambda et, result=outcome: callback(result))
+
     def check_for_td1(self) -> tuple[bool, bool, bool]:
         """
         Checks moonrakers server/config endpoint to see if user has `[td1]` and `[lane_data]`
