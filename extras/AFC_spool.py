@@ -1570,12 +1570,22 @@ class AFCSpool:
 
     cmd_SET_SPOOL_UID_help = "Set lane spool by Spoolman Native Tag UID, falling back to spool ID"
     def cmd_SET_SPOOL_UID(self, gcmd: GCodeCommand) -> None:
-        """Resolve a Native Tag UID first, then fall back to the supplied spool ID.
+        """
+        Assigns a spool to a lane by its Spoolman Native Tag UID. If the UID is
+        not found, the optional spool ID is used as a fallback.
 
-        The UID lookup returns the complete Spoolman spool object. A successful
-        UID match is applied directly; its returned ID is not looked up again.
-        Only a definitive not-found response permits the ID fallback. Transport,
-        malformed-response, and ambiguous-match errors stop the operation.
+        A successful UID match applies the returned spool data directly.
+        Ambiguous matches and lookup errors stop the operation.
+
+        Usage
+        -----
+        `SET_SPOOL_UID LANE=<lane> UID=<tag_uid> [SPOOL_ID=<spool_id>]`
+
+        Example
+        -------
+        ```
+        SET_SPOOL_UID LANE=lane1 UID=04CA8F13D92A81 SPOOL_ID=12345
+        ```
         """
         if self.afc.spoolman is None or self.afc.moonraker is None:
             return
@@ -1668,6 +1678,10 @@ class AFCSpool:
         :param gcmd: Command context for the assignment
         :param lookup_generation: Generation of the active UID lookup
         """
+        if self._spool_lookup_generation.get(cur_lane.name, 0) != lookup_generation:
+            self.logger.debug(f"Ignoring stale Native Tag result for {cur_lane.name}")
+            return
+
         if not isinstance(response, dict):
             self.afc.error.AFC_error(
                 f"Spoolman Native Tag lookup failed for UID {uid}; no ID fallback was attempted.",
@@ -1702,7 +1716,7 @@ class AFCSpool:
         self._apply_spool_data(
             cur_lane, resolved_id, result, True,
             lambda: self._update_active_spool_if_current(cur_lane),
-            filament_id_edits, lane_resets)
+            filament_id_edits, lane_resets, lookup_generation)
 
     def _update_active_spool_if_current(self, cur_lane: AFCLane) -> None:
         """
@@ -2113,7 +2127,8 @@ class AFCSpool:
         finally:
             if not lane_was_reset:
                 self.set_snapmaker_filament_params(cur_lane)
-                if save_vars: self.afc.save_vars()
+                if save_vars:
+                    self.afc.save_vars()
             # The completion callback still runs when a stale lookup is discarded.
             if on_done is not None:
                 on_done()

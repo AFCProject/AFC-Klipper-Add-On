@@ -7442,6 +7442,7 @@ class TestHandleSpoolUIDResult:
         spool.afc.save_vars = MagicMock()
         spool._filament_id_edits[lane.name] = 0
         spool._lane_resets[lane.name] = 0
+        spool._spool_lookup_generation[lane.name] = 1
         return spool, lane
 
     def test_found_applies_real_spool_data_without_id_lookup(self):
@@ -7460,9 +7461,12 @@ class TestHandleSpoolUIDResult:
         assert lane.color == "#FF0000"
         spool.afc.moonraker.get_spool.assert_not_called()
 
-    def test_found_path_is_not_blocked_by_old_lookup_generation(self):
+    def test_stale_found_result_is_discarded(self):
         spool, lane = self._setup()
         spool._spool_lookup_generation[lane.name] = 2
+        lane.spool_id = 7
+        lane.material = "ABS"
+        lane.color = "#00FF00"
         result = _make_spool_result()
         result["id"] = 18
 
@@ -7472,8 +7476,11 @@ class TestHandleSpoolUIDResult:
             0, 0, _make_gcmd(), 1
         )
 
-        assert lane.spool_id == 18
-        assert lane.material == "PLA"
+        assert lane.spool_id == 7
+        assert lane.material == "ABS"
+        assert lane.color == "#00FF00"
+        spool.afc.save_vars.assert_not_called()
+        spool.set_snapmaker_filament_params.assert_not_called()
 
     def test_malformed_spool_preserves_previous_lane_data(self):
         spool, lane = self._setup()
