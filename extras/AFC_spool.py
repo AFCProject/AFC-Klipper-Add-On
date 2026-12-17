@@ -2091,11 +2091,12 @@ class AFCSpool:
                     cur_lane.multi_color = []
                     cur_lane.color_mode = ""
 
-                cur_lane.send_lane_data()
                 # Refresh LED only if filament is loaded — empty lanes keep their state color
                 if (cur_lane.load_state
                     and cur_lane.unit in self.afc.units):
                         cur_lane.unit_obj.lane_loaded(cur_lane, force=True, gcmd="callback")
+
+                cur_lane.send_lane_data()
 
             except Exception as e:
                 if lane_snapshot is not None:

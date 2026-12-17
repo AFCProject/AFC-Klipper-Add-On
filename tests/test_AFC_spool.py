@@ -7532,6 +7532,43 @@ class TestHandleSpoolUIDResult:
         spool.afc.save_vars.assert_not_called()
         spool.set_snapmaker_filament_params.assert_not_called()
 
+    def test_led_error_rolls_back_before_sending_lane_data(self):
+        spool, lane = self._setup()
+        lane.spool_id = 7
+        lane.filament_id = "KEEP"
+        lane.material = "ABS"
+        lane.color = "#00FF00"
+        lane.weight = 321
+        lane.spool_vendor = "OldVendor"
+        lane.filament_name = "OldName"
+        lane.espooler.espooler_values.full_weight = 900
+
+        lane.load_state = True
+        lane.unit = "unit1"
+        spool.afc.units = {"unit1": lane.unit_obj}
+        lane.unit_obj.lane_loaded.side_effect = RuntimeError("LED test failure")
+
+        result = _make_spool_result()
+        result["id"] = 18
+
+        spool._handle_spool_uid_result(
+            lane, "04AA", None,
+            {"status": "found", "spool": result},
+            0, 0, _make_gcmd(), 1
+        )
+
+        assert lane.spool_id == 7
+        assert lane.filament_id == "KEEP"
+        assert lane.material == "ABS"
+        assert lane.color == "#00FF00"
+        assert lane.weight == 321
+        assert lane.spool_vendor == "OldVendor"
+        assert lane.filament_name == "OldName"
+        assert lane.espooler.espooler_values.full_weight == 900
+        lane.send_lane_data.assert_not_called()
+        spool.afc.save_vars.assert_not_called()
+        spool.set_snapmaker_filament_params.assert_not_called()
+
     def test_found_rejects_spool_owned_by_another_lane(self):
         spool, lane = self._setup()
         lane.spool_id = 7
