@@ -32,6 +32,17 @@ backend: atc
 # Corner rounding in mm for the fast approach moves, uses ROUNDED_G0. 0 uses plain G0 moves.
 #params_round_distance: 0
 
+# Measure the Z offset of every tool with a probe, AFC_CALIBRATE_TOOL_Z sets gcode_z_offset of the
+# tools relative to the first one. Supported probes: beacon, cartographer, tap. The probe position is in
+# toolhead coordinates, z_probe_height is where the toolhead starts and ends each touch.
+#z_probe: <beacon, cartographer or tap>
+#z_probe_x: <x>
+#z_probe_y: <y>
+#z_probe_temp: 150
+#z_probe_height: 10
+#z_probe_speed: 150
+#z_probe_lift_speed: 10
+
 # To use your own moves instead, set these. Defaults for every tool, a tool can override them in
 # its own [AFC_extruder] section. End a ROUNDED_G0 chain with D=0 so the toolhead is clear of the
 # docks when AFC takes over. AFC returns the toolhead to its position before the change.

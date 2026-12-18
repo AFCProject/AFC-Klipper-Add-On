@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from extras.AFC_lane import AFCLane, MoveDirection, AFCHomingPoints
     from extras.AFC_functions import afcFunction
     from extras.AFC_stepper import AFCExtruderStepper
+    from extras.AFC_z_probe import AfcZProbe
     from extras.AFC_extruder import AFCExtruder
     from extras.AFC_ktc import AfcKtc
     from extras.gcode_macro import PrinterGCodeMacro, TemplateWrapper
@@ -30,6 +31,9 @@ if TYPE_CHECKING:
 
 try: from extras.AFC_utils import ERROR_STR, DETECT_UNAVAILABLE, DETECT_PRESENT, natural_sort_key
 except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
+
+try: from extras.AFC_z_probe import Z_PROBES
+except: raise error(ERROR_STR.format(import_lib="AFC_z_probe", trace=traceback.format_exc()))
 
 try: from extras.AFC_unit import afcUnit
 except: raise error(ERROR_STR.format(import_lib="AFC_unit", trace=traceback.format_exc()))
@@ -151,6 +155,11 @@ class AfcToolchanger(afcUnit):
                                          self.cmd_AFC_VERIFY_TOOL_DETECTED_help,
                                          self.cmd_AFC_VERIFY_TOOL_DETECTED_options)
 
+        self.functions.register_commands(self.afc.show_macros, "AFC_CALIBRATE_TOOL_Z",
+                                         self.cmd_AFC_CALIBRATE_TOOL_Z,
+                                         self.cmd_AFC_CALIBRATE_TOOL_Z_help,
+                                         self.cmd_AFC_CALIBRATE_TOOL_Z_options)
+
         self.gcode_macro: PrinterGCodeMacro = self.printer.load_object(config, 'gcode_macro')
         self.gcode_move: GCodeMove = self.printer.load_object(config, 'gcode_move')
         # Registers ROUNDED_G0 for dock macros
@@ -163,6 +172,30 @@ class AfcToolchanger(afcUnit):
         self.fan_tool: Optional[AFCExtruder] = None
         self.pending_fan_speed: Optional[float] = None
         self.swapping: bool = False
+        self._read_z_probe_config(config)
+
+    def _read_z_probe_config(self, config: ConfigWrapper) -> None:
+        """
+        Reads the options for measuring the Z offsets of the tools with a probe. Nothing is read
+        when no `z_probe` is set.
+
+        :param config: AFC_Toolchanger config section
+        """
+        self.z_probe_name: Optional[str] = config.get("z_probe", None)
+        self.z_probe: Optional[AfcZProbe] = None
+        if self.z_probe_name is None:
+            return
+        if self.z_probe_name not in Z_PROBES:
+            error_str = (f"[AFC_Toolchanger {self.name}] z_probe '{self.z_probe_name}' is not "
+                         f"supported. Use one of: {', '.join(Z_PROBES)}")
+            raise error(error_str)
+        self.z_probe_temp: float = config.getfloat("z_probe_temp", 150.0)
+        self.z_probe_x: float = config.getfloat("z_probe_x")
+        self.z_probe_y: float = config.getfloat("z_probe_y")
+        self.z_probe_height: float = config.getfloat("z_probe_height", 10.0)
+        self.z_probe_speed: float = config.getfloat("z_probe_speed", 150.0)
+        self.z_probe_lift_speed: float = config.getfloat("z_probe_lift_speed", 10.0)
+        self.z_probe = Z_PROBES[self.z_probe_name](self.printer, self.afc)
 
     def handle_connect(self) -> None:
         """
@@ -908,6 +941,106 @@ class AfcToolchanger(afcUnit):
             self.logger.debug("Verified no tool is mounted")
         else:
             self.logger.debug(f"Verified tool {tool.name} is mounted")
+
+    cmd_AFC_CALIBRATE_TOOL_Z_help = "Measure the Z offset of every tool with the z probe"
+    cmd_AFC_CALIBRATE_TOOL_Z_options = {
+        "TEMP": {"type": "float", "default": 0},
+        "SAVE": {"type": "int", "default": 1}
+    }
+    def cmd_AFC_CALIBRATE_TOOL_Z(self, gcmd: GCodeCommand) -> None:
+        """
+        Touches the bed with every tool of the unit and sets each `gcode_z_offset` relative to
+        the first tool, which keeps an offset of 0. Needs `z_probe` set in the unit and the
+        printer homed. Tools are heated to `z_probe_temp` while they touch the bed.
+
+        `TEMP` - nozzle temperature to touch at, defaults to `z_probe_temp`
+
+        `SAVE` - 1 to also write the offsets to the config, 0 to only apply them, defaults to 1
+
+        Usage
+        -----
+        `AFC_CALIBRATE_TOOL_Z TEMP=<temperature> SAVE=<1 or 0>`
+
+        Example
+        -----
+        ```
+        AFC_CALIBRATE_TOOL_Z TEMP=150 SAVE=1
+        ```
+        """
+        if self.z_probe is None:
+            error_str = f"[AFC_Toolchanger {self.name}] has no z_probe set"
+            raise gcmd.error(error_str)
+        if not self.function.is_homed(for_move=True):
+            error_str = "Home the printer before calibrating the tool Z offsets"
+            raise gcmd.error(error_str)
+        if self.function.in_print():
+            error_str = "Can't calibrate the tool Z offsets during a print"
+            raise gcmd.error(error_str)
+        tools = sorted(self._unit_tools(), key=lambda tool: tool.tool_number)
+        if not tools:
+            error_str = f"[AFC_Toolchanger {self.name}] has no tools to calibrate"
+            raise gcmd.error(error_str)
+        temp = gcmd.get_float("TEMP", 0) or self.z_probe_temp
+        save = bool(gcmd.get_int("SAVE", 1))
+
+        results: List[float] = []
+        try:
+            for tool in tools:
+                results.append(self._probe_tool_z(tool, temp, len(results) == 0, gcmd))
+        finally:
+            self._heater_off(gcmd)
+        for tool, result in zip(tools, results):
+            self._set_tool_z_offset(tool, round(result - results[0], 4), save)
+
+    def _probe_tool_z(self, tool: AFCExtruder, temp: float, first: bool, gcmd: AFCGcmd) -> float:
+        """
+        Picks up a tool, heats it and touches the bed at the probe position. The first tool also
+        homes Z on the bed. Moves are in toolhead coordinates so tool offsets don't apply. The
+        heater is started before the moves, so the nozzle warms up while the toolhead travels.
+
+        :param tool: Tool to measure
+        :param temp: Nozzle temperature to touch at
+        :param first: True for the first tool, which homes Z before probing
+        :param gcmd: command context the gcode is run through
+        :return float: Toolhead Z position where the tool touched the bed
+        """
+        probe = cast("AfcZProbe", self.z_probe)
+        self.logger.info(f"{self.name} measuring Z of {tool.name}")
+        self.afc.run_script(f"AFC_SELECT_TOOL TOOL={tool.th_extruder_name}", gcmd)
+        self.afc.run_script(f"M104 S{temp}", gcmd)
+        self.afc.toolhead.manual_move([self.z_probe_x, self.z_probe_y, None], self.z_probe_speed)
+        self.afc.toolhead.manual_move([None, None, self.z_probe_height], self.z_probe_lift_speed)
+        self.afc.run_script(f"M109 S{temp}", gcmd)
+        if first:
+            probe.home(gcmd)
+        result = probe.probe(gcmd)
+        self.afc.run_script("M104 S0", gcmd)
+        self.afc.toolhead.manual_move([None, None, self.z_probe_height], self.z_probe_lift_speed)
+        return result
+
+    def _heater_off(self, gcmd: AFCGcmd) -> None:
+        """
+        Turns the heater of the mounted tool off, also after a failed measurement.
+
+        :param gcmd: command context the gcode is run through
+        """
+        try:
+            self.afc.run_script("M104 S0", gcmd)
+        except self.printer.command_error as e:
+            self.logger.error(f"{self.name} could not turn the heater off: {e}")
+
+    def _set_tool_z_offset(self, tool: AFCExtruder, offset: float, save: bool) -> None:
+        """
+        Applies a measured Z offset to a tool and writes it to the config when asked to.
+
+        :param tool: Tool to set the offset of
+        :param offset: New `gcode_z_offset`
+        :param save: True to also write the offset to the config file
+        """
+        tool.gcode_z_offset = offset
+        self.logger.info(f"{self.name} {tool.name} gcode_z_offset: {offset}")
+        if save:
+            self.afc.function.ConfigRewrite(tool.fullname, "gcode_z_offset", offset)
 
     cmd_AFC_SET_TOOLHEAD_LED_help = "Turns on leds for toolhead specified by mapping, does not affect status led if status_led_idx variable is provided"
     cmd_AFC_SET_TOOLHEAD_LED_options = {
