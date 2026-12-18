@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from toolhead import ToolHead
     from extras.heaters import Heater
     from extras.AFC import afc
-    from extras.AFC_Toolchanger import AfcToolchanger
+    from extras.AFC_ktc import AfcKtc
     from extras.AFC_functions import afcFunction
     from extras.AFC_utils import AFC_moonraker
     from extras.AFC_lane import AFCLane
@@ -288,7 +288,7 @@ class AFCExtruder:
                 raise error(f"{self.fullname} have overlapping led index(s) {list(led_index_intersection)}. Please fix and restart.")
 
         self.tc_unit_name: Optional[str] = config.get("toolchanger_unit", None)
-        self.tc_unit_obj: Optional[AfcToolchanger|None] = None
+        self.tc_unit_obj: Optional[AfcKtc] = None
         self.tc_lane: Optional[AFCLane|None]            = None
         self.tool: Optional[str]        = config.get('tool', None)
         self.tool_obj                   = None
