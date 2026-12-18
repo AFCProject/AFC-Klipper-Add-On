@@ -958,9 +958,11 @@ class TestAfcKtcNativeSwap:
     def test_afc_does_not_change_tools_itself(self):
         assert AfcKtc.native_swap is False
 
-    def test_the_native_backend_does(self):
+    def test_the_other_backends_do(self):
         from extras.AFC_Toolchanger import AfcToolchanger
+        from extras.AFC_atc import AfcAtc
         assert AfcToolchanger.native_swap is True
+        assert AfcAtc.native_swap is True
 
 
 class TestAfcKtcHandleReady:

@@ -1,0 +1,450 @@
+# Unit tests for extras/AFC_atc.py
+
+from __future__ import annotations
+
+from configparser import Error as ConfigError
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from extras.AFC_atc import AfcAtc
+from extras.AFC_Toolchanger import AfcToolchanger
+from extras.AFC_utils import DETECT_PRESENT, VirtualFilamentSensor
+from tests.test_AFC_Toolchanger import (_build_gcmd, _make_config_for_init,
+                                        _make_native_tool)
+
+PIN = "^nhk:gpio10"
+
+
+def _make_atc(values=None, motor=None, buttons=None, sensor=None):
+    """Build a real AfcAtc through its own __init__. `motor` is registered as the klipper
+    extruder named by `extruder_motor`, a stepper mock is used when it is not given. `buttons`
+    is the object klipper hands out for `buttons`. `sensor` replaces the class that makes the
+    filament sensor, a mock is used when it is not given."""
+    config = _make_config_for_init(values=values)
+    config.get_printer()._objects["buttons"] = buttons if buttons is not None else MagicMock()
+    if sensor is None:
+        sensor = MagicMock()
+    with patch("extras.AFC_atc.VirtualFilamentSensor", sensor):
+        unit = AfcAtc(config)
+    if motor is None:
+        motor = SimpleNamespace(extruder_stepper=MagicMock())
+    unit.printer._objects[unit.motor_extruder_name] = motor
+    return unit
+
+
+def _with_stepper(unit):
+    stepper = MagicMock()
+    unit.motor_stepper = stepper
+    return stepper
+
+
+class TestAfcAtcInit:
+    def test_is_a_toolchanger_unit(self):
+        unit = AfcAtc(_make_config_for_init())
+        assert isinstance(unit, AfcToolchanger)
+
+    def test_motor_extruder_defaults_to_extruder(self):
+        unit = AfcAtc(_make_config_for_init())
+        assert unit.motor_extruder_name == "extruder"
+
+    def test_motor_extruder_uses_config_value(self):
+        unit = AfcAtc(_make_config_for_init(values={"extruder_motor": "extruder2"}))
+        assert unit.motor_extruder_name == "extruder2"
+
+    def test_motor_stepper_is_not_set_before_ready(self):
+        unit = AfcAtc(_make_config_for_init())
+        assert unit.motor_stepper is None
+
+    def test_a_tool_starts_out_as_mounted(self):
+        unit = AfcAtc(_make_config_for_init())
+        assert unit.tool_mounted is True
+
+    def test_detection_pin_defaults_to_none_and_registers_no_button(self):
+        buttons = MagicMock()
+        unit = _make_atc(buttons=buttons)
+        assert unit.detection_pin is None
+        buttons.register_buttons.assert_not_called()
+
+    def test_detection_pin_is_registered_with_the_unit_callback(self):
+        buttons = MagicMock()
+        unit = _make_atc(values={"detection_pin": PIN}, buttons=buttons)
+        assert unit.detection_pin == PIN
+        buttons.register_buttons.assert_called_once_with([PIN], unit._handle_detect)
+
+    def test_no_detection_pin_adds_no_filament_sensor(self):
+        sensor = MagicMock()
+        unit = _make_atc(sensor=sensor)
+        assert unit.detect_sensor is None
+        sensor.assert_not_called()
+
+    def test_the_detection_pin_is_mirrored_by_a_virtual_filament_sensor(self):
+        sensor = MagicMock()
+        unit = _make_atc(values={"detection_pin": PIN}, sensor=sensor)
+        sensor.assert_called_once_with(unit.printer, "my_tc_tool_detect", unit.logger,
+                                       show_in_gui=False)
+        assert unit.detect_sensor is sensor.return_value
+
+    def test_the_sensor_starts_out_detected_like_the_unit_starts_out_mounted(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        assert unit.tool_mounted is True
+        assert unit.detect_sensor.runout_helper.filament_present is True
+
+    def test_the_sensor_is_hidden_from_the_gui_like_the_afc_default(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        assert unit.enable_sensors_in_gui is False
+
+    def test_the_afc_default_decides_whether_the_sensor_is_shown(self):
+        config = _make_config_for_init(values={"detection_pin": PIN})
+        config.get_printer()._objects["buttons"] = MagicMock()
+        config.get_printer()._afc.enable_sensors_in_gui = True
+        sensor = MagicMock()
+        with patch("extras.AFC_atc.VirtualFilamentSensor", sensor):
+            unit = AfcAtc(config)
+        assert unit.enable_sensors_in_gui is True
+        assert sensor.call_args.kwargs["show_in_gui"] is True
+
+    def test_enable_sensors_in_gui_on_the_unit_overrides_the_afc_default(self):
+        sensor = MagicMock()
+        unit = _make_atc(values={"detection_pin": PIN, "enable_sensors_in_gui": True},
+                         sensor=sensor)
+        assert unit.enable_sensors_in_gui is True
+        assert sensor.call_args.kwargs["show_in_gui"] is True
+
+    def test_enable_sensors_in_gui_is_read_even_without_a_detection_pin(self):
+        unit = _make_atc(values={"enable_sensors_in_gui": True})
+        assert unit.enable_sensors_in_gui is True
+        assert unit.detect_sensor is None
+
+
+class TestAfcAtcDetectSensorWithTheRealClass:
+    """The mirror runs on AFC's real VirtualFilamentSensor, not only on a mock."""
+
+    def test_the_sensor_follows_the_pin(self):
+        unit = _make_atc(values={"detection_pin": PIN}, sensor=VirtualFilamentSensor)
+        status = unit.detect_sensor.get_status
+        unit.logger.messages.clear()
+        assert status(None)["filament_detected"] is True
+        unit._handle_detect(1.0, True)
+        assert status(None)["filament_detected"] is False
+        unit._handle_detect(2.0, False)
+        assert status(None)["filament_detected"] is True
+        assert unit.logger.messages == [("info", "my_tc tool removed"),
+                                        ("info", "my_tc tool mounted")]
+
+    def test_it_never_pauses_a_print(self):
+        unit = _make_atc(values={"detection_pin": PIN}, sensor=VirtualFilamentSensor)
+        helper = unit.detect_sensor.runout_helper
+        assert helper.sensor_enabled is False
+        assert helper.runout_callback is None
+
+
+class TestAfcAtcHandleDetect:
+    def test_a_triggered_pin_means_no_tool_is_mounted(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit._handle_detect(1.0, True)
+        assert unit.tool_mounted is False
+
+    def test_a_removed_tool_is_logged(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit.logger.messages.clear()
+        unit._handle_detect(1.0, True)
+        assert unit.logger.messages == [("info", "my_tc tool removed")]
+
+    def test_a_mounted_tool_is_logged(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit.tool_mounted = False
+        unit.logger.messages.clear()
+        unit._handle_detect(1.0, False)
+        assert unit.logger.messages == [("info", "my_tc tool mounted")]
+
+    def test_every_change_is_logged_once(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit.logger.messages.clear()
+        unit._handle_detect(1.0, True)
+        unit._handle_detect(2.0, False)
+        unit._handle_detect(3.0, True)
+        assert unit.logger.messages == [("info", "my_tc tool removed"),
+                                        ("info", "my_tc tool mounted"),
+                                        ("info", "my_tc tool removed")]
+
+    def test_an_untriggered_pin_means_a_tool_is_mounted(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit.tool_mounted = False
+        unit._handle_detect(1.0, False)
+        assert unit.tool_mounted is True
+
+    def test_the_change_is_passed_on_to_the_base_class(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit.note_detect_change = MagicMock()
+        unit._handle_detect(5.5, True)
+        unit.note_detect_change.assert_called_once_with(5.5)
+
+    def test_a_triggered_pin_tells_the_sensor_no_filament_is_detected(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit._handle_detect(3.5, True)
+        unit.detect_sensor.runout_helper.note_filament_present.assert_called_once_with(3.5, False)
+
+    def test_an_untriggered_pin_tells_the_sensor_filament_is_detected(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit._handle_detect(4.5, False)
+        unit.detect_sensor.runout_helper.note_filament_present.assert_called_once_with(4.5, True)
+
+
+class TestAfcAtcHandleReady:
+    def test_stepper_of_the_motor_extruder_is_stored(self):
+        stepper = MagicMock()
+        unit = _make_atc(motor=SimpleNamespace(extruder_stepper=stepper))
+        unit.handle_ready()
+        assert unit.motor_stepper is stepper
+
+    def test_custom_motor_extruder_is_the_one_looked_up(self):
+        stepper = MagicMock()
+        unit = _make_atc(values={"extruder_motor": "extruder1"},
+                         motor=SimpleNamespace(extruder_stepper=stepper))
+        unit.printer._objects["extruder"] = SimpleNamespace(extruder_stepper=MagicMock())
+        unit.handle_ready()
+        assert unit.motor_stepper is stepper
+
+    def test_missing_motor_extruder_raises(self):
+        unit = AfcAtc(_make_config_for_init(values={"extruder_motor": "extruder9"}))
+        with pytest.raises(ConfigError) as exc:
+            unit.handle_ready()
+        assert str(exc.value) == ("[AFC_Toolchanger my_tc] extruder_motor 'extruder9' "
+                                  "is not a configured extruder.")
+        assert unit.motor_stepper is None
+        unit.gcode_move.set_move_transform.assert_not_called()
+
+    def test_motor_extruder_without_stepper_raises(self):
+        unit = _make_atc(motor=SimpleNamespace(extruder_stepper=None))
+        with pytest.raises(ConfigError) as exc:
+            unit.handle_ready()
+        assert str(exc.value) == ("[AFC_Toolchanger my_tc] extruder_motor 'extruder' has no "
+                                  "stepper. Set step_pin, dir_pin and rotation_distance in "
+                                  "that extruder section.")
+        assert unit.motor_stepper is None
+        unit.gcode_move.set_move_transform.assert_not_called()
+
+    def test_a_tool_with_its_own_detection_pin_raises(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        ext = _make_native_tool(unit, "e1", "extruder1", 1, detect_state=DETECT_PRESENT)
+        ext.name = "extruder1"
+        with pytest.raises(ConfigError) as exc:
+            unit.handle_ready()
+        assert str(exc.value) == (
+            "[AFC_extruder extruder1] has its own detection_pin. With backend: atc the "
+            "detection_pin belongs in [AFC_Toolchanger my_tc], one for all tools.")
+        assert unit.motor_stepper is None
+        assert unit.active_tool is None
+
+    def test_tools_without_a_pin_of_their_own_are_accepted(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        _make_native_tool(unit, "e0", "extruder", 0)
+        _make_native_tool(unit, "e1", "extruder1", 1)
+        unit.handle_ready()
+        assert unit.motor_stepper is not None
+
+    def test_detection_is_on_after_ready_when_the_unit_has_a_pin(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        _make_native_tool(unit, "e0", "extruder", 0)
+        unit.handle_ready()
+        assert unit.has_detection is True
+
+    def test_detection_is_off_after_ready_without_a_pin(self):
+        unit = _make_atc()
+        _make_native_tool(unit, "e0", "extruder", 0)
+        unit.handle_ready()
+        assert unit.has_detection is False
+        assert unit.active_tool is None
+
+    def test_a_tool_mounted_at_startup_is_adopted_without_any_pin_report(self):
+        stepper = MagicMock()
+        unit = _make_atc(values={"detection_pin": PIN},
+                         motor=SimpleNamespace(extruder_stepper=stepper))
+        ext = _make_native_tool(unit, "e1", "extruder1", 1)
+        ext.fan_name = None
+        unit.handle_ready()
+        # No callback fired, an untriggered pin is not a change, yet the tool is known
+        assert unit.active_tool is ext
+        assert unit.detected_tool is ext
+        stepper.sync_to_extruder.assert_called_once_with("extruder1")
+        unit.gcode_move.set_move_transform.assert_called_once_with(unit.transform, force=True)
+
+    def test_with_several_tools_a_mounted_startup_tool_is_not_guessed(self):
+        stepper = MagicMock()
+        unit = _make_atc(values={"detection_pin": PIN},
+                         motor=SimpleNamespace(extruder_stepper=stepper))
+        _make_native_tool(unit, "e0", "extruder", 0)
+        _make_native_tool(unit, "e1", "extruder1", 1)
+        unit.handle_ready()
+        assert unit.active_tool is None
+        assert unit.detected_tool is None
+        stepper.sync_to_extruder.assert_not_called()
+
+
+class TestAfcAtcUpdateDetectedTool:
+    def _setup(self, pin=PIN, tools=1):
+        unit = _make_atc(values={"detection_pin": pin} if pin else None)
+        exts = [_make_native_tool(unit, f"e{i}", "extruder" if i == 0 else f"extruder{i}", i)
+                for i in range(tools)]
+        return unit, exts
+
+    def test_no_pin_detects_nothing_even_with_a_mounted_default(self):
+        unit, _ = self._setup(pin=None)
+        unit.tool_mounted = True
+        unit._update_detected_tool()
+        assert unit.detected_tool is None
+
+    def test_a_pin_that_sees_no_tool_detects_nothing(self):
+        unit, exts = self._setup()
+        unit.active_tool = exts[0]
+        unit.tool_mounted = False
+        unit._update_detected_tool()
+        assert unit.detected_tool is None
+
+    def test_the_active_tool_is_the_detected_one_when_a_tool_is_mounted(self):
+        unit, exts = self._setup(tools=3)
+        unit.active_tool = exts[2]
+        unit._update_detected_tool()
+        assert unit.detected_tool is exts[2]
+
+    def test_the_only_tool_is_detected_when_none_is_active(self):
+        unit, exts = self._setup(tools=1)
+        unit._update_detected_tool()
+        assert unit.detected_tool is exts[0]
+
+    def test_several_tools_and_none_active_detects_nothing(self):
+        unit, _ = self._setup(tools=2)
+        unit._update_detected_tool()
+        assert unit.detected_tool is None
+
+    def test_a_stale_detection_is_cleared(self):
+        unit, exts = self._setup()
+        unit.detected_tool = exts[0]
+        unit.tool_mounted = False
+        unit._update_detected_tool()
+        assert unit.detected_tool is None
+
+
+class TestAfcAtcVerifyDetected:
+    def _setup(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit.reactor.pause = MagicMock()
+        return unit
+
+    def test_waits_for_moves_and_the_pin_before_checking(self):
+        unit = self._setup()
+        ext = _make_native_tool(unit)
+        order = []
+        unit.afc.toolhead.wait_moves.side_effect = lambda: order.append("wait_moves")
+        unit.reactor.pause.side_effect = lambda until: order.append(("pause", until))
+        unit._verify_detected(ext)
+        assert order == ["wait_moves", ("pause", 100.2)]
+
+    def test_a_tool_expected_and_mounted_does_not_raise(self):
+        unit = self._setup()
+        unit.tool_mounted = True
+        unit._verify_detected(_make_native_tool(unit))
+
+    def test_no_tool_expected_and_none_mounted_does_not_raise(self):
+        unit = self._setup()
+        unit.tool_mounted = False
+        unit._verify_detected(None)
+
+    def test_a_tool_expected_but_none_mounted_raises(self):
+        unit = self._setup()
+        unit.tool_mounted = False
+        expected = _make_native_tool(unit, "e1", "extruder1", 1)
+        with pytest.raises(Exception) as exc:
+            unit._verify_detected(expected)
+        assert str(exc.value) == ("Expected tool e1 mounted but the detection pin sees "
+                                  "no tool mounted")
+
+    def test_no_tool_expected_but_one_mounted_raises(self):
+        unit = self._setup()
+        unit.tool_mounted = True
+        with pytest.raises(Exception) as exc:
+            unit._verify_detected(None)
+        assert str(exc.value) == ("Expected no tool mounted but the detection pin sees "
+                                  "a tool mounted")
+
+    def test_which_tool_is_mounted_is_not_checked(self):
+        unit = self._setup()
+        unit.tool_mounted = True
+        unit.active_tool = _make_native_tool(unit, "e0", "extruder", 0)
+        unit._verify_detected(_make_native_tool(unit, "e1", "extruder1", 1))
+
+
+class TestAfcAtcSetActiveTool:
+    def _setup(self, tools=1):
+        unit = _make_atc(values={"detection_pin": PIN})
+        stepper = _with_stepper(unit)
+        exts = [_make_native_tool(unit, f"e{i}", "extruder" if i == 0 else f"extruder{i}", i)
+                for i in range(tools)]
+        return unit, stepper, exts
+
+    def test_tool_becomes_active_and_motor_follows_its_extruder(self):
+        unit, stepper, exts = self._setup(tools=2)
+        unit._set_active_tool(exts[1])
+        assert unit.active_tool is exts[1]
+        stepper.sync_to_extruder.assert_called_once_with("extruder1")
+
+    def test_motor_follows_each_new_tool(self):
+        unit, stepper, exts = self._setup(tools=2)
+        unit._set_active_tool(exts[0])
+        unit._set_active_tool(exts[1])
+        assert [c.args for c in stepper.sync_to_extruder.call_args_list] == [
+            ("extruder",), ("extruder1",)]
+        assert unit.active_tool is exts[1]
+
+    def test_no_tool_clears_active_tool_and_leaves_the_motor_alone(self):
+        unit, stepper, exts = self._setup(tools=2)
+        unit.active_tool = exts[1]
+        unit._set_active_tool(None)
+        assert unit.active_tool is None
+        stepper.sync_to_extruder.assert_not_called()
+
+    def test_the_detected_tool_follows_the_active_one(self):
+        unit, _, exts = self._setup(tools=3)
+        unit._set_active_tool(exts[2])
+        assert unit.detected_tool is exts[2]
+        unit._set_active_tool(exts[0])
+        assert unit.detected_tool is exts[0]
+
+    def test_the_detected_tool_is_cleared_with_the_active_one(self):
+        unit, _, exts = self._setup(tools=2)
+        unit._set_active_tool(exts[0])
+        unit._set_active_tool(None)
+        assert unit.detected_tool is None
+
+
+class TestAfcAtcInheritedChecks:
+    def test_the_backend_name_is_atc(self):
+        assert AfcAtc.backend_name == "atc"
+
+    def test_the_extruder_is_activated_after_the_pickup(self):
+        assert AfcAtc.activate_after_pickup is True
+
+    def test_klipper_toolchanger_loaded_together_with_atc_raises(self):
+        unit = _make_atc()
+        unit.printer._objects["toolchanger"] = MagicMock()
+        with pytest.raises(ConfigError) as exc:
+            unit.handle_connect()
+        assert str(exc.value) == (
+            "[toolchanger] from klipper-toolchanger is loaded together with "
+            "[AFC_Toolchanger my_tc] with backend: atc. This backend changes tools itself, "
+            "remove the klipper-toolchanger sections or set backend: ktc to keep using "
+            "klipper-toolchanger.")
+
+    def test_a_tool_with_a_klipper_toolchanger_tool_raises(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        ext = _make_native_tool(unit, "e1", "extruder1", 1)
+        ext.name = "extruder1"
+        ext.tool = "tool T1"
+        with pytest.raises(ConfigError) as exc:
+            unit.handle_ready()
+        assert str(exc.value) == (
+            "[AFC_extruder extruder1] has a klipper-toolchanger 'tool' but "
+            "[AFC_Toolchanger my_tc] does not use klipper-toolchanger. Remove the option, or "
+            "set backend: ktc to keep using klipper-toolchanger.")
