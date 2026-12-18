@@ -220,8 +220,6 @@ class TestGetStatus:
         assert status["buffers"] == []
 
 
-# ── check_runout ──────────────────────────────────────────────────────────────
-
 class TestCheckRunout:
     def test_returns_false(self):
         unit = _make_unit()

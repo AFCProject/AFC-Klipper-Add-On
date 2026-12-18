@@ -2062,14 +2062,16 @@ class AFCLane:
         # No else: do not trigger infinite runout or pause runout here
 
     # Toolchanger functions
-    def tool_swap(self, gcmd: AFCGcmd):
+    def tool_swap(self, gcmd: AFCGcmd) -> bool:
         """
         Helper function for calling extruder's tool_swap function
 
         :param gcmd: command context to run the select/swap macros through, if any
+        :return bool: False if the swap failed, True otherwise or if there is nothing to swap
         """
         if self.extruder_obj.tc_unit_obj is not None:
-            self.extruder_obj.tc_unit_obj.tool_swap(self, set_start_time=False, gcmd=gcmd)
+            return self.extruder_obj.tc_unit_obj.tool_swap(self, set_start_time=False, gcmd=gcmd)
+        return True
 
 
     def _mapped_keys(self) -> list:

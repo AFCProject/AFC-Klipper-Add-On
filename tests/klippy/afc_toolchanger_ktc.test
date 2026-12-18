@@ -1,0 +1,15 @@
+# AFC_Toolchanger with backend: ktc (the default)
+#
+# Loads a toolchanger of two tools through Klipper's own config parser and checks that the
+# unit lists its first tool, `extruder`, before `extruder1`.
+#
+# Prerequisites:
+#   - test/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_toolchanger_ktc.cfg
+
+AFC_CLEAR_MESSAGE
+
+ASSERT TEST="{ printer['AFC_Toolchanger Tools'].lanes == ['extruder', 'extruder1'] }"

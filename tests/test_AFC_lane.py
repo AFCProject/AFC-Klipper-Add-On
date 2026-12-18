@@ -831,6 +831,26 @@ class TestToolSwap:
         # No AttributeError from calling into a None tc_unit_obj is itself
         # the proof the early return fired.
 
+    def test_nothing_to_swap_is_success(self):
+        lane = _make_afc_lane()
+        lane.extruder_obj.tc_unit_obj = None
+
+        assert lane.tool_swap(gcmd=MagicMock()) is True
+
+    def test_returns_toolchanger_result_on_success(self):
+        lane = _make_afc_lane()
+        lane.extruder_obj.tc_unit_obj = MagicMock()
+        lane.extruder_obj.tc_unit_obj.tool_swap.return_value = True
+
+        assert lane.tool_swap(MagicMock()) is True
+
+    def test_returns_toolchanger_result_on_failure(self):
+        lane = _make_afc_lane()
+        lane.extruder_obj.tc_unit_obj = MagicMock()
+        lane.extruder_obj.tc_unit_obj.tool_swap.return_value = False
+
+        assert lane.tool_swap(MagicMock()) is False
+
     def test_delegates_to_toolchanger_unit_with_set_start_time_false(self):
         lane = _make_afc_lane()
         lane.extruder_obj.tc_unit_obj = MagicMock()
