@@ -171,6 +171,30 @@ on. The first `[extruder]` has the motor pins. The others need a heater and a se
 
 The installer has an ATC unit type that writes this config for the number of tools you choose.
 
+### Measuring the tool Z offsets
+
+`AFC_CALIBRATE_TOOL_Z` touches the bed with every tool and sets `gcode_z_offset` of each tool. The
+first tool is the reference and keeps an offset of 0, the others get their result minus the
+reference result. Set a probe on `[AFC_Toolchanger]`, `cartographer`, `beacon` or `tap`. A beacon is
+used in contact mode. `tap` is a Voron Tap or any klipper `[probe]` and runs `PROBE`, it does not
+home Z again. Example:
+
+```
+z_probe: cartographer
+z_probe_x: 175
+z_probe_y: 175
+```
+
+`z_probe_temp` is the nozzle temperature to touch at, 150 by default. `z_probe_height` is the Z
+where the toolhead starts and ends each touch, 10 by default. `z_probe_speed` and
+`z_probe_lift_speed` are in mm/s. The position is in toolhead coordinates, so tool X and Y offsets
+do not move it.
+
+Home the printer first, with both tools docked or one mounted. The command picks up each tool, heats
+it, touches the bed and turns the heater off again. `SAVE=0` only applies the offsets, by default
+they are also written to `gcode_z_offset` in each `[AFC_extruder]` section. A failed touch changes
+no offset.
+
 ### Mounted tool after a restart
 
 An ATC has one detection pin for all tools, so the pin only shows that a tool is mounted. AFC saves
