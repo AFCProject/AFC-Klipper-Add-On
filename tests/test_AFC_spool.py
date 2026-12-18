@@ -6184,6 +6184,43 @@ class TestCmdSetSpoolID:
         spool.set_spoolID.assert_called_once()
         assert spool.set_spoolID.call_args.args == (lane, 5)
 
+    def test_uid_lookup_is_discarded_after_lane_reset(self):
+        spool = _make_spool()
+        spool.afc.spoolman = MagicMock()
+        spool.afc.moonraker = MagicMock()
+        lane = _make_lane("lane1")
+        spool.afc.lanes = {"lane1": lane}
+        spool.set_spoolID = MagicMock()
+
+        spool.cmd_SET_SPOOL_ID(
+            _make_gcmd(LANE="lane1", UID="04CA8F13D92A81", SPOOL_ID="5")
+        )
+        callback = spool.afc.moonraker.get_spool_by_tag.call_args.args[1]
+        spool._lane_resets["lane1"] = 1
+        callback([])
+
+        spool.set_spoolID.assert_not_called()
+
+    def test_uid_lookup_preserves_filament_id_edit_baseline(self):
+        spool = _make_spool()
+        spool.afc.spoolman = MagicMock()
+        spool.afc.moonraker = MagicMock()
+        lane = _make_lane("lane1")
+        spool.afc.lanes = {"lane1": lane}
+        spool.set_spoolID = MagicMock()
+
+        uid = "04CA8F13D92A81"
+        spool.cmd_SET_SPOOL_ID(
+            _make_gcmd(LANE="lane1", UID=uid, SPOOL_ID="5")
+        )
+        callback = spool.afc.moonraker.get_spool_by_tag.call_args.args[1]
+        spool._filament_id_edits["lane1"] = 1
+        callback([{"id": 17, "tags": [{"uid": uid}]}])
+
+        spool.set_spoolID.assert_called_once()
+        assert spool.set_spoolID.call_args.kwargs["filament_id_edits"] == 0
+        assert spool.set_spoolID.call_args.kwargs["lane_resets"] == 0
+
     def test_no_op_when_spoolman_is_none(self):
         spool = _make_spool()
         spool.afc.spoolman = None

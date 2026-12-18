@@ -1554,7 +1554,11 @@ class AFCSpool:
 
             cur_lane = self.afc.lanes[lane]
 
-            def assign_spool_id(spool_id: Union[int, str]) -> None:
+            def assign_spool_id(
+                spool_id: Union[int, str],
+                filament_id_edits: Optional[int] = None,
+                lane_resets: Optional[int] = None
+            ) -> None:
                 if spool_id != '':
                     try:
                         spool_id = int(spool_id)
@@ -1570,13 +1574,27 @@ class AFCSpool:
                         )
                         return
 
+                lookup_state = {}
+                if filament_id_edits is not None and lane_resets is not None:
+                    lookup_state = {
+                        "filament_id_edits": filament_id_edits,
+                        "lane_resets": lane_resets
+                    }
+
                 self.set_spoolID(
                     cur_lane, spool_id, gcmd=gcmd,
-                    on_done=lambda: self._update_active_spool_if_current(cur_lane)
+                    on_done=lambda: self._update_active_spool_if_current(cur_lane),
+                    **lookup_state
                 )
 
             if UID and self.afc.moonraker is not None:
+                filament_id_edits = self._filament_id_edits.get(cur_lane.name, 0)
+                lane_resets = self._lane_resets.get(cur_lane.name, 0)
+
                 def on_uid_lookup(result: Optional[Any]) -> None:
+                    if self._lane_resets.get(cur_lane.name, 0) != lane_resets:
+                        return
+
                     matches = []
                     if isinstance(result, list):
                         for spool in result:
@@ -1593,9 +1611,9 @@ class AFCSpool:
                                 matches.append(spool['id'])
 
                     if len(matches) == 1:
-                        assign_spool_id(matches[0])
+                        assign_spool_id(matches[0], filament_id_edits, lane_resets)
                     else:
-                        assign_spool_id(SpoolID)
+                        assign_spool_id(SpoolID, filament_id_edits, lane_resets)
 
                 self.afc.moonraker.get_spool_by_tag(UID, on_uid_lookup)
             else:
@@ -1713,7 +1731,8 @@ class AFCSpool:
 
     def set_spoolID(self, cur_lane: AFCLane, SpoolID: Optional[Union[int, str]],
                     save_vars: bool = True, on_done: Optional[Callable[[], None]] = None, *,
-                    gcmd: AFCGcmd) -> None:
+                    gcmd: AFCGcmd, filament_id_edits: Optional[int] = None,
+                    lane_resets: Optional[int] = None) -> None:
         """
         Assigns a spool from Spoolman to a lane, pulling material, color, weight,
         and temperature values from Spoolman and updating the lane accordingly.
@@ -1729,6 +1748,8 @@ class AFCSpool:
                           applied (immediately for the synchronous branches
                           below, or once the async Spoolman fetch resolves)
         :param gcmd: command context the int-conversion-error pause is run through, if any
+        :param filament_id_edits: Previous filament ID edit count, if captured before lookup
+        :param lane_resets: Previous lane reset count, if captured before lookup
         """
         if (self.afc.spoolman is not None
             and self.afc.moonraker is not None):
@@ -1742,8 +1763,10 @@ class AFCSpool:
                         f"Error when trying to get Spoolman data for ID:{SpoolID}, Error: {e}",
                         False, gcmd=gcmd)
                 else:
-                    edits = self._filament_id_edits.get(cur_lane.name, 0)
-                    resets = self._lane_resets.get(cur_lane.name, 0)
+                    edits = (self._filament_id_edits.get(cur_lane.name, 0)
+                             if filament_id_edits is None else filament_id_edits)
+                    resets = (self._lane_resets.get(cur_lane.name, 0)
+                              if lane_resets is None else lane_resets)
                     self.afc.moonraker.get_spool(
                         spool_id_int,
                         lambda result: self._apply_spool_data(cur_lane, spool_id_value, result,
