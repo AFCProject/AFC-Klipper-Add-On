@@ -1419,6 +1419,12 @@ class afc:
                 extruder_entry = str["system"]["extruders"][cur_extruder.name]
                 extruder_entry['virtual_tool_start'] = bool(cur_extruder.tool_start_state)
 
+        mounted_tools = {unit.name: {"mounted_tool": unit.mounted_tool_name()}
+                         for unit in self.units.values()
+                         if unit.persist_active_tool}
+        if mounted_tools:
+            str["system"]["toolchangers"] = mounted_tools
+
         # Handing off to the background writer thread so a slow disk doesn't
         # block the reactor; queue.put_nowait never blocks the caller here
         self._var_write_queue.put_nowait(str)

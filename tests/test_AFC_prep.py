@@ -314,6 +314,55 @@ class TestPrepRestoreFilamentInfo:
         assert lane.filament_id == "OFDSrzZ8"
 
 
+class TestPrepRestoresMountedTool(TestPrepRestoreFilamentInfo):
+    def _unit(self, afc):
+        return afc.units["unit1"]
+
+    def test_a_unit_that_saves_the_tool_gets_it_restored(self, tmp_path):
+        system = {"toolchangers": {"unit1": {"mounted_tool": "extruder1"}}}
+        _, afc = self._run_prep({}, tmp_path=tmp_path, system_vars=system,
+                                persist_active_tool=True)
+        self._unit(afc).restore_mounted_tool.assert_called_once_with("extruder1")
+
+    def test_a_saved_none_is_passed_through(self, tmp_path):
+        system = {"toolchangers": {"unit1": {"mounted_tool": None}}}
+        _, afc = self._run_prep({}, tmp_path=tmp_path, system_vars=system,
+                                persist_active_tool=True)
+        self._unit(afc).restore_mounted_tool.assert_called_once_with(None)
+
+    def test_a_vars_file_without_the_key_passes_none(self, tmp_path):
+        _, afc = self._run_prep({}, tmp_path=tmp_path, system_vars={"extruders": {}},
+                                persist_active_tool=True)
+        self._unit(afc).restore_mounted_tool.assert_called_once_with(None)
+
+    def test_a_vars_file_without_a_system_section_passes_none(self, tmp_path):
+        _, afc = self._run_prep({}, tmp_path=tmp_path, persist_active_tool=True)
+        self._unit(afc).restore_mounted_tool.assert_called_once_with(None)
+
+    def test_other_units_do_not_restore_a_tool(self, tmp_path):
+        system = {"toolchangers": {"unit1": {"mounted_tool": "extruder1"}}}
+        _, afc = self._run_prep({}, tmp_path=tmp_path, system_vars=system,
+                                persist_active_tool=False)
+        self._unit(afc).restore_mounted_tool.assert_not_called()
+
+    def test_another_units_saved_tool_is_not_used(self, tmp_path):
+        system = {"toolchangers": {"other": {"mounted_tool": "extruder1"}}}
+        _, afc = self._run_prep({}, tmp_path=tmp_path, system_vars=system,
+                                persist_active_tool=True)
+        self._unit(afc).restore_mounted_tool.assert_called_once_with(None)
+
+    def test_the_tool_is_restored_before_the_extruder_loop(self, tmp_path):
+        events = []
+        tool = MagicMock()
+        tool.name = "extruder1"
+        tool.on_shuttle.side_effect = lambda: events.append("on_shuttle") or False
+        system = {"toolchangers": {"unit1": {"mounted_tool": "extruder1"}}}
+        _, afc = self._run_prep({}, tmp_path=tmp_path, system_vars=system,
+                                persist_active_tool=True, tools={"extruder1": tool},
+                                restore_events=events)
+        assert events[:2] == ["restore", "on_shuttle"]
+
+
 class TestPrepSelectCurrentLane(TestPrepRestoreFilamentInfo):
     """Regression test for GH #778: PREP's select_lane call must not pass
     sel_dir (formerly sel_prep) as True -- that flag means "selection is

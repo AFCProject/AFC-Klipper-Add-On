@@ -169,3 +169,22 @@ Each tool is an `[AFC_extruder]` named after its Klipper extruder: `extruder`, `
 on. The first `[extruder]` has the motor pins. The others need a heater and a sensor but no
 `step_pin`, `dir_pin` or `rotation_distance`, so Klipper gives them no stepper.
 
+
+### Mounted tool after a restart
+
+An ATC has one detection pin for all tools, so the pin only shows that a tool is mounted. AFC saves
+the mounted tool in `AFC.var.unit` after every successful tool change. On startup it makes that
+tool the active one again if the pin still sees a tool, and logs `restored saved tool` in
+`AFC.log`. If the pin sees no tool, the saved tool is forgotten.
+
+A tool that was swapped by hand while the printer was off can't be noticed, because the pin sees a
+tool either way. Moves made with plain gcode are not tracked either. Tell AFC which tool is mounted
+without moving:
+
+```
+AFC_SET_ACTIVE_TOOL EXTRUDER=extruder1
+```
+
+`EXTRUDER=none` says that no tool is mounted. A tool can only be set while the pin sees one, and
+`none` only while it sees none.
+
