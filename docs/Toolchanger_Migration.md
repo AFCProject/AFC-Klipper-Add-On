@@ -86,6 +86,59 @@ its `params_*`, `name`, `tool_number`, `gcode_*_offset`, `fan`, `detect_state`),
 Gcode offsets are zeroed while the templates run, so moves are in toolhead coordinates, and the
 tool's `gcode_*_offset` are applied again once the swap is done.
 
+## Built-in pickup and dropoff for ATC
+
+With `backend: atc` AFC does the dock moves itself. If neither the tool nor the unit sets
+`pickup_gcode` or `dropoff_gcode`, a built-in version runs. It uses the same params as the dock
+macros of klipper-toolchanger, so an existing config only moves its `params_*` lines over.
+Speeds are in mm/min. Shared values go in `[AFC_Toolchanger]`, and each tool can override them.
+
+| Option | Meaning |
+| --- | --- |
+| `params_park_x/y/z` | Dock position of the tool, set per `[AFC_extruder]`, required |
+| `params_safe_y` | Y that is clear of the docks, required |
+| `params_close_y` | Y to move to before approaching the dock for a pickup, defaults to `params_safe_y` |
+| `params_fast_speed` | Speed of the approach moves, required |
+| `params_path_speed` | Speed of the path moves, required |
+| `params_dropoff_path` | Moves relative to the park position that park the tool, required |
+| `params_pickup_path` | Moves relative to the park position that latch the tool, required |
+| `params_round_distance` | Corner rounding in mm of the approach moves with `ROUNDED_G0`, default 0 for plain `G0` moves |
+
+A path is a list of moves. Each move has optional `x`, `y` and `z`, an optional `f` that scales
+`params_path_speed`, and an optional `verify`. A `verify` on a pickup move checks with
+`AFC_VERIFY_TOOL_DETECTED` that the tool is mounted at that point. A `verify` on a dropoff move
+checks that no tool is mounted, so put it where the head has cleared the posts and before it backs
+out of the dock. A dropoff also always checks that no tool is mounted after its path. Without
+detection pins the checks do nothing.
+
+The fast approach moves go to the park position plus the `x`, `y` and `z` of the first move, so
+the first move is where the head enters the dock.
+
+```ini
+[AFC_Toolchanger Tools]
+backend: atc
+params_safe_y: 120
+params_close_y: 25
+params_fast_speed: 30000
+params_path_speed: 1800
+params_dropoff_path: [{'z': 3.5, 'y': 4}, {'z': 0, 'y': 0}, {'z': -12, 'y': 0}]
+params_pickup_path: [{'z': -12, 'y': 2}, {'z': -12, 'y': 0},
+    {'z': 1.5, 'y': 0, 'f': 0.5, 'verify': 1}, {'z': 0.5, 'y': 2.5, 'f': 0.5}, {'z': 6, 'y': 8}]
+
+[AFC_extruder extruder]
+toolchanger_unit: Tools
+params_park_x: 142.2
+params_park_y: -6.0
+params_park_z: 308.2
+```
+
+A pickup moves back to `params_safe_y` at the end. A dropoff does too when no tool is picked up
+after it. The built-in moves log to `AFC.log` with `AFC_LOG`. A move that cannot run because a
+param is missing stops the change with an error naming the param.
+
+To use your own moves, set `pickup_gcode` and `dropoff_gcode`. They replace the built-in ones.
+`AFC_LOG MSG=<text> LEVEL=<info|debug>` writes a message to `AFC.log` from any gcode.
+
 ## Without detection pins
 
 AFC assumes no tool is mounted after a restart. The first `AFC_SELECT_TOOL` then skips the dropoff.
