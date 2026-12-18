@@ -41,7 +41,7 @@ except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".f
 
 try: from extras.AFC_utils import (add_filament_switch, VirtualFilamentSensor,
                                    PollingEndstopWrapper, DETECT_UNAVAILABLE, DETECT_ABSENT,
-                                   DETECT_PRESENT)
+                                   DETECT_PRESENT, ATC_DEFAULT_TEMPLATES)
 except: raise error(ERROR_STR.format(import_lib="AFC_utils", trace=traceback.format_exc()))
 
 try: from extras.AFC_lane import AFCLane, AFCU1Lane
@@ -510,7 +510,8 @@ class AFCExtruder:
     def _tool_template(self, config: ConfigWrapper, tc_config: Optional[ConfigWrapper],
                        option: str) -> TemplateWrapper:
         """
-        Gcode template from this section, falling back to the toolchanger section, then empty.
+        Gcode template from this section, falling back to the toolchanger section, then to the
+        built-in text of an atc unit, then empty.
 
         :param config: This `[AFC_extruder]` config section
         :param tc_config: `[AFC_Toolchanger]` config section, if any
@@ -518,6 +519,10 @@ class AFCExtruder:
         :return TemplateWrapper: Loaded template
         """
         default = tc_config.get(option, "") if tc_config is not None else ""
+        if (not default
+            and tc_config is not None
+            and tc_config.get("backend", "ktc").lower() == "atc"):
+            default = ATC_DEFAULT_TEMPLATES.get(option, "")
         gcode_macro: PrinterGCodeMacro = self.printer.load_object(config, "gcode_macro")
         template: TemplateWrapper = gcode_macro.load_template(config, option, default)
         return template
