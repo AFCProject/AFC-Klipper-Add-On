@@ -130,6 +130,14 @@ class afcPrep:
             error_string += 'AFC.cfg file and make sure the file and path exists.'
             self.afc.error.AFC_error(error_string, False, gcmd=gcmd)
 
+        # Units that can't see which tool is mounted get it back from the saved file, before the
+        # active extruder is looked at below.
+        saved_toolchangers = units.get("system", {}).get("toolchangers", {})
+        for tc_unit in self.afc.units.values():
+            if tc_unit.persist_active_tool:
+                saved = saved_toolchangers.get(tc_unit.name, {})
+                tc_unit.restore_mounted_tool(saved.get("mounted_tool"))
+
         # check if Lane is supposed to be loaded in tool head from saved file
         for extruder in self.afc.tools.keys():
             extruder_obj=self.afc.tools[extruder]

@@ -6105,6 +6105,50 @@ class TestSaveVars:
         mock_open.assert_not_called()
 
 
+class TestSaveVarsMountedTool:
+    def _add_toolchanger(self, obj, active_tool):
+        unit = MagicMock()
+        unit.name = "ATC"
+        unit.persist_active_tool = True
+        unit.lanes = {}
+        unit.mounted_tool_name.return_value = active_tool
+        obj.units["ATC"] = unit
+        return unit
+
+    def test_the_mounted_tool_is_saved_under_system(self):
+        obj = _make_afc_for_save_vars(prep_done=True)
+        self._add_toolchanger(obj, "extruder1")
+        obj.save_vars()
+        data = obj._var_write_queue.put_nowait.call_args[0][0]
+        assert data["system"]["toolchangers"] == {"ATC": {"mounted_tool": "extruder1"}}
+
+    def test_no_active_tool_is_saved_as_none(self):
+        obj = _make_afc_for_save_vars(prep_done=True)
+        self._add_toolchanger(obj, None)
+        obj.save_vars()
+        data = obj._var_write_queue.put_nowait.call_args[0][0]
+        assert data["system"]["toolchangers"] == {"ATC": {"mounted_tool": None}}
+
+    def test_units_that_do_not_persist_the_tool_add_no_key(self):
+        obj = _make_afc_for_save_vars(prep_done=True)
+        obj.save_vars()
+        data = obj._var_write_queue.put_nowait.call_args[0][0]
+        assert "toolchangers" not in data["system"]
+
+    def test_only_persisting_units_are_listed(self):
+        obj = _make_afc_for_save_vars(prep_done=True)
+        self._add_toolchanger(obj, "e0")
+        obj.save_vars()
+        data = obj._var_write_queue.put_nowait.call_args[0][0]
+        assert list(data["system"]["toolchangers"]) == ["ATC"]
+
+    def test_the_tool_is_not_saved_before_prep_is_done(self):
+        obj = _make_afc_for_save_vars(prep_done=False)
+        self._add_toolchanger(obj, None)
+        obj.save_vars()
+        obj._var_write_queue.put_nowait.assert_not_called()
+
+
 class TestSaveVarsVirtualToolStart:
     """Covers the `getattr(cur_extruder, "tool_start", None) == "virtual"` branch
     that adds a `virtual_tool_start` entry to the persisted extruder snapshot."""

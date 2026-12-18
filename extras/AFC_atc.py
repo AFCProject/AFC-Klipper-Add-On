@@ -20,10 +20,15 @@ from extras.AFC_utils import DETECT_UNAVAILABLE, VirtualFilamentSensor
 
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
+    from gcode import GCodeCommand
     from extras.AFC_extruder import AFCExtruder
 
 # Klipper extruder section that owns the shared motor
 DEFAULT_MOTOR_EXTRUDER = "extruder"
+# Seconds to wait for the detection pin to report after startup before restoring a saved tool
+PIN_REPORT_WAIT = 1.5
+# Seconds after a restore in which a report of no tool undoes it
+RESTORE_CONFIRM_WINDOW = 10.0
 
 
 class AfcAtc(AfcToolchanger):
@@ -33,6 +38,8 @@ class AfcAtc(AfcToolchanger):
     backend_name = "atc"
     # The extruder is activated once the tool is on the toolhead
     activate_after_pickup = True
+    # The one pin can't tell the tools apart, so the mounted tool is saved to the vars file
+    persist_active_tool = True
 
     def __init__(self, config: ConfigWrapper) -> None:
         """
@@ -47,6 +54,10 @@ class AfcAtc(AfcToolchanger):
         # Buttons only report changes and start untriggered, so a tool that is already mounted
         # at startup never produces a report. Start as mounted for that reason.
         self.tool_mounted: bool = True
+        # True once the pin has reported, a mounted tool never reports at startup
+        self.pin_reported: bool = False
+        # Time the saved tool was restored, None once the active tool changed
+        self.restored_time: Optional[float] = None
         # Shows the detection pin as a filament sensor in the web gui, overrides the AFC value
         self.enable_sensors_in_gui: bool = config.getboolean("enable_sensors_in_gui",
                                                              self.afc.enable_sensors_in_gui)
@@ -61,6 +72,11 @@ class AfcAtc(AfcToolchanger):
                                                        show_in_gui=self.enable_sensors_in_gui)
             self.detect_sensor.runout_helper.filament_present = self.tool_mounted
 
+        self.functions.register_commands(self.afc.show_macros, "AFC_SET_ACTIVE_TOOL",
+                                         self.cmd_AFC_SET_ACTIVE_TOOL,
+                                         self.cmd_AFC_SET_ACTIVE_TOOL_help,
+                                         self.cmd_AFC_SET_ACTIVE_TOOL_options)
+
     def _handle_detect(self, eventtime: float, is_triggered: bool) -> None:
         """
         Button callback for the detection pin.
@@ -68,12 +84,20 @@ class AfcAtc(AfcToolchanger):
         :param eventtime: Time of the pin change
         :param is_triggered: True when the pin is triggered, meaning no tool is mounted
         """
+        self.pin_reported = True
         self.tool_mounted = not is_triggered
         if self.tool_mounted:
             self.logger.info(f"{self.name} tool mounted")
         else:
             self.logger.info(f"{self.name} tool removed")
         self.detect_sensor.runout_helper.note_filament_present(eventtime, self.tool_mounted)
+        if (not self.tool_mounted
+            and self.restored_time is not None
+            and eventtime - self.restored_time < RESTORE_CONFIRM_WINDOW):
+            self.logger.info(f"{self.name} sees no tool, clearing the restored tool")
+            self._set_active_tool(None)
+            self.transform.tool = None
+            self.afc.save_vars()
         self.note_detect_change(eventtime)
 
     def handle_ready(self) -> None:
@@ -143,6 +167,89 @@ class AfcAtc(AfcToolchanger):
         error_str = f"Expected {expected_str} but the detection pin sees {detected_str}"
         raise self.printer.command_error(error_str)
 
+    def restore_mounted_tool(self, saved_name: Optional[str]) -> None:
+        """
+        Makes the tool saved before the last shutdown the active one. It is only restored while
+        the detection pin still sees a tool, since a tool can be swapped by hand while off.
+
+        :param saved_name: Name of the tool saved as mounted, None if none was saved
+        """
+        if (saved_name is None
+            or self.detection_pin is None
+            or self.active_tool is not None):
+            return
+        if not self.pin_reported:
+            self.reactor.pause(self.reactor.monotonic() + PIN_REPORT_WAIT)
+        if not self.tool_mounted:
+            self.logger.info(f"{self.name} sees no tool mounted, forgetting saved tool "
+                             f"{saved_name}")
+            return
+        tool = self._find_tool(saved_name)
+        if (tool is None
+            or tool.tc_unit_obj is not self):
+            self.logger.warning(f"{self.name} saved tool {saved_name} is not a tool of this "
+                                "unit, it is not restored")
+            return
+        self._adopt_tool(tool)
+        self.restored_time = self.reactor.monotonic()
+        self.logger.info(f"{self.name} restored saved tool {tool.name} as mounted")
+
+    cmd_AFC_SET_ACTIVE_TOOL_help = "Tell AFC which tool is mounted on the toolhead"
+    cmd_AFC_SET_ACTIVE_TOOL_options = {
+        "EXTRUDER": {"type": "string", "default": ""}
+    }
+    def cmd_AFC_SET_ACTIVE_TOOL(self, gcmd: GCodeCommand) -> None:
+        """
+        Sets the active tool without moving. Use it when AFC lost track of the mounted tool, for
+        example after a tool was swapped by hand. A tool can only be set while the detection pin
+        sees one mounted.
+
+        `EXTRUDER` - extruder of the mounted tool, `none` when no tool is mounted
+
+        Usage
+        -----
+        `AFC_SET_ACTIVE_TOOL EXTRUDER=<extruder_name or none>`
+
+        Example
+        -----
+        ```
+        AFC_SET_ACTIVE_TOOL EXTRUDER=extruder1
+        ```
+        """
+        tool_key = gcmd.get("EXTRUDER", "")
+        no_tool = tool_key.lower() == "none"
+        tool = None
+        if not no_tool:
+            tool = self._find_tool(tool_key)
+        if self.swapping:
+            error_str = "Can't set the active tool during a tool change"
+            raise gcmd.error(error_str)
+        if (not no_tool
+            and (tool is None
+                 or tool.tc_unit_obj is not self)):
+            error_str = f"Key:{tool_key} invalid for EXTRUDER"
+            raise gcmd.error(error_str)
+        if (self.has_detection
+            and no_tool
+            and self.tool_mounted):
+            error_str = f"A tool is mounted, the detection pin of {self.name} sees one"
+            raise gcmd.error(error_str)
+        if (self.has_detection
+            and not no_tool
+            and not self.tool_mounted):
+            error_str = f"No tool is mounted, the detection pin of {self.name} sees none"
+            raise gcmd.error(error_str)
+        if tool is None:
+            self._set_active_tool(None)
+            self.transform.tool = None
+            self.logger.info(f"{self.name} no tool is mounted")
+            self.afc.save_vars()
+            return
+        self._adopt_tool(tool)
+        self.afc.run_script(f"ACTIVATE_EXTRUDER EXTRUDER={tool.th_extruder_name}", gcmd=gcmd)
+        self.logger.info(f"{self.name} tool {tool.name} set as mounted")
+        self.afc.save_vars()
+
     def _set_active_tool(self, tool: Optional[AFCExtruder]) -> None:
         """
         Records the mounted tool and moves the shared motor onto its extruder. The motor is
@@ -151,6 +258,7 @@ class AfcAtc(AfcToolchanger):
         :param tool: Tool now mounted, None if no tool is mounted
         """
         super()._set_active_tool(tool)
+        self.restored_time = None
         if tool is not None:
             self.motor_stepper.sync_to_extruder(tool.th_extruder_name)
         self._update_detected_tool()

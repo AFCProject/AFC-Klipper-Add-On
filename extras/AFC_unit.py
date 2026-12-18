@@ -47,6 +47,8 @@ SENSORLESS_UNITS = ["OpenAMS"]
 class afcUnit:
     HOMING_DELTA = 300  # Delta for which to warn if homing move delta is not within this amount from
                         # command move distance.
+    # True for units that save the mounted tool to the vars file and restore it during PREP
+    persist_active_tool: bool = False
     def __init__(self, config: ConfigWrapper) -> None:
         self.printer        = config.get_printer()
         self.gcode          = self.printer.load_object(config, 'gcode')
@@ -251,6 +253,23 @@ class afcUnit:
             key=lambda x: int(m.group()) if (m := re.search(r"\d+", x[0])) else 9999
         ))
         self.lanes = sorted_lanes
+
+    def mounted_tool_name(self) -> Optional[str]:
+        """
+        Name of the tool mounted on the toolhead, saved to the vars file for units that set
+        `persist_active_tool`.
+
+        :return Optional[str]: Name of the mounted tool, None when no tool is mounted
+        """
+        return None
+
+    def restore_mounted_tool(self, saved_name: Optional[str]) -> None:
+        """
+        Makes the tool saved to the vars file the mounted one again. Does nothing for units that
+        can tell the mounted tool from their hardware.
+
+        :param saved_name: Name of the tool saved as mounted, None if none was saved
+        """
 
     def handle_moonraker_connect(self):
         """
