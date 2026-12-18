@@ -325,7 +325,7 @@ class TestEmuUnit:
 
 
 class TestTheCompleteRegistry:
-    def test_the_eleven_types_are_in_menu_order(self) -> None:
+    def test_the_twelve_types_are_in_menu_order(self) -> None:
         assert [u.display_name for u in UNIT_TYPES] == [
             "BoxTurtle (4-Lane)",
             "BoxTurtle (8-Lane)",
@@ -338,14 +338,18 @@ class TestTheCompleteRegistry:
             "ViViD",
             "EMU",
             "Creality CFS",
+            "ATC",
         ]
 
     def test_keys_are_the_unit_keys(self) -> None:
         assert [u.key for u in UNIT_TYPES] == [
             "BoxTurtle_4Lane", "BoxTurtle_8Lane", "NightOwl", "HTLF", "Claymore",
-            "QuattroBox", "OpenAMS", "ACE", "ViViD", "EMU", "CFS",
+            "QuattroBox", "OpenAMS", "ACE", "ViViD", "EMU", "CFS", "ATC",
         ]
 
     def test_only_vivid_and_cfs_lack_additional_unit_buffer_support(self) -> None:
-        unsupported = [u.display_name for u in UNIT_TYPES if not u.additional_buffer_supported]
+        unsupported = [
+            u.display_name for u in UNIT_TYPES
+            if u.additional_supported and not u.additional_buffer_supported
+        ]
         assert unsupported == ["ViViD", "Creality CFS"]
