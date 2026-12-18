@@ -1,4 +1,5 @@
-# Unit tests for extras/AFC_ktc.py
+# Unit tests for extras/AFC_ktc.py, restored from the tests of the toolchanger from before
+# native toolchanging.
 
 from __future__ import annotations
 
@@ -584,6 +585,14 @@ def _make_lane_for_tool_swap(extruder_name="extruder1"):
 
 
 class TestToolSwap:
+    def test_returns_true_so_a_load_goes_on(self):
+        """AFC stops a load when the swap returns something falsy, klipper-toolchanger
+        reports a failed swap by raising an error instead."""
+        tool = _make_toolchanger_for_tool_swap()
+        tool.function.get_current_extruder_obj.return_value = None
+        result = tool.tool_swap(_make_lane_for_tool_swap(), gcmd=_build_gcmd())
+        assert result is True
+
     def test_lane_extruder_status_pickup_and_next_pickup_during_swap(self):
         """lane.extruder_obj.status is TOOL_PICKUP and next_pickup is True
         while the SELECT_TOOL command is being issued."""
@@ -861,7 +870,9 @@ class TestCmdAFCSetToolheadLed:
             tool.cmd_AFC_SET_TOOLHEAD_LED(gcmd)
 
 
+# ═════════════════════════════════════════════════════════════════════════
 # Module-level import guards
+# ═════════════════════════════════════════════════════════════════════════
 
 def _exec_afc_ktc_with_blocked_dependency(blocked_module_name):
     """Execute a throw-away copy of extras/AFC_ktc.py's module-level code
@@ -901,7 +912,7 @@ def _exec_afc_ktc_with_blocked_dependency(blocked_module_name):
 
 
 class TestModuleImportGuard:
-    """Covers the four module-level `try/except: raise error(...)` guards in
+    """Covers the five module-level `try/except: raise error(...)` guards in
     AFC_ktc.py, one per dependency import."""
 
     def test_afc_utils_import_failure_raises_configparser_error(self):
@@ -933,3 +944,171 @@ class TestModuleImportGuard:
         assert str(exc_info.value).startswith(
             "Error trying to import AFC_lane, please rerun install-afc.sh"
         )
+
+    def test_afc_toolchanger_import_failure_raises_configparser_error(self):
+        with pytest.raises(configparser.Error) as exc_info:
+            _exec_afc_ktc_with_blocked_dependency("extras.AFC_Toolchanger")
+        assert str(exc_info.value).startswith(
+            "Error trying to import AFC_Toolchanger, please rerun install-afc.sh"
+        )
+
+
+# ═════════════════════════════════════════════════════════════════════════
+# What is new compared to the toolchanger from before native toolchanging
+# ═════════════════════════════════════════════════════════════════════════
+
+def _make_tool_lane(number, detect_state="unavailable", name=None,
+                    custom_tool_swap="PICK_TOOL", custom_unselect="PARK_TOOL"):
+    """Lane of a tool, with the extruder values the unit looks at when it is ready. The custom
+    macros are set by default so the unit has nothing to warn about."""
+    from extras.AFC_utils import DETECT_UNAVAILABLE
+    lane = MagicMock()
+    lane.extruder_obj.tool_number = number
+    lane.extruder_obj.custom_tool_swap = custom_tool_swap
+    lane.extruder_obj.custom_unselect = custom_unselect
+    lane.extruder_obj.name = name or ("extruder" if number == 0 else f"extruder{number}")
+    lane.extruder_obj.detect_state = DETECT_UNAVAILABLE if detect_state == "unavailable" \
+        else detect_state
+    return lane
+
+
+class TestAfcKtcNativeSwap:
+    def test_afc_does_not_change_tools_itself(self):
+        assert AfcKtc.native_swap is False
+
+    def test_the_native_backend_does(self):
+        from extras.AFC_Toolchanger import AfcToolchanger
+        assert AfcToolchanger.native_swap is True
+
+
+class TestAfcKtcHandleReady:
+    def test_the_first_tool_is_first_although_its_name_has_no_digits(self):
+        tool = _make_toolchanger()
+        tool.lanes = {"extruder1": _make_tool_lane(1), "extruder": _make_tool_lane(0),
+                      "extruder2": _make_tool_lane(2)}
+        tool.handle_ready()
+        assert list(tool.lanes) == ["extruder", "extruder1", "extruder2"]
+
+    def test_no_lanes_is_fine(self):
+        tool = _make_toolchanger()
+        tool.handle_ready()
+        assert tool.lanes == {}
+
+    def test_tools_without_a_detection_pin_are_accepted(self):
+        tool = _make_toolchanger()
+        tool.lanes = {"extruder": _make_tool_lane(0), "extruder1": _make_tool_lane(1)}
+        tool.handle_ready()
+        assert list(tool.lanes) == ["extruder", "extruder1"]
+
+    def test_a_tool_with_a_detection_pin_raises(self):
+        tool = _make_toolchanger()
+        tool.lanes = {"extruder": _make_tool_lane(0),
+                      "extruder1": _make_tool_lane(1, detect_state="mounted")}
+        with pytest.raises(configparser.Error) as exc_info:
+            tool.handle_ready()
+        assert str(exc_info.value) == (
+            "[AFC_extruder extruder1] has a detection_pin but [AFC_Toolchanger my_tc] uses "
+            "klipper-toolchanger. Set the detection_pin in the klipper-toolchanger [tool] "
+            "section instead.")
+
+
+def _make_unit_with_tools(handlers=None, **lane_options):
+    """Unit with two tools, and a gcode object that has the given commands registered."""
+    tool = _make_toolchanger()
+    tool.lanes = {"extruder": _make_tool_lane(0, **lane_options),
+                  "extruder1": _make_tool_lane(1, **lane_options)}
+    if handlers is not None:
+        tool.afc.gcode.ready_gcode_handlers = handlers
+    tool.logger.messages.clear()
+    return tool
+
+
+def _missing(command, option, names):
+    return ("warning",
+            f"[AFC_Toolchanger my_tc] uses klipper-toolchanger but {command} is not defined, so "
+            f"changing tools will fail for {names}. Install klipper-toolchanger, define "
+            f"{command}, or set {option} on those tools.")
+
+
+class TestAfcKtcWarnMissingMacros:
+    def test_both_macros_missing_warns_for_each(self):
+        tool = _make_unit_with_tools(handlers={}, custom_tool_swap=None, custom_unselect=None)
+        tool._warn_missing_macros()
+        assert tool.logger.messages == [
+            _missing("SELECT_TOOL", "custom_tool_swap", "extruder, extruder1"),
+            _missing("UNSELECT_TOOL", "custom_unselect", "extruder, extruder1")]
+
+    def test_a_gcode_object_without_a_command_table_counts_as_no_commands(self):
+        tool = _make_unit_with_tools(custom_tool_swap=None, custom_unselect=None)
+        assert not hasattr(tool.afc.gcode, "ready_gcode_handlers")
+        tool._warn_missing_macros()
+        assert len(tool.logger.messages) == 2
+
+    def test_a_defined_select_tool_only_leaves_the_unselect_warning(self):
+        tool = _make_unit_with_tools(handlers={"SELECT_TOOL": object()}, custom_tool_swap=None,
+                                     custom_unselect=None)
+        tool._warn_missing_macros()
+        assert tool.logger.messages == [
+            _missing("UNSELECT_TOOL", "custom_unselect", "extruder, extruder1")]
+
+    def test_a_defined_unselect_tool_only_leaves_the_select_warning(self):
+        tool = _make_unit_with_tools(handlers={"UNSELECT_TOOL": object()}, custom_tool_swap=None,
+                                     custom_unselect=None)
+        tool._warn_missing_macros()
+        assert tool.logger.messages == [
+            _missing("SELECT_TOOL", "custom_tool_swap", "extruder, extruder1")]
+
+    def test_both_macros_defined_does_not_warn(self):
+        tool = _make_unit_with_tools(
+            handlers={"SELECT_TOOL": object(), "UNSELECT_TOOL": object()},
+            custom_tool_swap=None, custom_unselect=None)
+        tool._warn_missing_macros()
+        assert tool.logger.messages == []
+
+    def test_custom_macros_on_every_tool_do_not_warn(self):
+        tool = _make_unit_with_tools(handlers={})
+        tool._warn_missing_macros()
+        assert tool.logger.messages == []
+
+    def test_a_custom_swap_does_not_cover_the_unselect(self):
+        tool = _make_unit_with_tools(handlers={}, custom_unselect=None)
+        tool._warn_missing_macros()
+        assert tool.logger.messages == [
+            _missing("UNSELECT_TOOL", "custom_unselect", "extruder, extruder1")]
+
+    def test_only_the_tools_without_the_custom_macro_are_named(self):
+        tool = _make_unit_with_tools(handlers={})
+        tool.lanes["extruder1"].extruder_obj.custom_tool_swap = None
+        tool._warn_missing_macros()
+        assert tool.logger.messages == [_missing("SELECT_TOOL", "custom_tool_swap", "extruder1")]
+
+    def test_no_tools_do_not_warn(self):
+        tool = _make_toolchanger()
+        tool.afc.gcode.ready_gcode_handlers = {}
+        tool.logger.messages.clear()
+        tool._warn_missing_macros()
+        assert tool.logger.messages == []
+
+
+class TestAfcKtcHandleReadyWarning:
+    def test_it_warns_when_a_macro_is_missing(self):
+        tool = _make_unit_with_tools(handlers={}, custom_tool_swap=None, custom_unselect=None)
+        tool.handle_ready()
+        assert tool.logger.messages == [
+            _missing("SELECT_TOOL", "custom_tool_swap", "extruder, extruder1"),
+            _missing("UNSELECT_TOOL", "custom_unselect", "extruder, extruder1")]
+
+    def test_it_stays_quiet_when_the_macros_exist(self):
+        tool = _make_unit_with_tools(
+            handlers={"SELECT_TOOL": object(), "UNSELECT_TOOL": object()},
+            custom_tool_swap=None, custom_unselect=None)
+        tool.handle_ready()
+        assert tool.logger.messages == []
+
+    def test_a_detection_pin_error_comes_before_any_warning(self):
+        tool = _make_unit_with_tools(handlers={}, custom_tool_swap=None, custom_unselect=None)
+        tool.lanes["extruder1"] = _make_tool_lane(1, detect_state="mounted",
+                                                  custom_tool_swap=None, custom_unselect=None)
+        with pytest.raises(configparser.Error):
+            tool.handle_ready()
+        assert tool.logger.messages == []

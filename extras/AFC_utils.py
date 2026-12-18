@@ -54,6 +54,11 @@ if TYPE_CHECKING:
     # gcmd-aware path, regardless of Kalico's run_script_from_command capability.
     AFCGcmd = Union[GCodeCommand, Literal["callback", "sub_command", "force_acquire"]]
 
+# Tool detection states, names match klipper-toolchanger so macros port over
+DETECT_UNAVAILABLE = "unavailable"
+DETECT_ABSENT = "absent"
+DETECT_PRESENT = "mounted"
+
 ERROR_STR = "Error trying to import {import_lib}, please rerun install-afc.sh script in your AFC-Klipper-Add-On directory then restart klipper\n\n{trace}"
 
 _NATURAL_SORT_RE = re.compile(r'(\d+)')
