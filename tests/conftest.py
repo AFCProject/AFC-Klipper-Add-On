@@ -736,10 +736,12 @@ _MOCK_CONFIG_SENTINEL = _MockConfigSentinel()
 class MockConfig:
     """Mock for Klipper's ConfigWrapper, used to construct extras objects."""
 
-    def __init__(self, name="test_section", printer=None, values=None):
+    def __init__(self, name="test_section", printer=None, values=None, sections=None):
         self._name = name
         self._printer = printer or MockPrinter()
         self._values: dict = values or {}
+        # Other config sections by name, each a MockConfig, for getsection()/has_section()
+        self._sections: dict = sections or {}
         self.fileconfig = _make_fileconfig()
         self.section = "Test"
         self.fileconfig.add_section(self.section)
@@ -749,6 +751,15 @@ class MockConfig:
 
     def get_name(self):
         return self._name
+
+    def has_section(self, section):
+        return section in self._sections
+
+    def getsection(self, section):
+        return self._sections[section]
+
+    def get_prefix_options(self, prefix):
+        return [option for option in self._values if option.startswith(prefix)]
 
     def _require(self, option, default):
         """Raises like real Klipper's ConfigWrapper when `option` isn't set

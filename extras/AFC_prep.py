@@ -95,7 +95,12 @@ class afcPrep:
                                 break
                     self.logger.info("Done capturing TD-1 data")
 
-    def PREP(self, gcmd):
+    def PREP(self, gcmd: AFCGcmd) -> None:
+        """
+        Runs the AFC startup checks, then restores lane, tool and toolchanger state.
+
+        :param gcmd: command context, or the literal the calling event handler passes down
+        """
         overrall_status = True
         while self.printer.state_message != 'Printer is ready':
             self.afc.reactor.pause(self.afc.reactor.monotonic() + 1)

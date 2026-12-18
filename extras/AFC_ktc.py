@@ -9,8 +9,10 @@
 #
 # Full license text available at: https://www.gnu.org/licenses/gpl-3.0.html
 
-# Toolchanger unit that works with klipper-toolchanger (KTC). Tool changes run KTC's
-# `SELECT_TOOL` and `UNSELECT_TOOL`, or the custom macros of an AFC_extruder.
+# Toolchanger unit that works with klipper-toolchanger (KTC), used for `[AFC_Toolchanger]` with
+# `backend: ktc`, which is the default. Tool changes run KTC's `SELECT_TOOL` and `UNSELECT_TOOL`,
+# or the custom macros of an AFC_extruder. This is the toolchanger from before AFC could change
+# tools itself, see AFC_Toolchanger.py for `backend: native`.
 
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ if TYPE_CHECKING:
     from extras.AFC_functions import afcFunction
     from extras.AFC_stepper import AFCExtruderStepper
 
-try: from extras.AFC_utils import ERROR_STR
+try: from extras.AFC_utils import ERROR_STR, DETECT_UNAVAILABLE
 except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
 
 try: from extras.AFC_unit import afcUnit
@@ -39,8 +41,14 @@ except: raise error(ERROR_STR.format(import_lib="AFC", trace=traceback.format_ex
 try: from extras.AFC_lane import AFCMoveWarning, SpeedMode, AssistActive
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
 
+try: from extras.AFC_Toolchanger import sort_lanes_by_tool
+except: raise error(ERROR_STR.format(import_lib="AFC_Toolchanger", trace=traceback.format_exc()))
+
 
 class AfcKtc(afcUnit):
+    # AFC does not change tools itself, KTC does
+    native_swap = False
+
     def __init__(self, config: ConfigWrapper) -> None:
         super().__init__(config)
         self.type = config.get("type", "Toolchanger")
@@ -59,6 +67,42 @@ class AfcKtc(afcUnit):
                                          self.cmd_AFC_SET_TOOLHEAD_LED,
                                          self.cmd_AFC_SET_TOOLHEAD_LED_help,
                                          self.cmd_AFC_SET_TOOLHEAD_LED_options)
+
+    def _warn_missing_macros(self) -> None:
+        """
+        Warns about tools that change tools with a klipper-toolchanger macro that is not defined.
+        A tool is fine for a macro when it sets the custom macro that replaces it, or when
+        something defines the macro, klipper-toolchanger or a macro of your own.
+        """
+        handlers = getattr(self.afc.gcode, "ready_gcode_handlers", {})
+        for command, option in (("SELECT_TOOL", "custom_tool_swap"),
+                                ("UNSELECT_TOOL", "custom_unselect")):
+            if command in handlers:
+                continue
+            names = [lane.extruder_obj.name for lane in self.lanes.values()
+                     if not getattr(lane.extruder_obj, option)]
+            if names:
+                warning = (f"[AFC_Toolchanger {self.name}] uses klipper-toolchanger but "
+                           f"{command} is not defined, so changing tools will fail for "
+                           f"{', '.join(names)}. Install klipper-toolchanger, define {command}, "
+                           f"or set {option} on those tools.")
+                self.logger.warning(warning)
+
+    def handle_ready(self) -> None:
+        """
+        Orders the lanes by tool number, so the first tool, `extruder`, gets T0. Tools must not
+        have a detection_pin of their own, klipper-toolchanger does that. Warns when a tool
+        change would call a macro that does not exist.
+        """
+        super().handle_ready()
+        self.lanes = sort_lanes_by_tool(self.lanes)
+        for lane in self.lanes.values():
+            if lane.extruder_obj.detect_state != DETECT_UNAVAILABLE:
+                error_str = (f"[AFC_extruder {lane.extruder_obj.name}] has a detection_pin but "
+                             f"[AFC_Toolchanger {self.name}] uses klipper-toolchanger. Set the "
+                             "detection_pin in the klipper-toolchanger [tool] section instead.")
+                raise error(error_str)
+        self._warn_missing_macros()
 
     def system_Test(self, cur_lane: AFCLane, delay: float, assignTcmd: str, enable_movement: bool,
                     gcmd: AFCGcmd):
@@ -204,7 +248,7 @@ class AfcKtc(afcUnit):
             current_extruder.status = State.IDLE
 
 
-    def tool_swap(self, lane: AFCLane, set_start_time=True, *, gcmd: AFCGcmd):
+    def tool_swap(self, lane: AFCLane, set_start_time=True, *, gcmd: AFCGcmd) -> bool:
         """
         Perform a tool swap operation for the specified lane.
 
@@ -216,7 +260,7 @@ class AfcKtc(afcUnit):
         :param set_start_time: Set true to set a starting time for afcDeltaTime.
         :param gcmd: command context to run the select/swap macros through, if any
 
-        :return: None
+        :return bool: True, KTC reports a failed swap by raising an error
         """
         if set_start_time:
             self.afc.afcDeltaTime.set_start_time()
@@ -268,6 +312,7 @@ class AfcKtc(afcUnit):
 
         self.afc.function.log_toolhead_pos("After toolswap: ")
         lane.extruder_obj.estats.tool_selected.increase_count()
+        return True
 
     cmd_AFC_SET_TOOLHEAD_LED_help = "Turns on leds for toolhead specified by mapping, does not affect status led if status_led_idx variable is provided"
     cmd_AFC_SET_TOOLHEAD_LED_options = {
