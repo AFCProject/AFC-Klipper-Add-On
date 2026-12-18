@@ -1526,9 +1526,12 @@ class AFCSpool:
         A different spool clears the lane's slicer filament id, which described the old
         one: send `SET_FILAMENT_INFO FILAMENT_ID=` after this command, not before it.
 
+        If UID is provided, it is looked up first. If no matching spool is found,
+        SPOOL_ID is used as the fallback.
+
         Usage
         -----
-        `SET_SPOOL_ID LANE=<lane> SPOOL_ID=<spool_id>`
+        `SET_SPOOL_ID LANE=<lane> [UID=<tag_uid>] [SPOOL_ID=<spool_id>]`
 
         Example
         -----
@@ -1541,30 +1544,62 @@ class AFCSpool:
             if lane is None:
                 self.logger.info("No LANE Defined")
                 return
+
             SpoolID: Union[int, str] = gcmd.get('SPOOL_ID', '')
+            UID = gcmd.get('UID', '')
+
             if lane not in self.afc.lanes:
                 self.logger.info(f"{lane} Unknown")
                 return
 
             cur_lane = self.afc.lanes[lane]
-            # Check if spool id is already assigned to a different lane, don't assign to current lane if id
-            # is already assigned
-            if SpoolID != '':
-                try:
-                    SpoolID = int(SpoolID)
-                except ValueError:
-                    self.logger.error(f"Invalid spool ID: {SpoolID}")
-                    return
 
-                if (cur_lane.spool_id != SpoolID
-                    and any(SpoolID == lane.spool_id for lane in self.afc.lanes.values())):
-                    self.logger.error(f"SpoolId {SpoolID} already assigned to a lane, cannot assign to {lane}.")
-                    return
+            def assign_spool_id(spool_id: Union[int, str]) -> None:
+                if spool_id != '':
+                    try:
+                        spool_id = int(spool_id)
+                    except ValueError:
+                        self.logger.error(f"Invalid spool ID: {spool_id}")
+                        return
 
-            # Updating the active spool in Spoolman needs to wait for set_spoolID's
-            # async fetch to actually apply the new spool_id to the lane first
-            self.set_spoolID(cur_lane, SpoolID, gcmd=gcmd,
-                             on_done=lambda: self._update_active_spool_if_current(cur_lane))
+                    if (cur_lane.spool_id != spool_id
+                        and any(spool_id == lane.spool_id for lane in self.afc.lanes.values())):
+                        self.logger.error(
+                            f"SpoolId {spool_id} already assigned to a lane, "
+                            f"cannot assign to {lane}."
+                        )
+                        return
+
+                self.set_spoolID(
+                    cur_lane, spool_id, gcmd=gcmd,
+                    on_done=lambda: self._update_active_spool_if_current(cur_lane)
+                )
+
+            if UID and self.afc.moonraker is not None:
+                def on_uid_lookup(result: Optional[Any]) -> None:
+                    matches = []
+                    if isinstance(result, list):
+                        for spool in result:
+                            if not isinstance(spool, dict):
+                                continue
+                            tags = spool.get('tags')
+                            if not isinstance(tags, list):
+                                continue
+                            if (isinstance(spool.get('id'), int)
+                                and any(
+                                    isinstance(tag, dict) and tag.get('uid') == UID
+                                    for tag in tags
+                                )):
+                                matches.append(spool['id'])
+
+                    if len(matches) == 1:
+                        assign_spool_id(matches[0])
+                    else:
+                        assign_spool_id(SpoolID)
+
+                self.afc.moonraker.get_spool_by_tag(UID, on_uid_lookup)
+            else:
+                assign_spool_id(SpoolID)
 
     def _update_active_spool_if_current(self, cur_lane: AFCLane) -> None:
         """

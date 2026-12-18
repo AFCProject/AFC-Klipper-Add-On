@@ -934,6 +934,36 @@ class AFC_moonraker:
             self._log_async(self.logger.info, f"SpoolID: {id} not found")
         self.reactor.register_async_callback(lambda et, resp=resp: callback(resp))
 
+    def get_spool_by_tag(self, uid: str, callback: Callable[[Optional[Any]], None]) -> None:
+        """
+        Queues a query for a spool by its physical tag UID.
+        Runs asynchronously on the background writer thread.
+
+        :param uid: Physical RFID tag UID to lookup in Spoolman
+        :param callback: Called with the matching spool data (or None on error)
+        """
+        self._write_queue.put_nowait((self._get_spool_by_tag_sync, (uid, callback)))
+
+    def _get_spool_by_tag_sync(self, uid: str, callback: Callable[[Optional[Any]], None]) -> None:
+        """
+        Does the actual GET for a spool by its physical tag UID.
+        Schedules the callback on the reactor thread.
+
+        :param uid: Physical RFID tag UID to lookup in Spoolman
+        :param callback: Called with the response data (or None on failure)
+        """
+        request_payload = {
+            "request_method": "GET",
+            "path": f"/v1/spool?tag={uid}"
+        }
+        spool_url = urljoin(self.host, 'server/spoolman/proxy')
+        req = Request(spool_url, urlencode(request_payload).encode())
+
+        resp = self._get_results(req)
+        if resp is None:
+            self._log_async(self.logger.info, f"Spoolman tag UID: {uid} not found")
+        self.reactor.register_async_callback(lambda et, resp=resp: callback(resp))
+
     def check_for_td1(self) -> tuple[bool, bool, bool]:
         """
         Checks moonrakers server/config endpoint to see if user has `[td1]` and `[lane_data]`
