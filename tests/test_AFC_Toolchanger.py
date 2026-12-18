@@ -263,6 +263,12 @@ class TestLoadConfigPrefix:
         instance = load_config_prefix(_make_config_for_init(values={"backend": "Native"}))
         assert type(instance) is AfcToolchanger
 
+    def test_atc_backend_regardless_of_case(self):
+        from extras.AFC_Toolchanger import load_config_prefix
+        from extras.AFC_atc import AfcAtc
+        instance = load_config_prefix(_make_config_for_init(values={"backend": "Atc"}))
+        assert type(instance) is AfcAtc
+
     def test_invalid_backend_raises_listing_valid_options(self):
         from configparser import Error as ConfigError
         from extras.AFC_Toolchanger import load_config_prefix
@@ -270,9 +276,9 @@ class TestLoadConfigPrefix:
         with pytest.raises(ConfigError) as exc:
             load_config_prefix(config)
         assert str(exc.value) == ("[AFC_Toolchanger my_tc] invalid backend 'bogus', "
-                                  "valid options: ktc, native")
+                                  "valid options: atc, ktc, native")
 
-    @pytest.mark.parametrize("backend,module", [("ktc", "AFC_ktc")])
+    @pytest.mark.parametrize("backend,module", [("atc", "AFC_atc"), ("ktc", "AFC_ktc")])
     def test_import_failure_names_the_module(self, monkeypatch, backend, module):
         from configparser import Error as ConfigError
         from extras.AFC_Toolchanger import load_config_prefix
@@ -1793,6 +1799,47 @@ class TestNativeSwap:
             "reset_last_position",
             ("RESTORE_GCODE_STATE NAME=_afc_toolchange MOVE=0", new, new),
         ]
+
+    def test_activate_after_pickup_runs_after_pickup_and_check_before_after_change(self):
+        tool, old, new, lane = self._setup()
+        tool.activate_after_pickup = True
+        tool.has_detection = True
+        events = _record_events(tool, lane)
+        tool._verify_detected = MagicMock(side_effect=lambda t: events.append("verify"))
+
+        assert tool._native_swap(lane, _build_gcmd()) is True
+
+        names = [e if isinstance(e, str) else e[0] for e in events]
+        assert names.count("activate") == 1
+        assert (names.index("dropoff_gcode:e0")
+                < names.index("pickup_gcode:e1")
+                < names.index("verify")
+                < names.index("activate")
+                < names.index("after_change_gcode:e1"))
+
+    def test_activate_after_pickup_skips_activation_before_pickup(self):
+        tool, old, new, lane = self._setup()
+        tool.activate_after_pickup = True
+        events = _record_events(tool, lane)
+        tool._native_swap(lane, _build_gcmd())
+        names = [e if isinstance(e, str) else e[0] for e in events]
+        assert names.index("pickup_gcode:e1") < names.index("activate")
+
+    def test_activate_after_pickup_does_not_activate_when_pickup_fails(self):
+        tool, old, new, lane = self._setup()
+        tool.activate_after_pickup = True
+        new.pickup_gcode.render.side_effect = Exception("boom")
+        assert tool._native_swap(lane, _build_gcmd()) is False
+        lane.activate_toolhead_extruder.assert_not_called()
+
+    def test_activate_after_pickup_defaults_to_off(self):
+        assert AfcToolchanger.activate_after_pickup is False
+
+    def test_activate_after_pickup_unselect_activates_nothing(self):
+        tool, old, new, lane = self._setup()
+        tool.activate_after_pickup = True
+        tool._native_swap(None, _build_gcmd())
+        lane.activate_toolhead_extruder.assert_not_called()
 
     def test_new_tool_becomes_active_and_gets_transform(self):
         tool, old, new, lane = self._setup()
