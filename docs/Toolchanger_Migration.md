@@ -169,6 +169,7 @@ Each tool is an `[AFC_extruder]` named after its Klipper extruder: `extruder`, `
 on. The first `[extruder]` has the motor pins. The others need a heater and a sensor but no
 `step_pin`, `dir_pin` or `rotation_distance`, so Klipper gives them no stepper.
 
+The installer has an ATC unit type that writes this config for the number of tools you choose.
 
 ### Mounted tool after a restart
 

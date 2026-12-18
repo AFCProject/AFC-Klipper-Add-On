@@ -18,6 +18,7 @@ from installer.ui_menus.view import (
     Row,
     row,
 )
+from installer.unit_registry.base import UnitType
 from installer.unit_registry.naming import check_existing_unit_installed
 from installer.unit_registry.registry import (
     UNIT_TYPES,
@@ -49,6 +50,17 @@ class UnitTypeMenu:
         state.message = ""
         self._refused = mode == ADDITIONAL and not check_existing_unit_installed(state.ctx)
 
+    def _offered_units(self) -> List[UnitType]:
+        """
+        The unit types this picker lists. Adding another unit leaves out the types that
+        can't be added that way, they always come last so no number moves.
+
+        :return List[UnitType]: the types, in menu order
+        """
+        if self._mode == INSTALL:
+            return list(UNIT_TYPES)
+        return [unit for unit in UNIT_TYPES if unit.additional_supported]
+
     def view(self) -> MenuView:
         """
         Describe the current screen.
@@ -56,7 +68,8 @@ class UnitTypeMenu:
         :return MenuView: the screen
         """
         rows: List[Row] = [
-            row(f"{number}. {unit.display_name}") for number, unit in enumerate(UNIT_TYPES, 1)
+            row(f"{number}. {unit.display_name}")
+            for number, unit in enumerate(self._offered_units(), 1)
         ]
         rows += [row(), row("M. Return to Main Menu"), row("Q. Quit"), row()]
         box = PICKER_INSTALL_BOX if self._mode == INSTALL else PICKER_ADDITIONAL_BOX
@@ -87,7 +100,7 @@ class UnitTypeMenu:
         :return str: the options screen to open
         """
         sel = self._state.selection
-        unit = UNIT_TYPES[number - 1]
+        unit = self._offered_units()[number - 1]
         sel.installation_type = unit.display_name
         if self._mode == INSTALL:
             sel.is_additional_unit = False
@@ -121,7 +134,9 @@ class UnitTypeMenu:
         deps.renderer.clear()
         deps.renderer.show(self.view())
         choice = read_choice(deps)
-        if choice.isascii() and choice.isdigit() and 1 <= int(choice) <= len(UNIT_TYPES):
+        if (choice.isascii()
+            and choice.isdigit()
+            and 1 <= int(choice) <= len(self._offered_units())):
             return self._choose(int(choice))
         if choice == "M":
             return "main"

@@ -1,0 +1,19 @@
+#--=================================================================================--#
+######### ATC #########################################################################
+#--=================================================================================--#
+# Every tool has its own heater and sensor, so each one is a separate klipper [extruder] and
+# an [AFC_extruder] with the same name. One motor on the toolhead pushes the filament for all
+# of them. The motor stays in the first [extruder], and AFC moves it onto the motion queue of
+# whichever tool is mounted (SYNC_EXTRUDER_MOTION).
+#
+# The tools and the motor are configured in printer.cfg as usual:
+#   [extruder]    step_pin, dir_pin, enable_pin, rotation_distance, plus the heater and
+#                 sensor of the first tool
+#   [extruder1]   heater_pin, sensor_pin, nozzle_diameter, filament_diameter and so on, but
+#                 no step_pin, dir_pin or rotation_distance. Klipper then gives it no stepper
+#                 and AFC lends it the motor from [extruder].
+# Keep any part cooling fan on the toolhead in its own [fan] or [fan_generic] section.
+
+[force_move]
+enable_force_move: True
+

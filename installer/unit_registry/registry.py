@@ -18,6 +18,7 @@ from installer.unit_registry.units.boxturtle import BoxTurtle4Lane, BoxTurtle8La
 from installer.unit_registry.units.cfs import Cfs
 from installer.unit_registry.units.claymore import Claymore
 from installer.unit_registry.units.emu import Emu
+from installer.unit_registry.units.atc import Atc
 from installer.unit_registry.units.htlf import Htlf
 from installer.unit_registry.units.nightowl import NightOwl
 from installer.unit_registry.units.openams import OpenAms
@@ -37,6 +38,7 @@ UNIT_TYPES: List[UnitType] = [
     Vivid(),
     Emu(),
     Cfs(),
+    Atc(),
 ]
 
 _GENERIC_DEFAULT_BUFFER = "TurtleNeck"

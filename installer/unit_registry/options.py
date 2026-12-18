@@ -22,6 +22,7 @@ EMU_LANE_OPTIONS: Tuple[str, ...] = ("1", "2", "3", "4", "5", "6", "7", "8")
 EMU_EMB_C_LANE_OPTIONS: Tuple[str, ...] = ("2", "3", "4", "5")
 EMU_BOARD_TYPES: Tuple[str, ...] = ("EBB", "SLB", "EMB_C")
 ACE_UNIT_TYPES: Tuple[str, ...] = ("V1", "V2_Pro")
+ATC_TOOL_OPTIONS: Tuple[str, ...] = ("1", "2", "3", "4", "5", "6", "7", "8")
 
 
 class UnitOption(ABC):
