@@ -161,7 +161,8 @@ def install_afc(
         copy_config(ctx, console, prompter)
     link_extensions(ctx)
     unit.copy_files(ctx, console, prompter, sel)
-    if len(find_printer_extruders(ctx)) > 1:
+    if (unit.toolhead_setup
+        and len(find_printer_extruders(ctx)) > 1):
         apply_unit_extruder(ctx, console, prompter, sel)
     hardware = ctx.afc_config_dir / "AFC_Hardware.cfg"
     if not options.toggles["tip_cut_servo"]:
@@ -176,13 +177,15 @@ def install_afc(
     for toggle in TOGGLES:
         if toggle.config_key is not None:
             set_value(ctx.afc_file, toggle.config_key, str(options.toggles[toggle.key]))
-    if sel.toolhead_sensor == "Sensor":
-        set_tool_start_pin(hardware, sel.toolhead_sensor_pin)
-    elif sel.toolhead_sensor == "Ramming":
-        ramming_pin = "AMS_extruder" if sel.installation_type == "OpenAMS" else "buffer"
-        set_tool_start_pin(hardware, ramming_pin)
+    if unit.toolhead_setup:
+        if sel.toolhead_sensor == "Sensor":
+            set_tool_start_pin(hardware, sel.toolhead_sensor_pin)
+        elif sel.toolhead_sensor == "Ramming":
+            ramming_pin = "AMS_extruder" if sel.installation_type == "OpenAMS" else "buffer"
+            set_tool_start_pin(hardware, ramming_pin)
     apply_boxturtle_rename(ctx, sel)
-    apply_unit_buffer(ctx, console, prompter, sel, sel.buffer_type)
+    if unit.toolhead_setup:
+        apply_unit_buffer(ctx, console, prompter, sel, sel.buffer_type)
     ensure_prep_section(ctx.afc_file)
     replace_varfile_path(ctx.afc_file, ctx.afc_config_dir)
     if ctx.git_install and not ctx.is_snapmaker:

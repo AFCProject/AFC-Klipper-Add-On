@@ -30,7 +30,7 @@ def tree_text(result: Result, relative: str) -> str:
 
 
 def _sensor_presses(index: int) -> List[str]:
-    """ACE and CFS have no toolhead sensor / ramming toggle (always a sensor), so skip it."""
+    """ACE, CFS and the ATC have no toolhead sensor / ramming toggle, so skip it."""
     return [] if not UNIT_TYPES[index].ramming_supported else [SENSOR_ROW]
 
 
@@ -54,6 +54,30 @@ class TestFirstInstallPerUnitType:
         assert "Starting installation process.." in result.stdout
         assert "Test mode enabled; skipping Klipper restart." in result.stdout
         assert result.stderr == ""
+
+
+class TestAtcInstall:
+    ATC_INDEX = len(UNIT_TYPES) - 1
+    COUNT_ROW = "11"
+
+    def test_the_tool_count_chosen_in_the_menu_is_written(self, tmp_path: Path) -> None:
+        result = install(tmp_path, self.ATC_INDEX, self.COUNT_ROW, self.COUNT_ROW)
+        assert result.code == 0, result.stdout + result.stderr
+        text = tree_text(result, "AFC/AFC_Hardware.cfg")
+        sections = [line for line in text.splitlines() if line.startswith("[AFC_")]
+        assert sections == [
+            "[AFC_Toolchanger Tools]",
+            "[AFC_extruder extruder]",
+            "[AFC_extruder extruder1]",
+            "[AFC_extruder extruder2]",
+        ]
+        assert "Tool Count" in result.stdout
+        assert result.stderr == ""
+
+    def test_the_default_is_one_tool(self, tmp_path: Path) -> None:
+        result = install(tmp_path, self.ATC_INDEX)
+        text = tree_text(result, "AFC/AFC_Hardware.cfg")
+        assert text.count("[AFC_extruder ") == 1
 
 
 class TestOptions:

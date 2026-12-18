@@ -25,6 +25,7 @@ from tests.installer.unit_driver import FIXTURES, all_cases, selection_from
 
 
 TYPES = [u.display_name for u in UNIT_TYPES]
+TOOLHEAD_TYPES = [u.display_name for u in UNIT_TYPES if u.toolhead_setup]
 
 
 def toggles(**overrides: bool) -> Dict[str, bool]:
@@ -308,7 +309,7 @@ class TestInstallAfcBehavior:
         hardware_text = (ctx.afc_config_dir / "AFC_Hardware.cfg").read_text()
         assert "[AFC_extruder extruder1]" not in hardware_text
 
-    @pytest.mark.parametrize("itype", TYPES, ids=TYPES)
+    @pytest.mark.parametrize("itype", TOOLHEAD_TYPES, ids=TOOLHEAD_TYPES)
     def test_a_selected_extruder_is_applied_for_every_unit_type(
         self, tmp_path: Path, itype: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:

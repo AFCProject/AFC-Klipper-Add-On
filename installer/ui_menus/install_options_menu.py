@@ -133,9 +133,11 @@ class InstallOptionsMenu:
             entries.append(self._buffer())
         entries += [self._unit_option(option) for option in unit.install_options()]
         extruders = find_printer_extruders(state.ctx)
-        if len(extruders) > 1:
+        if (unit.toolhead_setup
+            and len(extruders) > 1):
             entries.append(extruder_entry(sel, extruders))
-        if sel.toolhead_sensor == "Sensor":
+        if (unit.toolhead_setup
+            and sel.toolhead_sensor == "Sensor"):
             entries.append(self._pin())
         return entries
 
