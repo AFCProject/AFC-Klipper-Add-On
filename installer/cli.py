@@ -57,7 +57,7 @@ class Flag(NamedTuple):
 LONG_FLAGS: Tuple[Flag, ...] = (
     Flag("unit", None,
          "BoxTurtle_4Lane, BoxTurtle_8Lane, NightOwl, HTLF, QuattroBox,\n"
-         "Claymore, EMU, ViViD, OpenAMS, ACE or CFS", metavar="<unit>"),
+         "Claymore, EMU, ViViD, OpenAMS, ACE, CFS or ATC", metavar="<unit>"),
     Flag("additional", NO_VALUE, "Add another unit to an existing install"),
     Flag("name", None, "Unit name", metavar="<name>"),
     Flag("existing", ("o", "s", "b"), "Overwrite, skip or back up existing files"),

@@ -253,7 +253,7 @@ class TestFlagHelpLines:
         lines = cli._flag_help_lines()
         assert lines[0] == ("  --unit <unit>               BoxTurtle_4Lane, BoxTurtle_8Lane, "
                             "NightOwl, HTLF, QuattroBox,")
-        assert lines[1] == " " * 30 + "Claymore, EMU, ViViD, OpenAMS, ACE or CFS"
+        assert lines[1] == " " * 30 + "Claymore, EMU, ViViD, OpenAMS, ACE, CFS or ATC"
         assert len(lines) == len(LONG_FLAGS) + 1
 
     def test_the_unit_help_names_every_unit(self) -> None:

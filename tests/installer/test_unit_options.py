@@ -236,6 +236,7 @@ class PlainUnit(UnitType):
 
 FLAG_ATTRS = {
     "BoxTurtle_4Lane": {}, "BoxTurtle_8Lane": {}, "OpenAMS": {}, "ViViD": {}, "CFS": {},
+    "ATC": {},
     "NightOwl": {"board": "nightowl_board_type"},
     "HTLF": {"board": "htlf_board_type"},
     "Claymore": {"board": "claymore_board_type"},
