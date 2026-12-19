@@ -192,6 +192,60 @@ class TestAfcAtcHandleDetect:
         unit.detect_sensor.runout_helper.note_filament_present.assert_called_once_with(4.5, True)
 
 
+class TestAfcAtcHandleDetectRestoredTool:
+    def _setup(self, restored_time=100.0):
+        unit = _make_atc(values={"detection_pin": PIN})
+        _with_stepper(unit)
+        exts = [_make_native_tool(unit, f"e{i}", "extruder" if i == 0 else f"extruder{i}", i)
+                for i in range(2)]
+        for ext in exts:
+            ext.fan_name = None
+        unit.restore_mounted_tool("e1")
+        unit.restored_time = restored_time
+        unit.logger.messages.clear()
+        unit.afc.save_vars.reset_mock()
+        return unit, exts
+
+    def test_a_report_of_no_tool_soon_after_a_restore_undoes_it(self):
+        unit, exts = self._setup()
+        unit._handle_detect(105.0, True)
+        assert unit.active_tool is None
+        assert unit.transform.tool is None
+        assert unit.restored_time is None
+        unit.afc.save_vars.assert_called_once_with()
+        assert unit.logger.messages == [
+            ("info", "my_tc tool removed"),
+            ("info", "my_tc sees no tool, clearing the restored tool")]
+
+    def test_a_report_of_no_tool_after_the_window_keeps_the_tool(self):
+        unit, exts = self._setup()
+        unit._handle_detect(110.0, True)
+        assert unit.active_tool is exts[1]
+        unit.afc.save_vars.assert_not_called()
+        assert unit.logger.messages == [("info", "my_tc tool removed")]
+
+    def test_a_report_of_a_mounted_tool_soon_after_a_restore_keeps_it(self):
+        unit, exts = self._setup()
+        unit._handle_detect(105.0, False)
+        assert unit.active_tool is exts[1]
+        assert unit.restored_time == 100.0
+        unit.afc.save_vars.assert_not_called()
+        assert unit.logger.messages == [("info", "my_tc tool mounted")]
+
+    def test_a_report_of_no_tool_without_a_restore_keeps_the_tool(self):
+        unit, exts = self._setup(restored_time=None)
+        unit._handle_detect(105.0, True)
+        assert unit.active_tool is exts[1]
+        unit.afc.save_vars.assert_not_called()
+        assert unit.logger.messages == [("info", "my_tc tool removed")]
+
+    def test_any_report_marks_the_pin_as_reported(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        assert unit.pin_reported is False
+        unit._handle_detect(1.0, False)
+        assert unit.pin_reported is True
+
+
 class TestAfcAtcHandleReady:
     def test_stepper_of_the_motor_extruder_is_stored(self):
         stepper = MagicMock()
@@ -405,6 +459,18 @@ class TestAfcAtcSetActiveTool:
         assert unit.active_tool is None
         stepper.sync_to_extruder.assert_not_called()
 
+    def test_changing_the_active_tool_clears_the_restore_time(self):
+        unit, _, exts = self._setup(tools=2)
+        unit.restored_time = 50.0
+        unit._set_active_tool(exts[0])
+        assert unit.restored_time is None
+
+    def test_clearing_the_active_tool_clears_the_restore_time(self):
+        unit, _, exts = self._setup(tools=2)
+        unit.restored_time = 50.0
+        unit._set_active_tool(None)
+        assert unit.restored_time is None
+
     def test_the_detected_tool_follows_the_active_one(self):
         unit, _, exts = self._setup(tools=3)
         unit._set_active_tool(exts[2])
@@ -417,6 +483,241 @@ class TestAfcAtcSetActiveTool:
         unit._set_active_tool(exts[0])
         unit._set_active_tool(None)
         assert unit.detected_tool is None
+
+
+class TestAfcAtcPersistActiveTool:
+    def test_the_active_tool_is_saved_to_the_vars_file(self):
+        assert AfcAtc.persist_active_tool is True
+
+    def test_the_base_toolchanger_does_not_save_the_active_tool(self):
+        assert getattr(AfcToolchanger, "persist_active_tool", False) is False
+
+    def test_registers_the_set_active_tool_command(self):
+        unit = _make_atc()
+        names = [c.args[1] for c in unit.functions.register_commands.call_args_list]
+        assert "AFC_SET_ACTIVE_TOOL" in names
+
+
+class TestAfcAtcRestoreMountedTool:
+    def _setup(self, tools=2, pin=PIN):
+        unit = _make_atc(values={"detection_pin": pin} if pin else None)
+        stepper = _with_stepper(unit)
+        exts = [_make_native_tool(unit, f"e{i}", "extruder" if i == 0 else f"extruder{i}", i)
+                for i in range(tools)]
+        for ext in exts:
+            ext.fan_name = None
+        return unit, stepper, exts
+
+    def test_nothing_saved_restores_nothing(self):
+        unit, stepper, _ = self._setup()
+        unit.restore_mounted_tool(None)
+        assert unit.active_tool is None
+        stepper.sync_to_extruder.assert_not_called()
+        assert unit.logger.messages == []
+
+    def test_a_unit_without_a_pin_restores_nothing(self):
+        unit, stepper, _ = self._setup(pin=None)
+        unit.restore_mounted_tool("e1")
+        assert unit.active_tool is None
+        stepper.sync_to_extruder.assert_not_called()
+        assert unit.logger.messages == []
+
+    def test_an_already_active_tool_is_left_alone(self):
+        unit, stepper, exts = self._setup()
+        unit.active_tool = exts[0]
+        unit.restore_mounted_tool("e1")
+        assert unit.active_tool is exts[0]
+        stepper.sync_to_extruder.assert_not_called()
+        assert unit.logger.messages == []
+
+    def test_a_pin_that_sees_no_tool_forgets_the_saved_tool(self):
+        unit, stepper, _ = self._setup()
+        unit.tool_mounted = False
+        unit.restore_mounted_tool("e1")
+        assert unit.active_tool is None
+        assert unit.transform.tool is None
+        stepper.sync_to_extruder.assert_not_called()
+        assert unit.logger.messages == [
+            ("info", "my_tc sees no tool mounted, forgetting saved tool e1")]
+
+    def test_an_unknown_saved_tool_is_not_restored(self):
+        unit, stepper, _ = self._setup()
+        unit.restore_mounted_tool("gone")
+        assert unit.active_tool is None
+        stepper.sync_to_extruder.assert_not_called()
+        assert unit.logger.messages == [
+            ("warning", "my_tc saved tool gone is not a tool of this unit, it is not restored")]
+
+    def test_a_tool_of_another_unit_is_not_restored(self):
+        unit, stepper, exts = self._setup()
+        exts[1].tc_unit_obj = MagicMock()
+        unit.restore_mounted_tool("e1")
+        assert unit.active_tool is None
+        stepper.sync_to_extruder.assert_not_called()
+        assert unit.logger.messages == [
+            ("warning", "my_tc saved tool e1 is not a tool of this unit, it is not restored")]
+
+    def test_waits_for_the_pin_report_when_none_arrived_yet(self):
+        unit, _, _ = self._setup()
+        unit.reactor.pause = MagicMock()
+        unit.restore_mounted_tool("e1")
+        unit.reactor.pause.assert_called_once_with(101.5)
+
+    def test_does_not_wait_once_the_pin_has_reported(self):
+        unit, _, _ = self._setup()
+        unit.pin_reported = True
+        unit.reactor.pause = MagicMock()
+        unit.restore_mounted_tool("e1")
+        unit.reactor.pause.assert_not_called()
+
+    def test_does_not_wait_when_nothing_is_saved(self):
+        unit, _, _ = self._setup()
+        unit.reactor.pause = MagicMock()
+        unit.restore_mounted_tool(None)
+        unit.reactor.pause.assert_not_called()
+
+    def test_a_report_during_the_wait_forgets_the_saved_tool(self):
+        unit, _, _ = self._setup()
+        unit.reactor.pause = MagicMock(side_effect=lambda t: unit._handle_detect(1.0, True))
+        unit.logger.messages.clear()
+        unit.restore_mounted_tool("e1")
+        assert unit.active_tool is None
+        assert unit.restored_time is None
+        assert unit.logger.messages == [
+            ("info", "my_tc tool removed"),
+            ("info", "my_tc sees no tool mounted, forgetting saved tool e1")]
+
+    def test_the_restore_time_is_recorded(self):
+        unit, _, _ = self._setup()
+        unit.restore_mounted_tool("e1")
+        assert unit.restored_time == 100.0
+
+    def test_a_mounted_saved_tool_becomes_active(self):
+        unit, stepper, exts = self._setup()
+        unit.restore_mounted_tool("e1")
+        assert unit.active_tool is exts[1]
+        assert unit.transform.tool is exts[1]
+        assert unit.detected_tool is exts[1]
+        stepper.sync_to_extruder.assert_called_once_with("extruder1")
+        assert unit.logger.messages == [("info", "my_tc restored saved tool e1 as mounted")]
+
+    def test_the_tool_is_found_by_its_toolhead_extruder_name(self):
+        unit, _, exts = self._setup()
+        unit.restore_mounted_tool("extruder1")
+        assert unit.active_tool is exts[1]
+
+
+class TestAfcAtcCmdAFCSetActiveTool:
+    def _setup(self, tools=2, mounted=True):
+        unit = _make_atc(values={"detection_pin": PIN})
+        stepper = _with_stepper(unit)
+        exts = [_make_native_tool(unit, f"e{i}", "extruder" if i == 0 else f"extruder{i}", i)
+                for i in range(tools)]
+        for ext in exts:
+            ext.fan_name = None
+        unit.has_detection = True
+        unit.tool_mounted = mounted
+        unit.afc.run_script = MagicMock()
+        return unit, stepper, exts
+
+    def test_a_tool_change_in_progress_refuses(self):
+        unit, _, exts = self._setup()
+        unit.swapping = True
+        gcmd = _build_gcmd({"EXTRUDER": "e1"})
+        with pytest.raises(Exception):
+            unit.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
+        gcmd.error.assert_called_once_with("Can't set the active tool during a tool change")
+        assert unit.active_tool is None
+
+    def test_an_unknown_tool_refuses(self):
+        unit, _, _ = self._setup()
+        gcmd = _build_gcmd({"EXTRUDER": "e9"})
+        with pytest.raises(Exception):
+            unit.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
+        gcmd.error.assert_called_once_with("Key:e9 invalid for EXTRUDER")
+        assert unit.active_tool is None
+
+    def test_a_missing_extruder_refuses(self):
+        unit, _, _ = self._setup()
+        gcmd = _build_gcmd()
+        with pytest.raises(Exception):
+            unit.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
+        gcmd.error.assert_called_once_with("Key: invalid for EXTRUDER")
+
+    def test_a_tool_of_another_unit_refuses(self):
+        unit, _, exts = self._setup()
+        exts[1].tc_unit_obj = MagicMock()
+        gcmd = _build_gcmd({"EXTRUDER": "e1"})
+        with pytest.raises(Exception):
+            unit.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
+        gcmd.error.assert_called_once_with("Key:e1 invalid for EXTRUDER")
+        assert unit.active_tool is None
+
+    def test_a_pin_that_sees_no_tool_refuses(self):
+        unit, _, _ = self._setup(mounted=False)
+        gcmd = _build_gcmd({"EXTRUDER": "e1"})
+        with pytest.raises(Exception):
+            unit.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
+        gcmd.error.assert_called_once_with(
+            "No tool is mounted, the detection pin of my_tc sees none")
+        assert unit.active_tool is None
+        unit.afc.save_vars.assert_not_called()
+
+    def test_a_tool_can_be_set_without_detection(self):
+        unit, _, exts = self._setup(mounted=False)
+        unit.has_detection = False
+        unit.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "e1"}))
+        assert unit.active_tool is exts[1]
+        assert unit.logger.messages == [("info", "my_tc tool e1 set as mounted")]
+
+    def test_a_mounted_tool_becomes_active_and_is_activated_and_saved(self):
+        unit, stepper, exts = self._setup()
+        gcmd = _build_gcmd({"EXTRUDER": "e1"})
+        unit.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
+        assert unit.active_tool is exts[1]
+        assert unit.transform.tool is exts[1]
+        stepper.sync_to_extruder.assert_called_once_with("extruder1")
+        unit.afc.run_script.assert_called_once_with("ACTIVATE_EXTRUDER EXTRUDER=extruder1",
+                                                    gcmd=gcmd)
+        unit.afc.save_vars.assert_called_once_with()
+        assert unit.logger.messages == [("info", "my_tc tool e1 set as mounted")]
+
+    def test_a_wrong_active_tool_is_replaced(self):
+        unit, _, exts = self._setup()
+        unit.active_tool = exts[0]
+        unit.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "e1"}))
+        assert unit.active_tool is exts[1]
+        assert unit.logger.messages == [("info", "my_tc tool e1 set as mounted")]
+
+    def test_none_clears_the_active_tool_without_moving_the_motor(self):
+        unit, stepper, exts = self._setup(mounted=False)
+        unit.active_tool = exts[1]
+        unit.transform.tool = exts[1]
+        unit.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "None"}))
+        assert unit.active_tool is None
+        assert unit.transform.tool is None
+        stepper.sync_to_extruder.assert_not_called()
+        unit.afc.run_script.assert_not_called()
+        unit.afc.save_vars.assert_called_once_with()
+        assert unit.logger.messages == [("info", "my_tc no tool is mounted")]
+
+    def test_none_is_refused_while_the_pin_sees_a_tool(self):
+        unit, _, exts = self._setup(mounted=True)
+        unit.active_tool = exts[0]
+        gcmd = _build_gcmd({"EXTRUDER": "none"})
+        with pytest.raises(Exception, match="A tool is mounted, the detection pin of my_tc"):
+            unit.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
+        assert unit.active_tool is exts[0]
+        unit.afc.save_vars.assert_not_called()
+        assert unit.logger.messages == []
+
+    def test_none_is_accepted_without_detection_even_if_the_default_says_mounted(self):
+        unit, _, exts = self._setup(mounted=True)
+        unit.has_detection = False
+        unit.active_tool = exts[0]
+        unit.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "none"}))
+        assert unit.active_tool is None
+        assert unit.logger.messages == [("info", "my_tc no tool is mounted")]
 
 
 class TestAfcAtcInheritedChecks:
