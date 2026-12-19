@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12-13-2026]
+### Fixed
+- Updating Snapmaker purge logic to break purge lengths into smaller segements to not exceede extruders max_extrude_only_distance value.
+
 ## [12-09-2026]
 ### Fixed
 - Issue where homing is successful but sensors are not reading triggered after homing and end of failing after the retries

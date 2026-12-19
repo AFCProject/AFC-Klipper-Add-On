@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import sys
-from typing import Dict, Optional, TextIO
+from typing import Callable, Dict, Optional, TextIO
+
+from installer.platform_core.errors import InstallerExit
 
 # ANSI color escape sequences.
 NC = "\033[0m"
@@ -104,3 +106,34 @@ class Prompter:
         if not line.endswith("\n"):
             return None
         return line[:-1]
+
+
+def ask_until(
+    prompter: Prompter,
+    prompt: str,
+    valid: Callable[[str], bool],
+    on_invalid: Optional[Callable[[str], None]] = None,
+    at_eof: Optional[str] = None,
+) -> str:
+    """
+    Ask until the answer is acceptable.
+
+    :param prompter: where answers come from
+    :param prompt: text shown before reading
+    :param valid: whether a trimmed answer is acceptable
+    :param on_invalid: called with a rejected answer before it is asked for again
+    :param at_eof: the answer returned at end of input, or None to stop the installer
+    :return str: the accepted answer without surrounding whitespace
+    :raises InstallerExit: with code 1 at end of input when `at_eof` is None
+    """
+    while True:
+        answer = prompter.ask(prompt)
+        if answer is None:
+            if at_eof is None:
+                raise InstallerExit(1)
+            return at_eof
+        answer = answer.strip()
+        if valid(answer):
+            return answer
+        if on_invalid is not None:
+            on_invalid(answer)

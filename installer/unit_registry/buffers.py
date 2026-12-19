@@ -94,6 +94,7 @@ def _ask(prompter: Prompter, prompt: str) -> str:
 def query_tn_pins(
     console: Console, prompter: Prompter, buffer_name: str, unit_name: str = "Turtle_1",
     default_advance_pin: str = "", default_trailing_pin: str = "",
+    given_advance_pin: str = "", given_trailing_pin: str = "",
 ) -> Tuple[str, str]:
     """
     Ask for the TurtleNeck advance and trailing pins; blank keeps each default.
@@ -104,6 +105,8 @@ def query_tn_pins(
     :param unit_name: unit whose name forms the default pins
     :param default_advance_pin: board-specific advance pin, empty uses the unit default
     :param default_trailing_pin: board-specific trailing pin, empty uses the unit default
+    :param given_advance_pin: advance pin from the command line, so the prompt is skipped
+    :param given_trailing_pin: trailing pin from the command line, so the prompt is skipped
     :return Tuple[str, str]: advance pin, trailing pin
     """
     advance = default_advance_pin or f"^{unit_name}:TN_ADV"
@@ -115,8 +118,12 @@ def query_tn_pins(
     console.print_msg("INFO", "Ensure you use a pull-up '^' if you are using a AFC end stop pin.")
     console.print_msg("INFO", f"(Default: {advance})")
     console.print_msg("INFO", f"(Default: {trailing})")
-    advance = _ask(prompter, f"  Enter the advance pin (default: {advance}): ") or advance
-    trailing = _ask(prompter, f"  Enter the trailing pin (default: {trailing}): ") or trailing
+    advance = (given_advance_pin
+               or _ask(prompter, f"  Enter the advance pin (default: {advance}): ")
+               or advance)
+    trailing = (given_trailing_pin
+                or _ask(prompter, f"  Enter the trailing pin (default: {trailing}): ")
+                or trailing)
     console.print_msg("INFO", f"Set {buffer_name} Advance pin: {advance}")
     console.print_msg("INFO", f"Set {buffer_name} Trailing pin: {trailing}")
     return advance, trailing
@@ -128,6 +135,7 @@ def query_fps_pin(
     buffer_name: str,
     unit_name: str = "Turtle_1",
     default_pin: str = "",
+    given_pin: str = "",
 ) -> str:
     """
     Ask for the FPS/PSF sensor's ADC pin; blank keeps the default.
@@ -137,6 +145,7 @@ def query_fps_pin(
     :param buffer_name: name shown in the messages
     :param unit_name: unit whose name forms the default pin
     :param default_pin: default pin, or empty for `<unit>:PSF`
+    :param given_pin: pin from the command line, so the prompt is skipped
     :return str: the ADC pin
     """
     default = default_pin or f"{unit_name}:PSF"
@@ -146,7 +155,7 @@ def query_fps_pin(
     console.print_msg("INFO", "(Leave blank to use the default value)")
     console.print_msg("INFO", "Proportional Sync-Feedback (PSF) sensor is wired to.")
     console.print_msg("INFO", f"(Default: {default})")
-    pin = _ask(prompter, f"  Enter the ADC pin (default: {default}): ") or default
+    pin = given_pin or _ask(prompter, f"  Enter the ADC pin (default: {default}): ") or default
     console.print_msg("INFO", f"Set {buffer_name} ADC pin: {pin}")
     return pin
 
@@ -253,7 +262,9 @@ def apply_unit_buffer(
             default_advance = f"^{target.unit_name}:TH1"
             default_trailing = f"^{target.unit_name}:TH2"
         advance, trailing = query_tn_pins(console, prompter, "TN", target.unit_name,
-                                          default_advance, default_trailing)
+                                          default_advance, default_trailing,
+                                          ctx.answers.get("advance-pin", ""),
+                                          ctx.answers.get("trailing-pin", ""))
     elif buffer_type in FPS_STYLE_TYPES:
         default = ""
         if sel.installation_type == "EMU":
@@ -262,7 +273,8 @@ def apply_unit_buffer(
                 default = f"{target.unit_name}:TH1"
         elif sel.installation_type == "OpenAMS":
             default = "fps:PA2"
-        adc = query_fps_pin(console, prompter, buffer_type, target.unit_name, default)
+        adc = query_fps_pin(console, prompter, buffer_type, target.unit_name, default,
+                            ctx.answers.get("adc-pin", ""))
     append_buffer_config(
         ctx, console, prompter, buffer_type, target.section_name, target.extruder_file,
         advance, trailing, adc,
@@ -317,6 +329,9 @@ def prompt_shared_buffer_name(ctx: Context, console: Console, prompter: Prompter
     :param prompter: where the answer comes from
     :return str: the chosen buffer name, or an empty string to skip
     """
+    given = ctx.answers.get("share-buffer", "")
+    if given:
+        return given
     buffers = list_existing_buffers(ctx)
     if not buffers:
         console.print_msg(

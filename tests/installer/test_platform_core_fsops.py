@@ -208,6 +208,22 @@ class TestSafeCopy:
         assert dst.read_text() == "new"
         assert target.read_text() == "precious"
 
+    @pytest.mark.parametrize("choice,result,text", [
+        ("o", "copied", "new"), ("s", "skipped", "old"), ("b", "copied", "new")])
+    def test_an_existing_answer_is_used_without_asking(
+        self, tmp_path: Path, choice: str, result: str, text: str
+    ) -> None:
+        src, dst = tmp_path / "a.cfg", tmp_path / "b.cfg"
+        src.write_text("new")
+        dst.write_text("old")
+        ctx = make_ctx(tmp_path)
+        ctx.answers = {"existing": choice}
+        prompter = ScriptedPrompter([])
+        assert safe_copy(ctx, RecordingConsole(), prompter, src, dst) == result
+        assert dst.read_text() == text
+        assert prompter.prompts == []
+        assert len(list(tmp_path.glob("b.cfg.bak.*"))) == (1 if choice == "b" else 0)
+
 
 def python_safe_copy(
     work: Path, src_rel: str, dst_rel: str, answers: List[str]
