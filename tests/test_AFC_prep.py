@@ -172,7 +172,8 @@ class TestTd1Prep:
 
 class TestPrepRestoreFilamentInfo:
     def _run_prep(self, lane_vars, spoolman=None, tmp_path=None, current_lane_obj=None,
-                  filament_id="", snapmaker_printer=False):
+                  filament_id="", snapmaker_printer=False, system_vars=None,
+                  persist_active_tool=False, tools=None, restore_events=None):
         from tests.conftest import MockConfig, MockPrinter, MockAFC
 
         afc = MockAFC()
@@ -185,10 +186,13 @@ class TestPrepRestoreFilamentInfo:
         prep._rename_macros = MagicMock()
         prep._td1_prep = MagicMock()
 
-        (tmp_path / "vars.unit").write_text(json.dumps({"unit1": {"lane1": lane_vars}}))
+        saved_vars = {"unit1": {"lane1": lane_vars}}
+        if system_vars is not None:
+            saved_vars["system"] = system_vars
+        (tmp_path / "vars.unit").write_text(json.dumps(saved_vars))
         afc.VarFile = str(tmp_path / "vars")
         afc.spoolman = spoolman
-        afc.tools = {}
+        afc.tools = tools if tools is not None else {}
         afc.buffers = {}
         afc.snapmaker_printer = snapmaker_printer
         afc.current = "lane1"
@@ -214,6 +218,11 @@ class TestPrepRestoreFilamentInfo:
         # Fixed rather than left as a bare MagicMock, so the "Prepping lanes" and logo
         # log messages are deterministic and assertable by tests that check the exact
         # message list.
+        unit.persist_active_tool = persist_active_tool
+        if restore_events is not None:
+            unit.restore_mounted_tool.side_effect = (
+                lambda name: restore_events.append("restore"))
+        unit.name = "unit1"
         unit.type = "Box_Turtle"
         unit.logo = "<logo>"
         lane = MagicMock()
