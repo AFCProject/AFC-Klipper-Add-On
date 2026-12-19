@@ -1539,22 +1539,59 @@ class TestAdoptDetectedTool:
         assert tool.fan_tool is None
         assert tool.pending_fan_speed == 0.5
 
-    def test_nothing_detected_changes_nothing(self):
+    def test_nothing_detected_and_nothing_active_changes_nothing(self):
         tool, ext = self._setup()
+        tool.detected_tool = None
+        tool._set_active_tool = MagicMock()
+        tool._adopt_detected_tool()
+        tool._set_active_tool.assert_not_called()
+        assert tool.active_tool is None
+        assert tool.transform.tool is None
+        tool.gcode_move.reset_last_position.assert_not_called()
+
+    def test_nothing_detected_clears_the_active_tool(self):
+        tool, ext = self._setup()
+        tool.active_tool = ext
+        tool.transform.tool = ext
+        tool.fan_tool = ext
         tool.detected_tool = None
         tool._adopt_detected_tool()
         assert tool.active_tool is None
         assert tool.transform.tool is None
+        tool.gcode_move.reset_last_position.assert_called_once_with()
 
-    def test_active_tool_is_never_replaced(self):
+    def test_clearing_the_active_tool_keeps_the_fan_state(self):
+        tool, ext = self._setup()
+        tool.active_tool = ext
+        tool.fan_tool = ext
+        tool.pending_fan_speed = 0.5
+        tool.detected_tool = None
+        tool._adopt_detected_tool()
+        assert tool.fan_tool is ext
+        assert tool.pending_fan_speed == 0.5
+
+    def test_active_tool_follows_a_different_detected_tool(self):
         tool, ext = self._setup()
         other = _make_native_tool(tool, "e0", "extruder", 0)
         tool.active_tool = other
         tool.transform.tool = other
         tool._adopt_detected_tool()
-        assert tool.active_tool is other
-        assert tool.transform.tool is other
+        assert tool.active_tool is ext
+        assert tool.transform.tool is ext
+        assert tool.fan_tool is ext
+        tool.gcode_move.reset_last_position.assert_called_once_with()
+
+    def test_already_active_detected_tool_changes_nothing(self):
+        tool, ext = self._setup()
+        tool.active_tool = ext
+        tool.transform.tool = ext
+        tool.pending_fan_speed = 0.5
+        tool._set_active_tool = MagicMock()
+        tool._adopt_detected_tool()
+        tool._set_active_tool.assert_not_called()
         assert tool.fan_tool is None
+        assert tool.pending_fan_speed == 0.5
+        tool.gcode_move.reset_last_position.assert_not_called()
 
     def test_not_adopted_while_swapping(self):
         tool, ext = self._setup()
@@ -1562,6 +1599,16 @@ class TestAdoptDetectedTool:
         tool._adopt_detected_tool()
         assert tool.active_tool is None
         assert tool.transform.tool is None
+
+    def test_active_tool_kept_while_swapping_even_if_nothing_detected(self):
+        tool, ext = self._setup()
+        tool.active_tool = ext
+        tool.transform.tool = ext
+        tool.detected_tool = None
+        tool.swapping = True
+        tool._adopt_detected_tool()
+        assert tool.active_tool is ext
+        assert tool.transform.tool is ext
 
     def test_adoption_goes_through_set_active_tool(self):
         tool, ext = self._setup()
@@ -1587,18 +1634,31 @@ class TestNoteDetectChange:
         assert tool.active_tool is ext
         assert tool.transform.tool is ext
 
-    def test_pin_bounce_does_not_change_the_active_tool(self):
+    def test_active_tool_follows_the_pins(self):
         tool = _make_toolchanger()
         ext = _make_native_tool(tool, detect_state=DETECT_PRESENT)
         tool.note_detect_change(1.0)
         ext.detect_state = DETECT_ABSENT
         tool.note_detect_change(2.0)
         assert tool.detected_tool is None
-        assert tool.active_tool is ext
-        assert tool.transform.tool is ext
+        assert tool.active_tool is None
+        assert tool.transform.tool is None
         ext.detect_state = DETECT_PRESENT
         tool.note_detect_change(3.0)
         assert tool.active_tool is ext
+        assert tool.transform.tool is ext
+
+    def test_tool_that_starts_present_is_cleared_when_pins_report_absent(self):
+        """Pins start as present, so the first tool is adopted at ready until Klipper reports
+        the real value."""
+        tool = _make_toolchanger()
+        ext = _make_native_tool(tool, detect_state=DETECT_PRESENT)
+        tool.handle_ready()
+        assert tool.active_tool is ext
+        ext.detect_state = DETECT_ABSENT
+        tool.note_detect_change(5.0)
+        assert tool.active_tool is None
+        assert tool.transform.tool is None
 
     def test_startup_pins_report_after_ready(self):
         """Klipper reports pins only after they change from 0, shortly after ready. At ready

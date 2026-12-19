@@ -233,18 +233,19 @@ class AfcToolchanger(afcUnit):
 
     def _adopt_detected_tool(self) -> None:
         """
-        Makes the detected tool the active one when no tool is active, so its offsets and fan
-        apply. Pins only report after startup and never while a swap is running, and an
-        active tool is only changed by a swap so a bouncing pin can't move the offsets.
+        Makes the active tool follow the detected tool, including none, so its offsets and fan
+        apply. Detection pins start as present and are corrected after startup, so a tool that
+        is not mounted must be cleared again. A running swap sets the active tool itself.
         """
         tool = self.detected_tool
         if (self.swapping
-            or self.active_tool is not None
-            or tool is None):
+            or tool is self.active_tool):
             return
         self._set_active_tool(tool)
         self.transform.tool = tool
-        if tool.fan_name:
+        self.gcode_move.reset_last_position()
+        if (tool is not None
+            and tool.fan_name):
             self.fan_tool = tool
             self.pending_fan_speed = None
 
