@@ -59,6 +59,97 @@ DETECT_UNAVAILABLE = "unavailable"
 DETECT_ABSENT = "absent"
 DETECT_PRESENT = "mounted"
 
+# Built-in pickup and dropoff gcode of an ATC unit, used when neither the tool nor the unit sets
+# its own. They read the params of klipper-toolchanger dock macros, speeds are in mm/min. Paths
+# are lists of moves relative to the park position, with an optional speed factor `f` and a
+# `verify` flag that checks the sensor at that point. A pickup expects the tool mounted and a
+# dropoff expects no tool.
+ATC_DROPOFF_GCODE = r"""
+{% set needed = ['params_park_x', 'params_park_y', 'params_park_z', 'params_safe_y',
+                 'params_fast_speed', 'params_path_speed', 'params_dropoff_path'] %}
+{% for opt in needed %}
+  {% if tool.get(opt) is none %}
+    {action_raise_error("Dropoff of " ~ tool.name ~ ": " ~ opt ~ " is not set")}
+  {% endif %}
+{% endfor %}
+{% set x = tool.params_park_x | float %}
+{% set y = tool.params_park_y | float %}
+{% set z = tool.params_park_z | float %}
+{% set safe_y = tool.params_safe_y | float %}
+{% set fast = tool.params_fast_speed | float %}
+{% set path_speed = tool.params_path_speed | float %}
+{% set path = tool.params_dropoff_path %}
+{% set rnd = tool.get('params_round_distance') | default(0, true) | float %}
+{% set max_z = printer.toolhead.axis_maximum.z | float %}
+{% set cur_z = printer.toolhead.position[2] | float %}
+{% set steps = [{'y': safe_y}, {'x': x + path[0].get('x', 0) | float},
+                {'z': z + path[0].get('z', 0) | float},
+                {'y': y + path[0].get('y', 0) | float}] %}
+AFC_LOG MSG="Dropoff {tool.name}: start"
+G90
+G0 Z{[cur_z + 1.0, max_z] | min} F{fast}
+{% for st in steps %}
+  {% if rnd > 0 %}
+    ROUNDED_G0{% for axis in ['x', 'y', 'z'] if axis in st %} {axis | upper}={st[axis]}{% endfor %} F={fast} D={0 if loop.last else rnd}
+  {% else %}
+    G0{% for axis in ['x', 'y', 'z'] if axis in st %} {axis | upper}{st[axis]}{% endfor %} F{fast}
+  {% endif %}
+{% endfor %}
+{% for pos in path %}
+  G0{% if 'x' in pos %} X{x + pos['x'] | float}{% endif %}{% if 'y' in pos %} Y{y + pos['y'] | float}{% endif %}{% if 'z' in pos %} Z{z + pos['z'] | float}{% endif %} F{path_speed * pos.get('f', 1.0) | float}
+  {% if 'verify' in pos %}
+    AFC_VERIFY_TOOL_DETECTED EXTRUDER=none
+  {% endif %}
+{% endfor %}
+AFC_VERIFY_TOOL_DETECTED EXTRUDER=none
+AFC_LOG MSG="Dropoff {tool.name}: done"
+{% if pickup_tool is none %}
+  G0 Y{safe_y} F{fast}
+{% endif %}
+"""
+
+ATC_PICKUP_GCODE = r"""
+{% set needed = ['params_park_x', 'params_park_y', 'params_park_z', 'params_safe_y',
+                 'params_fast_speed', 'params_path_speed', 'params_pickup_path'] %}
+{% for opt in needed %}
+  {% if tool.get(opt) is none %}
+    {action_raise_error("Pickup of " ~ tool.name ~ ": " ~ opt ~ " is not set")}
+  {% endif %}
+{% endfor %}
+{% set x = tool.params_park_x | float %}
+{% set y = tool.params_park_y | float %}
+{% set z = tool.params_park_z | float %}
+{% set safe_y = tool.params_safe_y | float %}
+{% set close_y = tool.get('params_close_y') | default(safe_y, true) | float %}
+{% set fast = tool.params_fast_speed | float %}
+{% set path_speed = tool.params_path_speed | float %}
+{% set path = tool.params_pickup_path %}
+{% set rnd = tool.get('params_round_distance') | default(0, true) | float %}
+{% set steps = [{'y': close_y},
+                {'x': x + path[0].get('x', 0) | float, 'z': z + path[0].get('z', 0) | float},
+                {'y': y + path[0].get('y', 0) | float}] %}
+AFC_LOG MSG="Pickup {tool.name}: start"
+G90
+{% for st in steps %}
+  {% if rnd > 0 %}
+    ROUNDED_G0{% for axis in ['x', 'y', 'z'] if axis in st %} {axis | upper}={st[axis]}{% endfor %} F={fast} D={0 if loop.last else rnd}
+  {% else %}
+    G0{% for axis in ['x', 'y', 'z'] if axis in st %} {axis | upper}{st[axis]}{% endfor %} F{fast}
+  {% endif %}
+{% endfor %}
+{% for pos in path %}
+  G0{% if 'x' in pos %} X{x + pos['x'] | float}{% endif %}{% if 'y' in pos %} Y{y + pos['y'] | float}{% endif %}{% if 'z' in pos %} Z{z + pos['z'] | float}{% endif %} F{path_speed * pos.get('f', 1.0) | float}
+  {% if 'verify' in pos %}
+    AFC_VERIFY_TOOL_DETECTED EXTRUDER={tool.extruder}
+  {% endif %}
+{% endfor %}
+G0 Y{safe_y} F{fast}
+AFC_LOG MSG="Pickup {tool.name}: done"
+"""
+
+# Built-in template text of an ATC unit by option name
+ATC_DEFAULT_TEMPLATES = {"pickup_gcode": ATC_PICKUP_GCODE, "dropoff_gcode": ATC_DROPOFF_GCODE}
+
 ERROR_STR = "Error trying to import {import_lib}, please rerun install-afc.sh script in your AFC-Klipper-Add-On directory then restart klipper\n\n{trace}"
 
 _NATURAL_SORT_RE = re.compile(r'(\d+)')
