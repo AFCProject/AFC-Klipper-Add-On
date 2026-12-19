@@ -30,8 +30,6 @@ if TYPE_CHECKING:
 DEFAULT_MOTOR_EXTRUDER = "extruder"
 # Seconds to wait for the detection pin to report after startup before restoring a saved tool
 PIN_REPORT_WAIT = 1.5
-# Seconds after a restore in which a report of no tool undoes it
-RESTORE_CONFIRM_WINDOW = 10.0
 
 
 class AfcAtc(AfcToolchanger):
@@ -58,8 +56,6 @@ class AfcAtc(AfcToolchanger):
         self.tool_mounted: bool = True
         # True once the pin has reported, a mounted tool never reports at startup
         self.pin_reported: bool = False
-        # Time the saved tool was restored, None once the active tool changed
-        self.restored_time: Optional[float] = None
         # Shows the detection pin as a filament sensor in the web gui, overrides the AFC value
         self.enable_sensors_in_gui: bool = config.getboolean("enable_sensors_in_gui",
                                                              self.afc.enable_sensors_in_gui)
@@ -94,14 +90,10 @@ class AfcAtc(AfcToolchanger):
             self.logger.info(f"{self.name} tool removed")
         if self.detect_sensor is not None:
             self.detect_sensor.runout_helper.note_filament_present(eventtime, self.tool_mounted)
-        if (not self.tool_mounted
-            and self.restored_time is not None
-            and eventtime - self.restored_time < RESTORE_CONFIRM_WINDOW):
-            self.logger.info(f"{self.name} sees no tool, clearing the restored tool")
-            self._set_active_tool(None)
-            self.transform.tool = None
-            self.afc.save_vars()
+        previous = self.active_tool
         self.note_detect_change(eventtime)
+        if self.active_tool is not previous:
+            self.afc.save_vars()
 
     def handle_ready(self) -> None:
         """
@@ -213,7 +205,6 @@ class AfcAtc(AfcToolchanger):
                                 "unit, it is not restored")
             return
         self._adopt_tool(tool)
-        self.restored_time = self.reactor.monotonic()
         self.logger.info(f"{self.name} restored saved tool {tool.name} as mounted")
 
     cmd_AFC_SET_ACTIVE_TOOL_help = "Tell AFC which tool is mounted on the toolhead"
@@ -280,7 +271,6 @@ class AfcAtc(AfcToolchanger):
         :param tool: Tool now mounted, None if no tool is mounted
         """
         super()._set_active_tool(tool)
-        self.restored_time = None
         if tool is not None:
             self.motor_stepper.sync_to_extruder(tool.th_extruder_name)
         self._update_detected_tool()

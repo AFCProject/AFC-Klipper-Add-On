@@ -204,8 +204,8 @@ class TestAfcAtcHandleDetect:
         unit.detect_sensor.runout_helper.note_filament_present.assert_called_once_with(4.5, True)
 
 
-class TestAfcAtcHandleDetectRestoredTool:
-    def _setup(self, restored_time=100.0):
+class TestAfcAtcHandleDetectActiveTool:
+    def _setup(self):
         unit = _make_atc(values={"detection_pin": PIN})
         _with_stepper(unit)
         exts = [_make_native_tool(unit, f"e{i}", "extruder" if i == 0 else f"extruder{i}", i)
@@ -213,43 +213,32 @@ class TestAfcAtcHandleDetectRestoredTool:
         for ext in exts:
             ext.fan_name = None
         unit.restore_mounted_tool("e1")
-        unit.restored_time = restored_time
         unit.logger.messages.clear()
         unit.afc.save_vars.reset_mock()
         return unit, exts
 
-    def test_a_report_of_no_tool_soon_after_a_restore_undoes_it(self):
+    def test_a_report_of_no_tool_clears_the_active_tool_and_saves(self):
         unit, exts = self._setup()
         unit._handle_detect(105.0, True)
         assert unit.active_tool is None
         assert unit.transform.tool is None
-        assert unit.restored_time is None
         unit.afc.save_vars.assert_called_once_with()
-        assert unit.logger.messages == [
-            ("info", "my_tc tool removed"),
-            ("info", "my_tc sees no tool, clearing the restored tool")]
-
-    def test_a_report_of_no_tool_after_the_window_keeps_the_tool(self):
-        unit, exts = self._setup()
-        unit._handle_detect(110.0, True)
-        assert unit.active_tool is exts[1]
-        unit.afc.save_vars.assert_not_called()
         assert unit.logger.messages == [("info", "my_tc tool removed")]
 
-    def test_a_report_of_a_mounted_tool_soon_after_a_restore_keeps_it(self):
+    def test_a_report_of_a_mounted_tool_keeps_it_without_saving(self):
         unit, exts = self._setup()
         unit._handle_detect(105.0, False)
         assert unit.active_tool is exts[1]
-        assert unit.restored_time == 100.0
         unit.afc.save_vars.assert_not_called()
         assert unit.logger.messages == [("info", "my_tc tool mounted")]
 
-    def test_a_report_of_no_tool_without_a_restore_keeps_the_tool(self):
-        unit, exts = self._setup(restored_time=None)
+    def test_a_report_of_no_tool_with_nothing_active_does_not_save(self):
+        unit, exts = self._setup()
+        unit._set_active_tool(None)
+        unit.afc.save_vars.reset_mock()
         unit._handle_detect(105.0, True)
-        assert unit.active_tool is exts[1]
+        assert unit.active_tool is None
         unit.afc.save_vars.assert_not_called()
-        assert unit.logger.messages == [("info", "my_tc tool removed")]
 
     def test_any_report_marks_the_pin_as_reported(self):
         unit = _make_atc(values={"detection_pin": PIN})
@@ -471,18 +460,6 @@ class TestAfcAtcSetActiveTool:
         assert unit.active_tool is None
         stepper.sync_to_extruder.assert_not_called()
 
-    def test_changing_the_active_tool_clears_the_restore_time(self):
-        unit, _, exts = self._setup(tools=2)
-        unit.restored_time = 50.0
-        unit._set_active_tool(exts[0])
-        assert unit.restored_time is None
-
-    def test_clearing_the_active_tool_clears_the_restore_time(self):
-        unit, _, exts = self._setup(tools=2)
-        unit.restored_time = 50.0
-        unit._set_active_tool(None)
-        assert unit.restored_time is None
-
     def test_the_detected_tool_follows_the_active_one(self):
         unit, _, exts = self._setup(tools=3)
         unit._set_active_tool(exts[2])
@@ -594,15 +571,9 @@ class TestAfcAtcRestoreMountedTool:
         unit.logger.messages.clear()
         unit.restore_mounted_tool("e1")
         assert unit.active_tool is None
-        assert unit.restored_time is None
         assert unit.logger.messages == [
             ("info", "my_tc tool removed"),
             ("info", "my_tc sees no tool mounted, forgetting saved tool e1")]
-
-    def test_the_restore_time_is_recorded(self):
-        unit, _, _ = self._setup()
-        unit.restore_mounted_tool("e1")
-        assert unit.restored_time == 100.0
 
     def test_a_mounted_saved_tool_becomes_active(self):
         unit, stepper, exts = self._setup()
