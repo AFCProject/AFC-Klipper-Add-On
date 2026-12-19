@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from extras.AFC_functions import afcFunction
     from extras.AFC_stepper import AFCExtruderStepper
     from extras.AFC_extruder import AFCExtruder
+    from extras.AFC_ktc import AfcKtc
     from extras.gcode_macro import PrinterGCodeMacro, TemplateWrapper
     from extras.gcode_move import GCodeMove
 
@@ -38,6 +39,9 @@ except: raise error(ERROR_STR.format(import_lib="AFC", trace=traceback.format_ex
 
 try: from extras.AFC_lane import AFCMoveWarning, SpeedMode, AssistActive
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
+
+# Either backend of a toolchanger unit
+AFCToolchangerUnit = Union["AfcToolchanger", "AfcKtc"]
 
 # Tool number used to order a lane without an extruder after every tool
 NO_TOOL_NUMBER = 9999
@@ -347,6 +351,18 @@ class AfcToolchanger(afcUnit):
                     break
         return tool
 
+    def _ensure_homed(self, gcmd: AFCGcmd) -> None:
+        """
+        Makes sure the printer is homed before a swap, homing and running `auto_level_macro`
+        when `auto_home` is set. Raises so a calling macro stops when that is not possible.
+
+        :param gcmd: command context the homing macros are run through
+        """
+        error_msg = "Please home printer before changing tools"
+        if not self.afc.function.check_homed(error_msg, gcmd=gcmd):
+            error_str = "Printer is not homed"
+            raise gcmd.error(error_str)
+
     cmd_AFC_SELECT_TOOL_help = "Select specified tool"
     cmd_AFC_SELECT_TOOL_options = {
         "TOOL": {"type": "string", "default": "extruder"}
@@ -371,6 +387,7 @@ class AfcToolchanger(afcUnit):
 
         if tool:
             if tool.tc_lane is not None:
+                self._ensure_homed(gcmd)
                 if not self.tool_swap(tool.tc_lane, gcmd=gcmd):
                     error_str = f"Tool change to {tool_key} failed"
                     raise gcmd.error(error_str)
@@ -396,6 +413,7 @@ class AfcToolchanger(afcUnit):
         AFC_UNSELECT_TOOL
         ```
         """
+        self._ensure_homed(gcmd)
         self._increase_unselect()
         current_extruder = self.afc.function.get_current_extruder_obj()
         self.afc.current_state = State.TOOL_DOCK
@@ -405,7 +423,10 @@ class AfcToolchanger(afcUnit):
             and current_extruder.custom_unselect):
             self.logger.info(f"Running custom unselect: {current_extruder.custom_unselect}")
             self.afc.run_script(f"{current_extruder.custom_unselect}", gcmd=gcmd)
+            self._track_tool(None, gcmd)
         elif not self._native_swap(None, gcmd):
+            if self.afc.current_state == State.TOOL_DOCK:
+                self.afc.current_state = State.IDLE
             if current_extruder:
                 current_extruder.status = State.IDLE
             error_str = "Unselecting the tool failed"
@@ -470,6 +491,9 @@ class AfcToolchanger(afcUnit):
 
         if not success:
             lane.extruder_obj.status = State.IDLE
+            # AFC_error leaves the error state in place, any other state is stale
+            if self.afc.current_state == State.TOOL_SWAP:
+                self.afc.current_state = State.IDLE
             return False
 
         self.afc.function.handle_activate_extruder(0, gcmd=gcmd)
@@ -502,9 +526,23 @@ class AfcToolchanger(afcUnit):
         self.afc.run_script(f"{lane.extruder_obj.custom_tool_swap}", gcmd=gcmd)
         # Switching toolhead extruders, this is mainly for setups with multiple extruders
         lane.activate_toolhead_extruder()
+        self._track_tool(lane.extruder_obj, gcmd)
         # Update the last_gcode_position to reflect the new base position after the tool swap.
         for i in range(0, 3):
             self.afc.last_gcode_position[i] += self.afc.gcode_move.base_position[i]
+
+    def _track_tool(self, tool: Optional[AFCExtruder], gcmd: AFCGcmd) -> None:
+        """
+        Follows a tool change done by a custom macro, so the unit's active tool, offsets and
+        fan match the tool the macro mounted.
+
+        :param tool: Tool now mounted, None if the macro docked the tool
+        :param gcmd: command context the fan commands are run through
+        """
+        self._set_active_tool(tool)
+        self.transform.tool = tool
+        self.gcode_move.reset_last_position()
+        self._transfer_fan(tool, gcmd)
 
     def _native_swap(self, lane: Optional[AFCLane], gcmd: AFCGcmd) -> bool:
         """
@@ -635,21 +673,25 @@ class AfcToolchanger(afcUnit):
         self.gcode.register_command("M106", self.cmd_M106, desc=self.cmd_M106_help)
         self.gcode.register_command("M107", self.cmd_M107, desc=self.cmd_M107_help)
 
-    def _tool_for_fan_command(self, gcmd: GCodeCommand) -> Optional[AFCExtruder]:
+    def _tool_for_fan_command(self, gcmd: GCodeCommand) -> Tuple[bool, Optional[AFCExtruder]]:
         """
-        Tool an M106/M107 command is for, the one numbered `P` or else the active tool.
+        Tool an M106/M107 command is for, the one numbered `P` or else the active tool. A `P`
+        without a tool of that number is ignored, since slicers also use `P` for auxiliary and
+        chamber fans and an error would stop the print.
 
         :param gcmd: M106/M107 command
-        :return Optional[AFCExtruder]: The tool, None when no tool is active
+        :return Tuple[bool, Optional[AFCExtruder]]: False if `P` has no tool, else True and the
+            tool, which is None when no tool is active
         """
         number = gcmd.get_int("P", None)
         if number is None:
-            return self.active_tool
+            return True, self.active_tool
         for tool in self._unit_tools():
             if tool.tool_number == number:
-                return tool
-        error_str = f"No tool with number {number} in [AFC_Toolchanger {self.name}]"
-        raise gcmd.error(error_str)
+                return True, tool
+        self.logger.warning(f"No tool with number {number} in [AFC_Toolchanger {self.name}], "
+                            f"ignoring {gcmd.get_command()} P{number}")
+        return False, None
 
     def _set_fan_speed(self, tool: Optional[AFCExtruder], speed: float,
                        gcmd: AFCGcmd) -> None:
@@ -708,7 +750,9 @@ class AfcToolchanger(afcUnit):
         M106 S128
         ```
         """
-        tool = self._tool_for_fan_command(gcmd)
+        found, tool = self._tool_for_fan_command(gcmd)
+        if not found:
+            return
         speed = gcmd.get_float('S', 255., minval=0.) / 255.
         self._set_fan_speed(tool, speed, gcmd)
 
@@ -729,7 +773,9 @@ class AfcToolchanger(afcUnit):
         M107
         ```
         """
-        tool = self._tool_for_fan_command(gcmd)
+        found, tool = self._tool_for_fan_command(gcmd)
+        if not found:
+            return
         self._set_fan_speed(tool, 0.0, gcmd)
 
     cmd_AFC_VERIFY_TOOL_DETECTED_help = "Check that the expected tool is mounted"

@@ -546,11 +546,10 @@ class TestCancelTempWait:
         assert ext.load_active is False
         assert ext.current_move_distance == 0
 
-    def test_the_captured_temperature_is_restored_and_cleared(self):
+    def test_the_captured_temperature_is_cleared_and_not_restored(self):
         ext = self._make(72.0, loaded_before=False)
         ext.temp_check_cb(0.0)
-        ext.afc.restore_toolhead_temp.assert_called_once_with(temp_state={"temp": 200},
-                                                              async_restore=True)
+        ext.afc.restore_toolhead_temp.assert_not_called()
         assert ext._captured_toolhead_temp is None
         ext.afc.save_vars.assert_called_once_with()
 

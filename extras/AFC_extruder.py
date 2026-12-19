@@ -29,8 +29,7 @@ if TYPE_CHECKING:
     from toolhead import ToolHead
     from extras.heaters import Heater
     from extras.AFC import afc
-    from extras.AFC_Toolchanger import AfcToolchanger
-    from extras.AFC_ktc import AfcKtc
+    from extras.AFC_Toolchanger import AFCToolchangerUnit
     from extras.AFC_functions import afcFunction
     from extras.AFC_utils import AFC_moonraker
     from extras.AFC_lane import AFCLane
@@ -298,7 +297,7 @@ class AFCExtruder:
                 raise error(f"{self.fullname} have overlapping led index(s) {list(led_index_intersection)}. Please fix and restart.")
 
         self.tc_unit_name: Optional[str] = config.get("toolchanger_unit", None)
-        self.tc_unit_obj: Optional[Union[AfcToolchanger, AfcKtc]] = None
+        self.tc_unit_obj: Optional[AFCToolchangerUnit] = None
         self.tc_lane: Optional[AFCLane|None]            = None
         # klipper-toolchanger tool of this extruder, only used with `backend: ktc`
         self.tool: Optional[str]        = config.get('tool', None)
@@ -1158,6 +1157,7 @@ class AFCExtruder:
         """
         Cancels a load or unload that is waiting for the hotend after its heater was turned off.
         The lane and the virtual sensor go back to the state from before the sequence started.
+        The captured temperature is dropped and not restored, so the heater stays off.
 
         :param gcmd: command context the lane state changes are run through
         """
@@ -1170,8 +1170,6 @@ class AFCExtruder:
         if self.tool_start == "virtual":
             tc_lane._load_state = tc_lane.prep_state = loaded_before
         tc_lane.status = AFCLaneState.TOOLED if loaded_before else AFCLaneState.NONE
-        captured_temp = cast(dict, self._captured_toolhead_temp)
-        self.afc.restore_toolhead_temp(temp_state=captured_temp, async_restore=True)
         self._captured_toolhead_temp = None
         self.current_move_distance = 0
         self.afc.save_vars()

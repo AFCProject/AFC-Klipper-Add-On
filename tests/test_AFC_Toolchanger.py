@@ -336,6 +336,28 @@ class TestcmdAFCSelectTool:
             tool.cmd_AFC_SELECT_TOOL(gcmd)
         gcmd.error.assert_called_once_with("Tool change to extruder failed")
 
+    def test_not_homed_stops_before_swapping(self):
+        tool = _make_toolchanger()
+        tool.tool_swap = MagicMock(return_value=True)
+        tool.afc.function.check_homed.return_value = False
+        _make_extruder_for_toolchanger(tool)
+        gcmd = _build_gcmd({"TOOL": "extruder"})
+        with pytest.raises(Exception):
+            tool.cmd_AFC_SELECT_TOOL(gcmd)
+        tool.afc.function.check_homed.assert_called_once_with(
+            "Please home printer before changing tools", gcmd=gcmd)
+        gcmd.error.assert_called_once_with("Printer is not homed")
+        tool.tool_swap.assert_not_called()
+
+    def test_homed_printer_swaps(self):
+        tool = _make_toolchanger()
+        tool.tool_swap = MagicMock(return_value=True)
+        tool.afc.function.check_homed.return_value = True
+        extruder = _make_extruder_for_toolchanger(tool)
+        gcmd = _build_gcmd({"TOOL": "extruder"})
+        tool.cmd_AFC_SELECT_TOOL(gcmd)
+        tool.tool_swap.assert_called_once_with(extruder.tc_lane, gcmd=gcmd)
+
     def test_successful_swap_does_not_raise(self):
         tool = _make_toolchanger()
         tool.tool_swap = MagicMock(return_value=True)
@@ -574,6 +596,49 @@ class TestCmdAFCUnselectTool:
         tool.afc.function.handle_activate_extruder.assert_not_called()
         tool.afc.spool.set_active_spool.assert_not_called()
         lane_obj.unit_obj.lane_tool_loaded_idle.assert_not_called()
+
+    def test_failed_dock_without_error_state_returns_to_idle(self):
+        tool = _make_toolchanger_for_unselect(current_extruder=None)
+        tool._native_swap = MagicMock(return_value=False)
+        with pytest.raises(Exception):
+            tool.cmd_AFC_UNSELECT_TOOL(_build_gcmd())
+        assert tool.afc.current_state == State.IDLE
+
+    def test_failed_dock_keeps_error_state(self):
+        tool = _make_toolchanger_for_unselect(current_extruder=None)
+
+        def _fail(*_a):
+            tool.afc.current_state = State.ERROR
+            return False
+
+        tool._native_swap = MagicMock(side_effect=_fail)
+        with pytest.raises(Exception):
+            tool.cmd_AFC_UNSELECT_TOOL(_build_gcmd())
+        assert tool.afc.current_state == State.ERROR
+
+    def test_not_homed_stops_before_docking(self):
+        tool = _make_toolchanger_for_unselect(current_extruder=None)
+        tool.afc.function.check_homed.return_value = False
+        tool._native_swap = MagicMock(return_value=True)
+        gcmd = _build_gcmd()
+        with pytest.raises(Exception):
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        tool.afc.function.check_homed.assert_called_once_with(
+            "Please home printer before changing tools", gcmd=gcmd)
+        gcmd.error.assert_called_once_with("Printer is not homed")
+        tool._native_swap.assert_not_called()
+        assert tool.afc.current_state != State.TOOL_DOCK
+
+    def test_custom_unselect_clears_the_active_tool(self):
+        extruder = _make_extruder_obj()
+        extruder.custom_unselect = "MY_CUSTOM_UNSELECT"
+        tool = _make_toolchanger_for_unselect(current_extruder=extruder)
+        mounted = _make_native_tool(tool)
+        tool.active_tool = mounted
+        tool.transform.tool = mounted
+        tool.cmd_AFC_UNSELECT_TOOL(_build_gcmd())
+        assert tool.active_tool is None
+        assert tool.transform.tool is None
 
     def test_failed_dock_without_current_extruder_still_stops(self):
         tool = _make_toolchanger_for_unselect(current_extruder=None)
@@ -851,6 +916,12 @@ class TestToolSwap:
         assert current_extruder.status == State.IDLE
         assert tool.afc.current_state == State.ERROR
 
+    def test_failed_swap_without_error_state_returns_to_idle(self):
+        tool = _make_toolchanger_for_tool_swap()
+        tool._native_swap.return_value = False
+        tool.tool_swap(_make_lane_for_tool_swap(), gcmd=_build_gcmd())
+        assert tool.afc.current_state == State.IDLE
+
     def test_average_tool_swap_time_called_when_set(self):
         """Covers the `self.afc.afc_stats.average_tool_swap_time` truthy branch."""
         tool = _make_toolchanger_for_tool_swap()
@@ -994,6 +1065,17 @@ class TestCustomSwap:
         assert seen["during"] == [9.0, 18.0, 2.0, 100.0]
         assert tool.afc.last_gcode_position == [10.5, 20.5, 5.5, 100.0]
 
+    def test_tracks_the_tool_the_macro_mounted(self):
+        tool = _make_toolchanger_for_tool_swap()
+        previous = _make_native_tool(tool, "e0", "extruder", 0)
+        tool.active_tool = previous
+        tool.transform.tool = previous
+        lane = _make_lane_for_tool_swap()
+        lane.extruder_obj.custom_tool_swap = "MY_CUSTOM_SWAP"
+        tool._custom_swap(lane, _build_gcmd())
+        assert tool.active_tool is lane.extruder_obj
+        assert tool.transform.tool is lane.extruder_obj
+
     def test_logs_macro_name(self):
         tool = _make_toolchanger_for_tool_swap()
         lane = _make_lane_for_tool_swap()
@@ -1002,6 +1084,47 @@ class TestCustomSwap:
         tool._custom_swap(lane, _build_gcmd())
 
         assert tool.logger.messages == [("info", "Running custom select: MY_CUSTOM_SWAP")]
+
+
+class TestEnsureHomed:
+    def test_homed_printer_does_not_raise(self):
+        tool = _make_toolchanger()
+        tool.afc.function.check_homed.return_value = True
+        gcmd = _build_gcmd()
+        tool._ensure_homed(gcmd)
+        tool.afc.function.check_homed.assert_called_once_with(
+            "Please home printer before changing tools", gcmd=gcmd)
+        gcmd.error.assert_not_called()
+
+    def test_printer_that_cannot_be_homed_raises(self):
+        tool = _make_toolchanger()
+        tool.afc.function.check_homed.return_value = False
+        gcmd = _build_gcmd()
+        with pytest.raises(Exception):
+            tool._ensure_homed(gcmd)
+        gcmd.error.assert_called_once_with("Printer is not homed")
+
+
+class TestTrackTool:
+    def test_follows_the_tool_a_custom_macro_mounted(self):
+        tool = _make_toolchanger()
+        new = _make_native_tool(tool, "e1", "extruder1", 1, (1.0, 2.0, 3.0))
+        tool._transfer_fan = MagicMock()
+        gcmd = _build_gcmd()
+        tool._track_tool(new, gcmd)
+        assert tool.active_tool is new
+        assert tool.transform.tool is new
+        tool.gcode_move.reset_last_position.assert_called_once_with()
+        tool._transfer_fan.assert_called_once_with(new, gcmd)
+
+    def test_none_clears_the_active_tool(self):
+        tool = _make_toolchanger()
+        old = _make_native_tool(tool)
+        tool.active_tool = old
+        tool.transform.tool = old
+        tool._track_tool(None, _build_gcmd())
+        assert tool.active_tool is None
+        assert tool.transform.tool is None
 
 
 # native toolchanger helpers
@@ -2157,31 +2280,32 @@ class TestToolForFanCommand:
     def test_defaults_to_active_tool(self):
         tool = _make_toolchanger()
         tool.active_tool = _make_fan_tool(tool)
-        assert tool._tool_for_fan_command(_build_gcmd()) is tool.active_tool
+        assert tool._tool_for_fan_command(_build_gcmd()) == (True, tool.active_tool)
 
     def test_no_active_tool_gives_none(self):
-        assert _make_toolchanger()._tool_for_fan_command(_build_gcmd()) is None
+        assert _make_toolchanger()._tool_for_fan_command(_build_gcmd()) == (True, None)
 
     def test_p_selects_tool_by_extruder_number(self):
         tool = _make_toolchanger()
         _make_fan_tool(tool, "e0", "extruder", 0)
         wanted = _make_fan_tool(tool, "e2", "extruder2", 2, "T2_partfan")
         tool.active_tool = tool.afc.tools["extruder"]
-        assert tool._tool_for_fan_command(_build_gcmd({"P": 2})) is wanted
+        assert tool._tool_for_fan_command(_build_gcmd({"P": 2})) == (True, wanted)
 
     def test_p_zero_is_a_tool_number_not_unset(self):
         tool = _make_toolchanger()
         first = _make_fan_tool(tool, "e0", "extruder", 0)
         tool.active_tool = _make_fan_tool(tool, "e1", "extruder1", 1, "T1_partfan")
-        assert tool._tool_for_fan_command(_build_gcmd({"P": 0})) is first
+        assert tool._tool_for_fan_command(_build_gcmd({"P": 0})) == (True, first)
 
-    def test_unknown_tool_number_raises(self):
+    def test_unknown_tool_number_is_ignored_with_a_warning(self):
         tool = _make_toolchanger()
         _make_fan_tool(tool)
-        gcmd = _build_gcmd({"P": 5})
-        with pytest.raises(Exception):
-            tool._tool_for_fan_command(gcmd)
-        gcmd.error.assert_called_once_with("No tool with number 5 in [AFC_Toolchanger my_tc]")
+        gcmd = _build_gcmd({"P": 5}, commandline="M106 P5")
+        gcmd._command = "M106"
+        assert tool._tool_for_fan_command(gcmd) == (False, None)
+        assert tool.logger.messages == [
+            ("warning", "No tool with number 5 in [AFC_Toolchanger my_tc], ignoring M106 P5")]
 
 
 class TestSetFanSpeed:
@@ -2304,6 +2428,14 @@ class TestCmdM106:
         tool.cmd_M106(_build_gcmd({"S": 255, "P": 1}))
         assert _scripts(tool) == ["SET_FAN_SPEED FAN=T1_partfan SPEED=1.0"]
 
+    def test_unknown_p_is_ignored(self):
+        tool = _make_toolchanger()
+        tool.active_tool = _make_fan_tool(tool, fan_name="T0_partfan")
+        tool.pending_fan_speed = 0.3
+        tool.cmd_M106(_build_gcmd({"S": 255, "P": 2}))
+        assert _scripts(tool) == []
+        assert tool.pending_fan_speed == 0.3
+
     def test_without_active_tool_speed_waits_for_next_tool(self):
         tool = _make_toolchanger()
         tool.cmd_M106(_build_gcmd({"S": 102}))
@@ -2324,6 +2456,14 @@ class TestCmdM107:
         _make_fan_tool(tool, "e1", "extruder1", 1, "T1_partfan")
         tool.cmd_M107(_build_gcmd({"P": 1}))
         assert _scripts(tool) == ["SET_FAN_SPEED FAN=T1_partfan SPEED=0.0"]
+
+    def test_unknown_p_is_ignored(self):
+        tool = _make_toolchanger()
+        tool.active_tool = _make_fan_tool(tool, fan_name="T0_partfan")
+        tool.pending_fan_speed = 0.3
+        tool.cmd_M107(_build_gcmd({"P": 3}))
+        assert _scripts(tool) == []
+        assert tool.pending_fan_speed == 0.3
 
     def test_without_active_tool_clears_to_pending_zero(self):
         tool = _make_toolchanger()
