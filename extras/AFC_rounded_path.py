@@ -153,7 +153,7 @@ class RoundedPath:
         :param config: Config section the `resolution` option is read from
         """
         self.printer = config.get_printer()
-        self.mm_per_arc_segment: float = config.getfloat('resolution', 1., above=0.0)
+        self.mm_per_arc_segment: float = config.getfloat('resolution', 0.2, above=0.0)
 
         self.gcode_move = self.printer.load_object(config, 'gcode_move')
         self.gcode = self.printer.lookup_object('gcode')

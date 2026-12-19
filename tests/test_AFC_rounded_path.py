@@ -126,7 +126,7 @@ class TestBezierCurve:
 
 class TestRoundedPathInit:
     def test_default_resolution(self):
-        assert _make_rounded_path().mm_per_arc_segment == 1.0
+        assert _make_rounded_path().mm_per_arc_segment == 0.2
 
     def test_configured_resolution(self):
         assert _make_rounded_path({"resolution": 0.25}).mm_per_arc_segment == 0.25
@@ -480,7 +480,7 @@ class TestArc:
         assert rp.emitted == [{"X": 10, "Y": 0, "Z": 0}]
 
     def test_emits_bezier_points_between_edge_offsets(self):
-        rp = _make_rounded_path()
+        rp = _make_rounded_path({"resolution": 1.0})
         rp._arc(self._corner(rp, 2.0, f=900), _pt(0, 0), _pt(10, 10))
         points = [(m["X"], m["Y"]) for m in rp.emitted]
         assert points == pytest.approx([(8, 0), (82 / 9, 2 / 9), (88 / 9, 8 / 9), (10, 2)])
