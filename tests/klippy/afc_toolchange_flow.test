@@ -1,0 +1,39 @@
+# AFC TOOL_LOAD/TOOL_UNLOAD integration test.
+#
+# Drives a real toolchange sequence against a two-lane BoxTurtle unit,
+# exercising TOOL_LOAD/TOOL_UNLOAD and what they call into (system_Test,
+# move_to_hub, calibrate_lane, eject_lane) end to end.
+#
+# No sensors are physically triggered here, so TOOL_LOAD/TOOL_UNLOAD fail
+# their "lane not ready" pre-flight check cleanly rather than completing a
+# full load -- still useful, since it exercises check_homed,
+# verify_macro_positions, check_absolute_mode, and the AFC_error/gcmd path.
+# EXPECT_LOG/ASSERT confirm that rejection and the unchanged lane_loaded
+# state, rather than relying on klippy's exit code alone.
+#
+# Prerequisites:
+#   - tests/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_toolchange_flow.cfg
+
+AFC_CLEAR_MESSAGE
+
+G28
+
+TOOL_LOAD LANE=lane1
+EXPECT_LOG lane1 Current lane not loaded, LOAD TRIGGER NOT TRIGGERED
+ASSERT TEST="{ printer['AFC_extruder extruder'].lane_loaded == none }"
+
+CALIBRATE_AFC BOWDEN=lane1
+
+# Point the next-lane lookup at a lane that doesn't exist, so TOOL_UNLOAD
+# hits a real unload refusal instead of silently no-op'ing (nothing is
+# loaded, so self.current is none and the unload block would otherwise
+# never run at all).
+SET_ATTR OBJECT=AFC ATTR=next_lane_load VALUE="'bogus_lane'"
+
+TOOL_UNLOAD LANE=lane1
+EXPECT_LOG Lane 'bogus_lane' not found in AFC lane mapping during unload operation.
+ASSERT TEST="{ printer['AFC_extruder extruder'].lane_loaded == none }"

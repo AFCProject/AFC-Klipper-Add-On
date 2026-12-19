@@ -60,7 +60,7 @@ except: raise error(ERROR_STR.format(import_lib="AFC_utils", trace=traceback.for
 try: from extras.AFC_stats import AFCStats
 except: raise error(ERROR_STR.format(import_lib="AFC_stats", trace=traceback.format_exc()))
 
-AFC_VERSION="1.3.0"
+AFC_VERSION="1.3.1"
 
 # Class for holding different states so its clear what all valid states are
 class State(str, Enum):
@@ -276,6 +276,13 @@ class afc:
         self.homing_enabled         = config.getboolean("homing_enabled", True)
         self.load_then_home_var     = config.getboolean("load_then_home", True)
         self.load_undershoot        = config.getfloat("load_undershoot", 20)
+        # Settle time to allow a buffer's async advance/trailing sensor state to catch
+        # up to an already-confirmed homing trigger on the same pin before re-checking it.
+        self.pre_sensor_settle_dwell = config.getfloat("pre_sensor_settle_dwell", 0.25)
+        # Distance/attempts to nudge filament forward if the pre extruder gear toolhead
+        # sensor still isn't triggered after the settle dwell.
+        self.pre_sensor_nudge_dist      = config.getfloat("pre_sensor_nudge_dist", 5)
+        self.pre_sensor_nudge_attempts  = config.getint("pre_sensor_nudge_attempts", 3, minval=0)
 
         self.tool_max_unload_attempts= config.getint('tool_max_unload_attempts', 4, minval=0) # Max number of attempts to unload filament from toolhead when using buffer as ramming sensor
         self.tool_max_load_checks   = config.getint('tool_max_load_checks', 4)      # Max number of attempts to check to make sure filament is loaded into toolhead extruder when using buffer as ramming sensor
@@ -1935,6 +1942,54 @@ class afc:
         self.afcDeltaTime.log_with_time("Filament loaded to post-sensor")
         return True
 
+    def _confirm_pre_sensor_after_homed_move(self, cur_lane: AFCLane, homed: bool, *,
+                                             gcmd: AFCGcmd) -> bool:
+        """
+        Checks whether a lane's pre extruder gear toolhead sensor is triggered, giving a
+        just-confirmed homing move's sensor state time to catch up and nudging the lane
+        forward if it still hasn't.
+
+        A homing move's endstop and a buffer's advance/trailing sensor state are reported
+        through separate MCU polling paths, so the sensor can briefly lag behind an
+        already-confirmed homing trigger. Only waits and nudges when `homed` is True and
+        homing to the toolhead is enabled, otherwise just reports the sensor's current state.
+
+        :param cur_lane: lane whose pre extruder gear toolhead sensor is being confirmed
+        :param homed: whether the most recent move to the toolhead/buffer endstop reported a trigger
+        :param gcmd: command context the nudge move is run through, if lane selection fails
+        :return bool: True once the pre extruder gear toolhead sensor reports triggered
+        """
+        if cur_lane.get_toolhead_pre_sensor_state():
+            return True
+        if not (homed
+                and self.homing_enabled
+                and self.home_to_tool):
+            return False
+
+        self.reactor.pause(self.reactor.monotonic() + self.pre_sensor_settle_dwell)
+        if cur_lane.get_toolhead_pre_sensor_state():
+            self.logger.debug(f"Lane {cur_lane.name}: pre extruder gear toolhead sensor confirmed "
+                              "after settle dwell.")
+            return True
+
+        for attempt in range(1, self.pre_sensor_nudge_attempts + 1):
+            cur_lane.move_to(self.pre_sensor_nudge_dist, SpeedMode.SHORT, use_homing=False,
+                             gcmd=gcmd)
+            self.reactor.pause(self.reactor.monotonic() + self.pre_sensor_settle_dwell)
+            if cur_lane.get_toolhead_pre_sensor_state():
+                self.logger.debug(
+                    f"Lane {cur_lane.name}: pre extruder gear toolhead sensor triggered "
+                    f"after nudging filament forward {attempt} time(s), endstop trigger "
+                    "alone was not enough."
+                )
+                return True
+
+        self.logger.debug(
+            f"Lane {cur_lane.name}: pre extruder gear toolhead sensor still not triggered "
+            f"after settle dwell and {self.pre_sensor_nudge_attempts} nudge attempt(s)."
+        )
+        return False
+
     def load_sequence(self, cur_lane: AFCLane, cur_hub: afc_hub,
                       cur_extruder: AFCExtruder, load_to_gears: bool=False, *,
                       gcmd: AFCGcmd) -> bool:
@@ -1992,6 +2047,10 @@ class afc:
                 and getattr(cur_lane.hub_obj, "use_dist_hub", False)):
                 use_direct_dist = True
 
+            # Tracks whether the most recent move that homed to the toolhead/buffer
+            # endstop reported a trigger
+            homed = False
+
             # Move filament to the hub if it's not already loaded there.
             if (not cur_lane.loaded_to_hub
                 or cur_lane.is_direct_hub()):
@@ -2002,9 +2061,9 @@ class afc:
 
                 if cur_lane.is_direct_hub():
                     home_endstop= cur_lane.get_toolhead_endstop()
-                    _, _, warn = cur_lane.unit_obj.load_then_home(cur_lane, dist_to_hub,
-                                                                  AssistActive.DYNAMIC,
-                                                                  home_endstop, gcmd=gcmd)
+                    homed, _, warn = cur_lane.unit_obj.load_then_home(cur_lane, dist_to_hub,
+                                                                      AssistActive.DYNAMIC,
+                                                                      home_endstop, gcmd=gcmd)
                 else:
                     _, _, warn = cur_lane.unit_obj.move_to_hub(cur_lane, dist_to_hub,
                                                                MoveDirection.POS,
@@ -2050,11 +2109,11 @@ class afc:
             # Move filament towards the toolhead.
             if not cur_lane.is_direct_hub():
                 distance = cur_lane.dist_hub if use_direct_dist else cur_hub.afc_bowden_length
-                _, _, warn = cur_lane.unit_obj.load_then_home(cur_lane,
-                                                              distance,
-                                                              AssistActive.DYNAMIC,
-                                                              cur_lane.get_toolhead_endstop(),
-                                                              gcmd=gcmd)
+                homed, _, warn = cur_lane.unit_obj.load_then_home(cur_lane,
+                                                                  distance,
+                                                                  AssistActive.DYNAMIC,
+                                                                  cur_lane.get_toolhead_endstop(),
+                                                                  gcmd=gcmd)
                 # Check for error and return, if error state is set then AFC tried pausing
                 # during the homing
                 if warn == AFCMoveWarning.ERROR:
@@ -2071,6 +2130,11 @@ class afc:
                     tool_attempts += 1
                     move_distance = cur_lane.short_move_dis
                     max_attempts = int(self.tool_homing_distance/cur_lane.short_move_dis)
+
+                    if (warn != AFCMoveWarning.WARN
+                        and self._confirm_pre_sensor_after_homed_move(cur_lane, homed, gcmd=gcmd)):
+                        break
+
                     if (self.homing_enabled
                         and self.home_to_tool):
                         move_distance = cur_hub.afc_bowden_length if not cur_lane.is_direct_hub() and not use_direct_dist else cur_lane.dist_hub
@@ -2080,7 +2144,7 @@ class afc:
                         _, _, warn = cur_lane.move_to(100 * MoveDirection.NEG, SpeedMode.SHORT,
                                         use_homing=False, gcmd=gcmd)
 
-                    _, dist, warn = cur_lane.move_to(move_distance, SpeedMode.SHORT,
+                    homed, dist, warn = cur_lane.move_to(move_distance, SpeedMode.SHORT,
                                                     endstop=cur_lane.get_toolhead_endstop(),
                                                     use_homing=self.homing_enabled and self.home_to_tool,
                                                     gcmd=gcmd)
@@ -2091,6 +2155,11 @@ class afc:
                                              f" toolhead for {cur_lane.name}",
                                              pause=False, gcmd=gcmd)
                         return False
+
+                    if (warn != AFCMoveWarning.WARN
+                        and self._confirm_pre_sensor_after_homed_move(cur_lane, homed, gcmd=gcmd)):
+                        break
+
                     if (dist > 50.0
                         and self.homing_enabled):
                         warn = AFCMoveWarning.NONE

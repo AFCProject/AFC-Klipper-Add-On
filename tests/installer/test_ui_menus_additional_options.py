@@ -301,6 +301,22 @@ class TestInstallKey:
         menu.step()
         assert seen == []
 
+    def test_an_extruder_flag_applies_the_extruder_with_a_single_extruder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: List[str] = []
+
+        def fake_apply_unit_extruder(ctx: Any, console: Any, prompter: Any, sel: Any) -> None:
+            seen.append(str(sel.is_additional_unit))
+
+        monkeypatch.setattr(module, "apply_unit_extruder", fake_apply_unit_extruder)
+        Recorder().install(monkeypatch)
+        menu, state, _, _, _ = build(tmp_path, ["i"])
+        write_printer_extruders(state.ctx, "extruder1")
+        state.ctx.answers = {"extruder": "extruder1"}
+        menu.step()
+        assert seen == ["True"]
+
     def test_a_shared_buffer_asks_which_one_and_applies_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -444,3 +460,14 @@ class TestRegistry:
     def test_registered(self, tmp_path: Path) -> None:
         _, state, deps, _, _ = build(tmp_path, [])
         assert isinstance(MENUS["additional_options"](state, deps), AdditionalOptionsMenu)
+
+
+class TestInstall:
+    def test_installs_without_reading_a_choice(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        Recorder().install(monkeypatch)
+        menu, _, deps, _, prompter = build(tmp_path, [])
+        assert menu.install() == "main"
+        assert calls(deps) == ["install_additional"]
+        assert prompter.prompts == []

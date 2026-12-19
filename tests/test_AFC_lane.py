@@ -1085,6 +1085,10 @@ class TestMoveAdvancedStepperlessDelegation:
 
         lane.unit_obj.lane_move.assert_called_once_with(lane, 25.0, SpeedMode.SHORT)
         lane.move.assert_not_called()
+        assert lane.logger.messages == [
+            ("debug", f"[AFC_lane:{lane.name}] Move start distance=25.0 "
+                      f"speed_mode={SpeedMode.SHORT}")
+        ]
 
     def test_unit_obj_none_does_not_delegate(self):
         lane = self._make()
@@ -1115,6 +1119,21 @@ class TestMoveAdvancedStepperlessDelegation:
         lane.move_advanced(25.0, SpeedMode.SHORT, gcmd=gcmd)
 
         lane.move.assert_called_once_with(25.0, 50, 100, False, gcmd=gcmd)
+
+    def test_default_path_logs_move_start_debug_message(self):
+        """Non-homing moves have no equivalent of do_homing_move's "Homing start"
+        debug line, so move_advanced logs its own to keep AFC.log showing every
+        move made while loading, not just the homed ones."""
+        lane = self._make()
+        lane.unit_obj = None
+        gcmd = MagicMock()
+
+        lane.move_advanced(25.0, SpeedMode.SHORT, gcmd=gcmd)
+
+        assert lane.logger.messages == [
+            ("debug", f"[AFC_lane:{lane.name}] Move start distance=25.0 "
+                      "requested_speed=50 accel=100 assist=False")
+        ]
 
 
 # ── _prep_capture_td1: unit hook interception ────────────────────────────────

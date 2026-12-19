@@ -1,0 +1,11 @@
+# Config tests invalid AFC_EMU setup where the unit references a hub that
+# has no matching [AFC_hub <name>] section defined anywhere in the config.
+
+# AFC should correctly detect this error and raise an error that causes klipper
+# to stop loading.
+
+DICTIONARY stm32h723.dict
+CONFIG afc_emu_hub_not_found.cfg
+
+# Test should fail because klipper should raise an error
+SHOULD_FAIL No config found for hub: missing_hub

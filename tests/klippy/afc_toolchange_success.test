@@ -1,0 +1,44 @@
+# AFC real successful TOOL_LOAD/TOOL_UNLOAD integration test.
+#
+# Unlike afc_toolchange_flow.test (clean-failure path only), this uses
+# afc_toolchange_success.cfg (hub: direct_load + a real tool_start pin) to
+# run a full load/unload sequence end to end.
+#
+# Prerequisites:
+#   - tests/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_toolchange_success.cfg
+
+AFC_CLEAR_MESSAGE
+
+G28
+
+# Fake the lane's load sensor and the toolhead's tool_start sensor
+# triggering, so TOOL_LOAD's retry loops see them already satisfied.
+SIMULATE_CALLBACK OBJECT="AFC_stepper lane1" METHOD=load_callback STATE=1
+ASSERT TEST="{ printer['AFC_stepper lane1'].load }"
+SIMULATE_CALLBACK OBJECT="AFC_extruder extruder" METHOD=tool_start_callback STATE=1
+
+# This harness's simulated heater always reads 0C; lower min_extrude_temp
+# and set an already-satisfied lane temp so AFC's heat-and-wait doesn't hang.
+SET_ATTR OBJECT=extruder ATTR=heater.min_extrude_temp VALUE=-50.0
+SET_ATTR OBJECT="AFC_stepper lane1" ATTR=extruder_temp VALUE=1.0
+
+TOOL_LOAD LANE=lane1
+ASSERT TEST="{ printer['AFC_extruder extruder'].lane_loaded == 'lane1' }"
+
+# Fake the toolhead sensor clearing so TOOL_UNLOAD's retry loop is
+# already satisfied too.
+SIMULATE_CALLBACK OBJECT="AFC_extruder extruder" METHOD=tool_start_callback STATE=0
+
+# Fake the lane's load sensor clearing too, since this hub is direct_load and
+# TOOL_UNLOAD also ejects the lane: without this, eject_lane's retry loop
+# never sees the lane clear and logs "Failed to eject lane1" instead.
+SIMULATE_CALLBACK OBJECT="AFC_stepper lane1" METHOD=load_callback STATE=0
+
+TOOL_UNLOAD LANE=lane1
+ASSERT TEST="{ printer['AFC_extruder extruder'].lane_loaded == none }"
+ASSERT TEST="{ not printer['AFC_stepper lane1'].load }"
+EXPECT_LOG LANE lane1 eject done

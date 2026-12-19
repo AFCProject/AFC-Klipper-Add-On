@@ -15,6 +15,7 @@ from typing import Callable, List, Mapping, Optional
 
 from installer.actions import RealActions
 from installer.cli import build_context, parse_args, requested_branch
+from installer.flag_install import run_flag_install
 from installer.git_sync import Reexec, make_reexec, switch_branch_early
 from installer.install_flow.snapmaker import u1_disable, u1_enable
 from installer.platform_core.console import Console, Prompter
@@ -60,15 +61,20 @@ def _reexec(deps: AppDeps, argv: List[str], default_shim: str) -> Reexec:
     return make_reexec(Path(shim), argv)
 
 
-def _run_menus(deps: AppDeps, state: MenuState, start: str) -> None:
+def _menu_deps(deps: AppDeps) -> MenuDeps:
     renderer = deps.renderer or choose_renderer(deps.console, sys.stdout.isatty(), deps.env)
     actions = RealActions(deps.console, deps.prompter, deps.runner)
-    run_menus(start, state, MenuDeps(deps.console, deps.prompter, renderer, actions), MENUS)
+    return MenuDeps(deps.console, deps.prompter, renderer, actions)
+
+
+def _run_menus(deps: AppDeps, state: MenuState, start: str) -> None:
+    run_menus(start, state, _menu_deps(deps), MENUS)
 
 
 def run_install(argv: List[str], deps: Optional[AppDeps] = None) -> int:
     """
-    Run the installer (install-afc.sh): optional branch switch, startup checks, main menu.
+    Run the installer (install-afc.sh): optional branch switch, startup checks, then the
+    main menu, or the install the long flags describe.
 
     :param argv: arguments after the command name
     :param deps: collaborators, defaults to the real ones
@@ -85,7 +91,11 @@ def run_install(argv: List[str], deps: Optional[AppDeps] = None) -> int:
         install_startup(
             ctx, deps.console, deps.prompter, deps.runner, reexec, deps.sleep
         )
-        _run_menus(deps, MenuState(ctx=ctx, selection=UnitSelection()), "main")
+        state = MenuState(ctx=ctx, selection=UnitSelection())
+        if args.options:
+            run_flag_install(state, _menu_deps(deps))
+        else:
+            _run_menus(deps, state, "main")
     except InstallerExit as exc:
         return exc.code
     except KeyboardInterrupt:
@@ -105,6 +115,9 @@ def run_update(argv: List[str], deps: Optional[AppDeps] = None) -> int:
     reexec = _reexec(deps, argv, "update-afc.sh")
     try:
         args = parse_args(argv, _prog(deps, "update-afc.sh"))
+        if args.options:
+            deps.console.print_msg("ERROR", "--unit and its flags only work with install-afc.sh.")
+            return 1
         ctx = build_context(args, deps.script_dir, deps.home or Path.home(), argv)
         update_startup(ctx, deps.console, deps.runner, reexec, deps.sleep)
         _run_menus(deps, MenuState(ctx=ctx, selection=UnitSelection()), "update")

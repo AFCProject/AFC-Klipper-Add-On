@@ -1,0 +1,12 @@
+# Config tests invalid AFC_Claymore setup where the unit references a
+# buffer that has no matching [AFC_buffer <name>] section defined anywhere
+# in the config.
+
+# AFC should correctly detect this error and raise an error that causes klipper
+# to stop loading.
+
+DICTIONARY stm32h723.dict
+CONFIG afc_claymore_buffer_not_found.cfg
+
+# Test should fail because klipper should raise an error
+SHOULD_FAIL No config found for buffer: missing_buffer
