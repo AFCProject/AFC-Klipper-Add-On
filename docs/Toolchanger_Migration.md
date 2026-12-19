@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `ktc` (default) | KTC's `SELECT_TOOL`/`UNSELECT_TOOL`, or the `custom_tool_swap`/`custom_unselect` macros of an `[AFC_extruder]` | yes |
 | `native` | AFC, with the `pickup_gcode` and `dropoff_gcode` of the tools | no |
+| `atc` | AFC like `native`, for tools that share one motor and one detection pin, see [ATC](#atc) | no |
 
 Existing configs need no changes. Without a `backend` line AFC works with KTC exactly as before,
 including the `tool` option of `[AFC_extruder]`.
@@ -94,3 +95,24 @@ Mount nothing before starting, or give every tool a `detection_pin`. All tools i
 With detection pins the mounted tool is found a moment after startup, when the pins first report.
 It is only picked up as the active tool if no tool is active, so a bouncing pin during a print
 cannot change the gcode offsets.
+
+## ATC
+
+`backend: atc` is for a toolhead where every tool has its own heater and sensor but one motor
+pushes the filament for all of them, like a hotend changer. It needs no KTC and takes the same
+`[AFC_extruder]` options as `native`, plus these on `[AFC_Toolchanger]`:
+
+- `extruder_motor`: the Klipper extruder section that owns the motor, `extruder` by default.
+  Whenever the mounted tool changes, AFC moves the motor onto that tool's extruder.
+- `detection_pin`: one pin for every tool that sees whether a tool is mounted. A triggered pin
+  means no tool is mounted. AFC can verify that a tool is on the toolhead but not which one, so
+  `AFC_VERIFY_TOOL_DETECTED` only checks presence. Tools must not set their own `detection_pin`.
+  The pin is also a filament sensor named `<unit name>_tool_detect` in Mainsail and Fluidd that
+  reads detected while a tool is mounted. `enable_sensors_in_gui` on `[AFC_Toolchanger]` shows or
+  hides it, and defaults to the value in `AFC.cfg`. Each time the tool is removed or mounted AFC
+  logs it.
+
+Each tool is an `[AFC_extruder]` named after its Klipper extruder: `extruder`, `extruder1` and so
+on. The first `[extruder]` has the motor pins. The others need a heater and a sensor but no
+`step_pin`, `dir_pin` or `rotation_distance`, so Klipper gives them no stepper.
+
