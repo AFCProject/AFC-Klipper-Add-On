@@ -132,7 +132,10 @@ class NightOwl(UnitType):
 
         :return List[UnitOption]: the options
         """
-        return [ChoiceOption("NightOwl Board Type", "nightowl_board_type", NIGHTOWL_BOARD_TYPES)]
+        return [
+            ChoiceOption("NightOwl Board Type", "nightowl_board_type", NIGHTOWL_BOARD_TYPES,
+                         flag="board"),
+        ]
 
     def additional_options(self) -> List[UnitOption]:
         """
