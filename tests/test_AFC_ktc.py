@@ -243,24 +243,6 @@ class TestAfcKtcInit:
         assert "AFC_SET_TOOLHEAD_LED" in names
 
 
-# load_config_prefix / load_config
-
-class TestLoadConfigPrefix:
-    def test_returns_a_klipper_toolchanger_unit(self):
-        from extras.AFC_ktc import load_config_prefix
-        config = _make_config_for_init()
-        instance = load_config_prefix(config)
-        assert isinstance(instance, AfcKtc)
-
-
-class TestLoadConfig:
-    def test_returns_a_klipper_toolchanger_unit(self):
-        from extras.AFC_ktc import load_config
-        config = _make_config_for_init()
-        instance = load_config(config)
-        assert isinstance(instance, AfcKtc)
-
-
 class TestcmdAFCSelectTool:
     def test_dict_tool_name(self):
         tool = _make_toolchanger()

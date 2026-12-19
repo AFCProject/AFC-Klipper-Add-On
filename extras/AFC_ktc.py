@@ -1,6 +1,6 @@
-# Armored Turtle Automated Filament Control
+# AFCProject Automated Filament Changer
 #
-# Copyright (C) 2025 Armored Turtle
+# Copyright (C) 2026 AFCProject
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
@@ -310,9 +310,3 @@ class AfcKtc(afcUnit):
 
         if not success:
             raise gcmd.error(error_string)
-
-def load_config_prefix(config: ConfigWrapper) -> AfcKtc:
-    return AfcKtc(config)
-
-def load_config(config: ConfigWrapper) -> AfcKtc:
-    return load_config_prefix(config)
