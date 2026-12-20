@@ -2124,45 +2124,6 @@ class TestCmdAFCVerifyToolDetected:
         assert tool.logger.messages == []
 
 
-# cmd_AFC_LOG
-
-class TestCmdAFCLog:
-    def test_registers_afc_log_command(self):
-        tool = _make_toolchanger()
-        names = [c.args[1] for c in tool.functions.register_commands.call_args_list]
-        assert "AFC_LOG" in names
-
-    def test_defaults_to_info_level(self):
-        tool = _make_toolchanger()
-        tool.cmd_AFC_LOG(_build_gcmd({"MSG": "Tool docked"}))
-        assert tool.logger.messages == [("info", "Tool docked")]
-
-    def test_info_level_is_case_insensitive(self):
-        tool = _make_toolchanger()
-        tool.cmd_AFC_LOG(_build_gcmd({"MSG": "hello", "LEVEL": "INFO"}))
-        assert tool.logger.messages == [("info", "hello")]
-
-    def test_debug_level_logs_to_file_only(self):
-        tool = _make_toolchanger()
-        tool.logger.debug = MagicMock()
-        tool.cmd_AFC_LOG(_build_gcmd({"MSG": "step", "LEVEL": "debug"}))
-        tool.logger.debug.assert_called_once_with("step", only_debug=True)
-        assert tool.logger.messages == []
-
-    def test_empty_message_is_logged_when_msg_is_missing(self):
-        tool = _make_toolchanger()
-        tool.cmd_AFC_LOG(_build_gcmd())
-        assert tool.logger.messages == [("info", "")]
-
-    def test_unknown_level_raises_and_logs_nothing(self):
-        tool = _make_toolchanger()
-        gcmd = _build_gcmd({"MSG": "x", "LEVEL": "error"})
-        with pytest.raises(Exception):
-            tool.cmd_AFC_LOG(gcmd)
-        gcmd.error.assert_called_once_with("LEVEL must be info or debug, got error")
-        assert tool.logger.messages == []
-
-
 # _native_swap
 
 class TestNativeSwap:

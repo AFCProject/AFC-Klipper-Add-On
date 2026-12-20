@@ -97,7 +97,7 @@ G0 Z{[cur_z + 1.0, max_z] | min} F{fast}
 {% endfor %}
 {% for pos in path %}
   G0{% if 'x' in pos %} X{x + pos['x'] | float}{% endif %}{% if 'y' in pos %} Y{y + pos['y'] | float}{% endif %}{% if 'z' in pos %} Z{z + pos['z'] | float}{% endif %} F{path_speed * pos.get('f', 1.0) | float}
-  {% if 'verify' in pos %}
+  {% if pos.get('verify') %}
     AFC_VERIFY_TOOL_DETECTED EXTRUDER=none
   {% endif %}
 {% endfor %}
@@ -120,7 +120,8 @@ ATC_PICKUP_GCODE = r"""
 {% set y = tool.params_park_y | float %}
 {% set z = tool.params_park_z | float %}
 {% set safe_y = tool.params_safe_y | float %}
-{% set close_y = tool.get('params_close_y') | default(safe_y, true) | float %}
+{% set close_y = tool.get('params_close_y') %}
+{% set close_y = (safe_y if close_y is none else close_y) | float %}
 {% set fast = tool.params_fast_speed | float %}
 {% set path_speed = tool.params_path_speed | float %}
 {% set path = tool.params_pickup_path %}
@@ -139,7 +140,7 @@ G90
 {% endfor %}
 {% for pos in path %}
   G0{% if 'x' in pos %} X{x + pos['x'] | float}{% endif %}{% if 'y' in pos %} Y{y + pos['y'] | float}{% endif %}{% if 'z' in pos %} Z{z + pos['z'] | float}{% endif %} F{path_speed * pos.get('f', 1.0) | float}
-  {% if 'verify' in pos %}
+  {% if pos.get('verify') %}
     AFC_VERIFY_TOOL_DETECTED EXTRUDER={tool.extruder}
   {% endif %}
 {% endfor %}

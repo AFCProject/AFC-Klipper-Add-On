@@ -139,6 +139,18 @@ class TestAtcDropoffGcode:
         lines = _render(ATC_DROPOFF_GCODE, _tool(params_close_y=None))
         assert lines[0] == 'AFC_LOG MSG="Dropoff T1: start"'
 
+    @pytest.mark.parametrize("flag", [0, False])
+    def test_a_false_verify_flag_only_leaves_the_final_check(self, flag):
+        path = [{'y': 8}, {'y': 0, 'verify': flag}, {'y': 4}]
+        lines = _render(ATC_DROPOFF_GCODE, _tool(params_dropoff_path=path))
+        assert lines.count("AFC_VERIFY_TOOL_DETECTED EXTRUDER=none") == 1
+
+    @pytest.mark.parametrize("flag", [1, True])
+    def test_a_true_verify_flag_adds_a_check_at_that_point(self, flag):
+        path = [{'y': 8}, {'y': 0, 'verify': flag}, {'y': 4}]
+        lines = _render(ATC_DROPOFF_GCODE, _tool(params_dropoff_path=path))
+        assert lines.count("AFC_VERIFY_TOOL_DETECTED EXTRUDER=none") == 2
+
 
 class TestAtcPickupGcode:
     def test_plain_moves_path_and_verify_at_flagged_point(self):
@@ -164,6 +176,31 @@ class TestAtcPickupGcode:
     def test_close_y_is_used_when_set(self):
         lines = _render(ATC_PICKUP_GCODE, _tool(params_close_y=30))
         assert lines[2] == "G0 Y30.0 F30000.0"
+
+    def test_close_y_of_zero_is_used_and_not_replaced_by_safe_y(self):
+        lines = _render(ATC_PICKUP_GCODE, _tool(params_close_y=0))
+        assert lines[2] == "G0 Y0.0 F30000.0"
+
+    def test_negative_close_y_is_used(self):
+        lines = _render(ATC_PICKUP_GCODE, _tool(params_close_y=-5))
+        assert lines[2] == "G0 Y-5.0 F30000.0"
+
+    def test_close_y_set_to_none_in_the_tool_defaults_to_safe_y(self):
+        tool = _tool()
+        tool["params_close_y"] = None
+        assert _render(ATC_PICKUP_GCODE, tool)[2] == "G0 Y120.0 F30000.0"
+
+    @pytest.mark.parametrize("flag", [0, False])
+    def test_a_false_verify_flag_does_not_check(self, flag):
+        path = [{'y': 2}, {'y': 0, 'verify': flag}]
+        lines = _render(ATC_PICKUP_GCODE, _tool(params_pickup_path=path))
+        assert not any(line.startswith("AFC_VERIFY_TOOL_DETECTED") for line in lines)
+
+    @pytest.mark.parametrize("flag", [1, True])
+    def test_a_true_verify_flag_checks(self, flag):
+        path = [{'y': 2}, {'y': 0, 'verify': flag}]
+        lines = _render(ATC_PICKUP_GCODE, _tool(params_pickup_path=path))
+        assert lines.count("AFC_VERIFY_TOOL_DETECTED EXTRUDER=extruder1") == 1
 
     def test_no_verify_without_a_flagged_point(self):
         path = [{'z': -10, 'y': 2}, {'z': 0, 'y': 0}]

@@ -221,6 +221,8 @@ class afcFunction:
         # Always adding this so it will show up as a button in guis
         self.register_commands(self.show_macros, 'AFC_GET_TD_ONE_DATA',
                                self.cmd_AFC_GET_TD_ONE_DATA, self.cmd_AFC_GET_TD_ONE_DATA_help)
+        self.register_commands(self.show_macros, 'AFC_LOG', self.cmd_AFC_LOG,
+                               self.cmd_AFC_LOG_help, self.cmd_AFC_LOG_options)
 
     def register_lane_macros(self, lane_obj):
         """
@@ -3540,6 +3542,40 @@ class afcFunction:
                 self.afc.run_script(fail_cmd, gcmd=gcmd)
                 return
         self.afc.run_script('AFC_HAPPY_P STEP={}'.format(lanes_captured), gcmd=gcmd)
+
+    cmd_AFC_LOG_help = "Write a message to AFC.log"
+    cmd_AFC_LOG_options = {
+        "MSG": {"type": "string", "default": ""},
+        "LEVEL": {"type": "string", "default": "info"}
+    }
+    def cmd_AFC_LOG(self, gcmd: GCodeCommand) -> None:
+        """
+        Writes a message to AFC.log so gcode macros can leave a trail. `info` also shows in the
+        console, `debug` only goes to the log.
+
+        `MSG` - message to log
+
+        `LEVEL` - `info` or `debug`, defaults to `info`
+
+        Usage
+        -----
+        `AFC_LOG MSG=<message> LEVEL=<info or debug>`
+
+        Example
+        -----
+        ```
+        AFC_LOG MSG="Tool docked" LEVEL=debug
+        ```
+        """
+        message = gcmd.get("MSG", "")
+        level = gcmd.get("LEVEL", "info").lower()
+        if level == "info":
+            self.logger.info(message)
+        elif level == "debug":
+            self.logger.debug(message, only_debug=True)
+        else:
+            error_str = f"LEVEL must be info or debug, got {level}"
+            raise gcmd.error(error_str)
 
     cmd_AFC_RESET_TD1_help = "Sends reboot command to specified TD-1 device"
     def cmd_AFC_RESET_TD1(self, gcmd):
