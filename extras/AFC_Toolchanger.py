@@ -196,6 +196,7 @@ class AfcToolchanger(afcUnit):
         self.z_probe_speed: float = config.getfloat("z_probe_speed", 150.0)
         self.z_probe_lift_speed: float = config.getfloat("z_probe_lift_speed", 10.0)
         self.z_probe_preheat_next: bool = config.getboolean("z_probe_preheat_next", False)
+        self.z_probe_dock_after: bool = config.getboolean("z_probe_dock_after", True)
         self.z_probe = Z_PROBES[self.z_probe_name](self.printer, self.afc)
 
     def handle_connect(self) -> None:
@@ -953,7 +954,8 @@ class AfcToolchanger(afcUnit):
         Touches the bed with every tool of the unit and sets each `gcode_z_offset` relative to
         the first tool, which keeps an offset of 0. Needs `z_probe` set in the unit and the
         printer homed. Tools are heated to `z_probe_temp` while they touch the bed. If wipe is
-        enabled in AFC, each tool is wiped on the brush once it is hot.
+        enabled in AFC, each tool is wiped on the brush once it is hot. With `z_probe_dock_after`
+        the last tool is docked once the offsets are applied.
 
         `TEMP` - nozzle temperature to touch at, defaults to `z_probe_temp`
 
@@ -996,6 +998,9 @@ class AfcToolchanger(afcUnit):
                 self._preheat_off(tools[1:], gcmd)
         for tool, result in zip(tools, results):
             self._set_tool_z_offset(tool, round(result - results[0], 4), save)
+        if self.z_probe_dock_after:
+            self.logger.info(f"{self.name} docking {tools[-1].name}")
+            self.afc.run_script("AFC_UNSELECT_TOOL", gcmd)
 
     def _probe_tool_z(self, tool: AFCExtruder, temp: float, first: bool,
                       next_tool: Optional[AFCExtruder], gcmd: AFCGcmd) -> float:
@@ -1078,16 +1083,21 @@ class AfcToolchanger(afcUnit):
 
     def _set_tool_z_offset(self, tool: AFCExtruder, offset: float, save: bool) -> None:
         """
-        Applies a measured Z offset to a tool and writes it to the config when asked to.
+        Applies a measured Z offset to a tool and writes it to the config when asked to. The
+        console shows the new and the old offset, with the saved config section when saving.
 
         :param tool: Tool to set the offset of
         :param offset: New `gcode_z_offset`
         :param save: True to also write the offset to the config file
         """
+        old_offset = tool.gcode_z_offset
         tool.gcode_z_offset = offset
-        self.logger.info(f"{self.name} {tool.name} gcode_z_offset: {offset}")
         if save:
-            self.afc.function.ConfigRewrite(tool.fullname, "gcode_z_offset", offset)
+            change_msg = f"\n {tool.name} gcode_z_offset: New: {offset} Old: {old_offset}"
+            self.afc.function.ConfigRewrite(tool.fullname, "gcode_z_offset", offset, change_msg)
+        else:
+            self.logger.info(f"{self.name} {tool.name} gcode_z_offset: New: {offset} "
+                             f"Old: {old_offset} (not saved)")
 
     cmd_AFC_SET_TOOLHEAD_LED_help = "Turns on leds for toolhead specified by mapping, does not affect status led if status_led_idx variable is provided"
     cmd_AFC_SET_TOOLHEAD_LED_options = {

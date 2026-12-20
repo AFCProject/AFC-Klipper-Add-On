@@ -3192,6 +3192,18 @@ class TestReadZProbeConfig:
         tool = _make_toolchanger(values={**Z_PROBE_VALUES, "z_probe_preheat_next": True})
         assert tool.z_probe_preheat_next is True
 
+    def test_docking_after_the_probe_is_on_by_default(self):
+        tool = _make_toolchanger(values=Z_PROBE_VALUES)
+        assert tool.z_probe_dock_after is True
+
+    def test_docking_after_the_probe_can_be_turned_off(self):
+        tool = _make_toolchanger(values={**Z_PROBE_VALUES, "z_probe_dock_after": False})
+        assert tool.z_probe_dock_after is False
+
+    def test_docking_is_not_read_without_a_probe(self):
+        tool = _make_toolchanger()
+        assert not hasattr(tool, "z_probe_dock_after")
+
     def test_preheating_is_not_read_without_a_probe(self):
         tool = _make_toolchanger()
         assert not hasattr(tool, "z_probe_preheat_next")
@@ -3448,18 +3460,22 @@ class TestHeaterOff:
 class TestSetToolZOffset:
     def test_applies_and_saves_the_offset(self):
         tool, exts = _make_z_tool()
+        exts[1].gcode_z_offset = 0.01
         tool._set_tool_z_offset(exts[1], 0.0412, True)
         assert exts[1].gcode_z_offset == 0.0412
-        tool.afc.function.ConfigRewrite.assert_called_once_with("AFC_extruder e1",
-                                                                "gcode_z_offset", 0.0412)
-        assert tool.logger.messages == [("info", "my_tc e1 gcode_z_offset: 0.0412")]
+        tool.afc.function.ConfigRewrite.assert_called_once_with(
+            "AFC_extruder e1", "gcode_z_offset", 0.0412,
+            "\n e1 gcode_z_offset: New: 0.0412 Old: 0.01")
+        assert tool.logger.messages == []
 
     def test_applies_the_offset_without_saving(self):
         tool, exts = _make_z_tool()
+        exts[1].gcode_z_offset = 0.02
         tool._set_tool_z_offset(exts[1], -0.01, False)
         assert exts[1].gcode_z_offset == -0.01
         tool.afc.function.ConfigRewrite.assert_not_called()
-        assert tool.logger.messages == [("info", "my_tc e1 gcode_z_offset: -0.01")]
+        assert tool.logger.messages == [
+            ("info", "my_tc e1 gcode_z_offset: New: -0.01 Old: 0.02 (not saved)")]
 
 
 class TestCmdAFCCalibrateToolZ:
@@ -3522,8 +3538,10 @@ class TestCmdAFCCalibrateToolZ:
         self._probe_results(tool, [0.0, 0.05])
         tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd())
         assert [c.args for c in tool.afc.function.ConfigRewrite.call_args_list] == [
-            ("AFC_extruder e0", "gcode_z_offset", 0.0),
-            ("AFC_extruder e1", "gcode_z_offset", 0.05)]
+            ("AFC_extruder e0", "gcode_z_offset", 0.0,
+             "\n e0 gcode_z_offset: New: 0.0 Old: 0.0"),
+            ("AFC_extruder e1", "gcode_z_offset", 0.05,
+             "\n e1 gcode_z_offset: New: 0.05 Old: 0.0")]
 
     def test_save_zero_only_applies_the_offsets(self):
         tool, exts = _make_z_tool()
@@ -3560,7 +3578,40 @@ class TestCmdAFCCalibrateToolZ:
         tool, _ = _make_z_tool()
         self._probe_results(tool, [0.0, 0.0])
         tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd())
-        assert tool.afc.run_script.call_args_list[-1].args[0] == "M104 S0"
+        scripts = [c.args[0] for c in tool.afc.run_script.call_args_list]
+        assert scripts[-2:] == ["M104 S0", "AFC_UNSELECT_TOOL"]
+
+    def test_the_last_tool_is_docked_after_the_offsets_are_saved(self):
+        tool, exts = _make_z_tool()
+        events = []
+        tool.afc.function.ConfigRewrite.side_effect = lambda *a: events.append("saved")
+        tool.afc.run_script.side_effect = lambda s, g: events.append(s)
+        self._probe_results(tool, [0.0, 0.05])
+        gcmd = _build_gcmd()
+        tool.cmd_AFC_CALIBRATE_TOOL_Z(gcmd)
+        assert events[-3:] == ["saved", "saved", "AFC_UNSELECT_TOOL"]
+        assert tool.afc.run_script.call_args_list[-1].args == ("AFC_UNSELECT_TOOL", gcmd)
+        assert tool.logger.messages[-1] == ("info", "my_tc docking e1")
+
+    def test_the_tool_stays_mounted_when_docking_after_is_off(self):
+        tool, exts = _make_z_tool(values={**Z_PROBE_VALUES, "z_probe_dock_after": False})
+        self._probe_results(tool, [0.0, 0.05])
+        tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd())
+        scripts = [c.args[0] for c in tool.afc.run_script.call_args_list]
+        assert "AFC_UNSELECT_TOOL" not in scripts
+        assert scripts[-1] == "M104 S0"
+        assert not any(msg == ("info", "my_tc docking e1") for msg in tool.logger.messages)
+
+    def test_a_failed_dock_keeps_the_applied_offsets(self):
+        tool, exts = _make_z_tool()
+        self._probe_results(tool, [0.0, 0.05])
+        tool.afc.run_script.side_effect = (
+            lambda s, g: (_ for _ in ()).throw(tool.printer.command_error("dock failed"))
+            if s == "AFC_UNSELECT_TOOL" else None)
+        with pytest.raises(Exception, match="dock failed"):
+            tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd())
+        assert [e.gcode_z_offset for e in exts] == [0.0, 0.05]
+        assert tool.afc.function.ConfigRewrite.call_count == 2
 
     def test_the_temp_option_shows_a_default_of_150(self):
         assert AfcToolchanger.cmd_AFC_CALIBRATE_TOOL_Z_options["TEMP"]["default"] == 150
@@ -3576,7 +3627,8 @@ class TestCmdAFCCalibrateToolZ:
                          "SET_HEATER_TEMPERATURE HEATER=extruder2 TARGET=150.0"]
 
     def test_preheated_heaters_are_turned_off_at_the_end_when_the_option_is_on(self):
-        tool, exts = _make_z_tool(tools=3, values={**Z_PROBE_VALUES, "z_probe_preheat_next": True})
+        tool, exts = _make_z_tool(tools=3, values={**Z_PROBE_VALUES, "z_probe_preheat_next": True,
+                                                   "z_probe_dock_after": False})
         self._probe_results(tool, [0.0, 0.0, 0.0])
         tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd())
         assert [c.args[0] for c in tool.afc.run_script.call_args_list[-3:]] == [

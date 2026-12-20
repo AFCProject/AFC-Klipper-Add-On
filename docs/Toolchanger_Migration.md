@@ -212,6 +212,9 @@ the next pickup does not wait for it. It is off by default. Only turn it on if t
 docked tool is powered. If it is not, Klipper stops with a heater error because the tool never
 warms up. The preheated heaters are turned off again when the command ends or fails.
 
+`z_probe_dock_after` is `True` by default, so the last tool is docked once the offsets are set and
+saved. Set it to `False` to leave that tool mounted. A failed touch never docks the tool.
+
 Home the printer first, with both tools docked or one mounted. The command picks up each tool, heats
 it, touches the bed and turns the heater off again. `SAVE=0` only applies the offsets, by default
 they are also written to `gcode_z_offset` in each `[AFC_extruder]` section. A failed touch changes
