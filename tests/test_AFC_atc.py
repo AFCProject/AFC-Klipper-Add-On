@@ -437,6 +437,13 @@ class TestAfcAtcInheritedChecks:
 
     def test_the_extruder_is_activated_after_the_pickup(self):
         assert AfcAtc.activate_after_pickup is True
+        assert "activate_after_pickup" not in vars(AfcAtc)
+        assert AfcAtc(_make_config_for_init()).activate_after_pickup is True
+
+    def test_the_config_can_activate_the_extruder_before_the_pickup(self):
+        unit = AfcAtc(_make_config_for_init(values={"activate_after_pickup": False}))
+        assert unit.activate_after_pickup is False
+        assert AfcAtc.activate_after_pickup is True
 
     def test_klipper_toolchanger_loaded_together_with_atc_raises(self):
         unit = _make_atc()

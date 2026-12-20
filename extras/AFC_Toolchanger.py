@@ -116,8 +116,9 @@ class AfcToolchanger(afcUnit):
     native_swap = True
     # Value of the backend option that selects this class
     backend_name = "native"
-    # True to activate the klipper extruder after the pickup, not before it
-    activate_after_pickup = False
+    # Default of the activate_after_pickup option, True activates the klipper extruder after the
+    # pickup and not before it
+    activate_after_pickup = True
 
     def __init__(self, config: ConfigWrapper) -> None:
         """
@@ -126,6 +127,8 @@ class AfcToolchanger(afcUnit):
         :param config: AFC_Toolchanger config section
         """
         super().__init__(config)
+        self.activate_after_pickup: bool = config.getboolean("activate_after_pickup",
+                                                             type(self).activate_after_pickup)
         self.type = config.get("type", "Toolchanger")
         self.logo       = '<span class=success--text>Toolchanger Ready\n</span>'
         self.logo_error = '<span class=error--text>Toolchanger Not Ready</span>\n'

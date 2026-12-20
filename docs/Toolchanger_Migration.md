@@ -91,6 +91,14 @@ Gcode offsets are zeroed after `before_change_gcode`, so `dropoff_gcode`, `picku
 `after_change_gcode` move in toolhead coordinates. `before_change_gcode` still runs with the
 offsets of the previous tool. The tool's `gcode_*_offset` are applied again once the swap is done.
 
+## Extruder activation
+
+`activate_after_pickup` on `[AFC_Toolchanger]` sets when the Klipper extruder of the new tool is
+activated during a swap. It defaults to `True`, so the extruder is activated after `pickup_gcode`
+and the detection check, and a failed pickup leaves the previous extruder active. Set it to
+`False` to activate it before `pickup_gcode`, as klipper-toolchanger does. A ported pickup macro
+that heats or extrudes without naming a tool needs that order to act on the new tool.
+
 ## Without detection pins
 
 AFC assumes no tool is mounted after a restart. The first `AFC_SELECT_TOOL` then skips the dropoff.

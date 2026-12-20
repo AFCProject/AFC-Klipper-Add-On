@@ -2148,8 +2148,8 @@ class TestNativeSwap:
             "reset_last_position",
             ("SET_GCODE_OFFSET X=0.0 Y=0.0 Z=0.0", None, old),
             ("dropoff_gcode:e0", None, old),
-            "activate",
             ("pickup_gcode:e1", None, new),
+            "activate",
             ("after_change_gcode:e1", None, new),
             "reset_last_position",
             ("RESTORE_GCODE_STATE NAME=_afc_toolchange MOVE=0", new, new),
@@ -2187,8 +2187,39 @@ class TestNativeSwap:
         assert tool._native_swap(lane, _build_gcmd()) is False
         lane.activate_toolhead_extruder.assert_not_called()
 
-    def test_activate_after_pickup_defaults_to_off(self):
-        assert AfcToolchanger.activate_after_pickup is False
+    def test_activate_after_pickup_defaults_to_on(self):
+        assert AfcToolchanger.activate_after_pickup is True
+        assert _make_toolchanger().activate_after_pickup is True
+
+    def test_activate_after_pickup_can_be_turned_off_in_the_config(self):
+        tool = _make_toolchanger({"activate_after_pickup": False})
+        assert tool.activate_after_pickup is False
+        assert AfcToolchanger.activate_after_pickup is True
+
+    def test_activate_after_pickup_set_to_true_in_the_config_stays_on(self):
+        assert _make_toolchanger({"activate_after_pickup": True}).activate_after_pickup is True
+
+    def _config_swap_events(self, values):
+        tool = _make_toolchanger(values)
+        tool.gcode_macro.create_template_context.return_value = {}
+        old = _make_native_tool(tool, "e0", "extruder", 0)
+        new = _make_native_tool(tool, "e1", "extruder1", 1)
+        lane = MagicMock()
+        lane.extruder_obj = new
+        tool.active_tool = old
+        events = _record_events(tool, lane)
+        tool._native_swap(lane, _build_gcmd())
+        return [e if isinstance(e, str) else e[0] for e in events]
+
+    def test_config_option_off_activates_the_extruder_before_the_pickup(self):
+        names = self._config_swap_events({"activate_after_pickup": False})
+        assert names.index("dropoff_gcode:e0") < names.index("activate") < names.index(
+            "pickup_gcode:e1")
+
+    def test_config_default_activates_the_extruder_after_the_pickup(self):
+        names = self._config_swap_events(None)
+        assert names.index("pickup_gcode:e1") < names.index("activate") < names.index(
+            "after_change_gcode:e1")
 
     def test_activate_after_pickup_unselect_activates_nothing(self):
         tool, old, new, lane = self._setup()
@@ -2470,7 +2501,7 @@ class TestNativeSwap:
         assert scripts == ["SAVE_GCODE_STATE NAME=_afc_toolchange"]
         tool.gcode_move.reset_last_position.assert_not_called()
 
-    def test_fan_is_transferred_after_activation_before_pickup(self):
+    def test_fan_is_transferred_before_pickup_and_activation(self):
         tool, old, new, lane = self._setup()
         events = _record_events(tool, lane)
         tool._transfer_fan = MagicMock(side_effect=lambda t, g: events.append(("fan", t)))
@@ -2479,8 +2510,17 @@ class TestNativeSwap:
         tool._native_swap(lane, gcmd)
 
         names = [e if isinstance(e, str) else e[0] for e in events]
-        assert names.index("activate") < names.index("fan") < names.index("pickup_gcode:e1")
+        assert names.index("fan") < names.index("pickup_gcode:e1") < names.index("activate")
         tool._transfer_fan.assert_called_once_with(new, gcmd)
+
+    def test_fan_is_transferred_after_activation_when_activating_before_pickup(self):
+        tool, old, new, lane = self._setup()
+        tool.activate_after_pickup = False
+        events = _record_events(tool, lane)
+        tool._transfer_fan = MagicMock(side_effect=lambda t, g: events.append(("fan", t)))
+        tool._native_swap(lane, _build_gcmd())
+        names = [e if isinstance(e, str) else e[0] for e in events]
+        assert names.index("activate") < names.index("fan") < names.index("pickup_gcode:e1")
 
     def test_unselect_asks_fan_transfer_for_no_tool(self):
         tool, old, new, lane = self._setup()
