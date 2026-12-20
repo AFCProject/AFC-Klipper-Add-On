@@ -231,6 +231,16 @@ class AfcToolchanger(afcUnit):
         """
         self.active_tool = tool
 
+    def _set_transform_tool(self, tool: Optional[AFCExtruder]) -> None:
+        """
+        Applies the gcode offsets of a tool to moves, and resets the last position so the gcode
+        position matches the new offsets.
+
+        :param tool: Tool whose offsets to apply, None for no offsets
+        """
+        self.transform.tool = tool
+        self.gcode_move.reset_last_position()
+
     def _adopt_detected_tool(self) -> None:
         """
         Makes the active tool follow the detected tool, including none, so its offsets and fan
@@ -242,8 +252,7 @@ class AfcToolchanger(afcUnit):
             or tool is self.active_tool):
             return
         self._set_active_tool(tool)
-        self.transform.tool = tool
-        self.gcode_move.reset_last_position()
+        self._set_transform_tool(tool)
         if (tool is not None
             and tool.fan_name):
             self.fan_tool = tool
@@ -423,8 +432,7 @@ class AfcToolchanger(afcUnit):
         if (current_extruder
             and current_extruder.custom_unselect):
             self.logger.info(f"Running custom unselect: {current_extruder.custom_unselect}")
-            self.afc.run_script(f"{current_extruder.custom_unselect}", gcmd=gcmd)
-            self._track_tool(None, gcmd)
+            self._run_custom_macro(f"{current_extruder.custom_unselect}", None, None, gcmd)
         elif not self._native_swap(None, gcmd):
             if self.afc.current_state == State.TOOL_DOCK:
                 self.afc.current_state = State.IDLE
@@ -524,13 +532,37 @@ class AfcToolchanger(afcUnit):
         for i in range(0, 3):
             self.afc.last_gcode_position[i] -= self.afc.gcode_move.base_position[i]
         self.logger.info(f"Running custom select: {lane.extruder_obj.custom_tool_swap}")
-        self.afc.run_script(f"{lane.extruder_obj.custom_tool_swap}", gcmd=gcmd)
-        # Switching toolhead extruders, this is mainly for setups with multiple extruders
-        lane.activate_toolhead_extruder()
-        self._track_tool(lane.extruder_obj, gcmd)
+        self._run_custom_macro(f"{lane.extruder_obj.custom_tool_swap}", lane.extruder_obj,
+                               lane, gcmd)
         # Update the last_gcode_position to reflect the new base position after the tool swap.
         for i in range(0, 3):
             self.afc.last_gcode_position[i] += self.afc.gcode_move.base_position[i]
+
+    def _run_custom_macro(self, script: str, new_tool: Optional[AFCExtruder],
+                          lane: Optional[AFCLane], gcmd: AFCGcmd) -> None:
+        """
+        Runs a custom swap or unselect macro in toolhead coordinates, then follows the tool it
+        mounted. The tool offsets are removed and detection pins can't change the active tool
+        while the macro runs. A failing macro puts the active tool's offsets back.
+
+        :param script: Macro to run
+        :param new_tool: Tool the macro mounts, None if it docks the tool
+        :param lane: Lane whose toolhead extruder to activate after the macro, None for none
+        :param gcmd: command context the macro is run through
+        """
+        self.swapping = True
+        try:
+            self._set_transform_tool(None)
+            self.afc.run_script(script, gcmd=gcmd)
+            if lane is not None:
+                # Switching toolhead extruders, this is mainly for setups with multiple extruders
+                lane.activate_toolhead_extruder()
+        except Exception:
+            self._set_transform_tool(self.active_tool)
+            raise
+        finally:
+            self.swapping = False
+        self._track_tool(new_tool, gcmd)
 
     def _track_tool(self, tool: Optional[AFCExtruder], gcmd: AFCGcmd) -> None:
         """
@@ -541,8 +573,7 @@ class AfcToolchanger(afcUnit):
         :param gcmd: command context the fan commands are run through
         """
         self._set_active_tool(tool)
-        self.transform.tool = tool
-        self.gcode_move.reset_last_position()
+        self._set_transform_tool(tool)
         self._transfer_fan(tool, gcmd)
 
     def _native_swap(self, lane: Optional[AFCLane], gcmd: AFCGcmd) -> bool:
@@ -576,8 +607,7 @@ class AfcToolchanger(afcUnit):
             self.afc.run_script("SAVE_GCODE_STATE NAME=_afc_toolchange", gcmd=gcmd)
             state_saved = True
             self._run_template(first_tool.before_change_gcode, first_tool, context, gcmd)
-            self.transform.tool = None
-            self.gcode_move.reset_last_position()
+            self._set_transform_tool(None)
             self.afc.run_script("SET_GCODE_OFFSET X=0.0 Y=0.0 Z=0.0", gcmd=gcmd)
             if old_tool is not None:
                 self._run_template(old_tool.dropoff_gcode, old_tool, context, gcmd)
@@ -590,8 +620,7 @@ class AfcToolchanger(afcUnit):
                 if self.has_detection:
                     self._verify_detected(new_tool)
                 self._run_template(new_tool.after_change_gcode, new_tool, context, gcmd)
-            self.transform.tool = new_tool
-            self.gcode_move.reset_last_position()
+            self._set_transform_tool(new_tool)
             self.afc.run_script("RESTORE_GCODE_STATE NAME=_afc_toolchange MOVE=0", gcmd=gcmd)
         except self.printer.command_error as e:
             self._recover_from_swap_error(state_saved, gcmd)
@@ -710,22 +739,40 @@ class AfcToolchanger(afcUnit):
         else:
             self.pending_fan_speed = speed
 
+    def _stop_fan(self, gcmd: AFCGcmd) -> Optional[float]:
+        """
+        Stops the fan of the tool that owns the fan speed.
+
+        :param gcmd: command context the fan command is run through
+        :return Optional[float]: Speed the fan had, None if no tool owns the fan
+        """
+        fan_tool = self.fan_tool
+        if fan_tool is None:
+            return None
+        speed = fan_tool.fan.get_status(0)['speed']
+        self._set_fan_speed(fan_tool, 0.0, gcmd)
+        return speed
+
     def _transfer_fan(self, new_tool: Optional[AFCExtruder], gcmd: AFCGcmd) -> None:
         """
         Moves the fan speed over to the fan of a newly picked up tool and stops the old fan.
+        When only docking, the fan is stopped and its speed kept for the next tool.
 
         :param new_tool: Tool that was picked up, None if only docking
         :param gcmd: command context the fan commands are run through
         """
-        if (new_tool is None
-            or not new_tool.fan_name
+        if new_tool is None:
+            docked_speed = self._stop_fan(gcmd)
+            if docked_speed is not None:
+                self.pending_fan_speed = docked_speed
+                self.fan_tool = None
+            return
+        if (not new_tool.fan_name
             or new_tool is self.fan_tool):
             return
-        speed = self.pending_fan_speed
-        if self.fan_tool is not None:
-            speed = self.fan_tool.fan.get_status(0)['speed']
-            self.afc.run_script(f"SET_FAN_SPEED FAN={self.fan_tool.fan_name} SPEED=0.0",
-                                gcmd=gcmd)
+        speed = self._stop_fan(gcmd)
+        if speed is None:
+            speed = self.pending_fan_speed
         self.fan_tool = new_tool
         if speed is not None:
             self.pending_fan_speed = None

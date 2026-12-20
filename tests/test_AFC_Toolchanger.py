@@ -1105,6 +1105,112 @@ class TestEnsureHomed:
         gcmd.error.assert_called_once_with("Printer is not homed")
 
 
+class TestSetTransformTool:
+    def test_applies_the_tool_and_resets_the_last_position(self):
+        tool = _make_toolchanger()
+        ext = _make_native_tool(tool, offsets=(1.0, 2.0, 3.0))
+        tool._set_transform_tool(ext)
+        assert tool.transform.tool is ext
+        tool.gcode_move.reset_last_position.assert_called_once_with()
+
+    def test_none_removes_the_offsets(self):
+        tool = _make_toolchanger()
+        tool.transform.tool = _make_native_tool(tool)
+        tool._set_transform_tool(None)
+        assert tool.transform.tool is None
+        tool.gcode_move.reset_last_position.assert_called_once_with()
+
+
+class TestRunCustomMacro:
+    def _setup(self):
+        tool = _make_toolchanger()
+        mounted = _make_native_tool(tool, "e0", "extruder", 0, (1.0, 2.0, 3.0))
+        tool.active_tool = mounted
+        tool.transform.tool = mounted
+        return tool, mounted
+
+    def test_macro_runs_without_offsets_and_with_swapping_set(self):
+        tool, mounted = self._setup()
+        seen = {}
+
+        def _macro(script):
+            seen["script"] = script
+            seen["transform"] = tool.transform.tool
+            seen["swapping"] = tool.swapping
+            seen["resets"] = tool.gcode_move.reset_last_position.call_count
+
+        tool.afc.gcode.run_script_from_command = MagicMock(side_effect=_macro)
+        new = _make_native_tool(tool, "e1", "extruder1", 1)
+        tool._run_custom_macro("MY_MACRO", new, None, _build_gcmd())
+        assert seen == {"script": "MY_MACRO", "transform": None, "swapping": True,
+                        "resets": 1}
+
+    def test_the_new_tool_is_tracked_and_swapping_cleared_afterwards(self):
+        tool, mounted = self._setup()
+        new = _make_native_tool(tool, "e1", "extruder1", 1)
+        tool._run_custom_macro("MY_MACRO", new, None, _build_gcmd())
+        assert tool.swapping is False
+        assert tool.active_tool is new
+        assert tool.transform.tool is new
+
+    def test_none_tool_docks_without_activating_an_extruder(self):
+        tool, mounted = self._setup()
+        tool._run_custom_macro("MY_UNSELECT", None, None, _build_gcmd())
+        assert tool.swapping is False
+        assert tool.active_tool is None
+        assert tool.transform.tool is None
+
+    def test_lane_extruder_is_activated_after_the_macro(self):
+        tool, mounted = self._setup()
+        lane = MagicMock()
+        order = []
+        tool.afc.gcode.run_script_from_command = MagicMock(
+            side_effect=lambda script: order.append("macro"))
+        lane.activate_toolhead_extruder.side_effect = lambda: order.append("activate")
+        tool._run_custom_macro("MY_MACRO", mounted, lane, _build_gcmd())
+        assert order == ["macro", "activate"]
+
+    def test_no_lane_activates_nothing(self):
+        tool, mounted = self._setup()
+        lane = MagicMock()
+        tool._run_custom_macro("MY_MACRO", mounted, None, _build_gcmd())
+        lane.activate_toolhead_extruder.assert_not_called()
+
+    def test_a_failing_macro_restores_the_offsets_and_clears_swapping(self):
+        tool, mounted = self._setup()
+        tool.afc.gcode.run_script_from_command = MagicMock(side_effect=ValueError("boom"))
+        new = _make_native_tool(tool, "e1", "extruder1", 1)
+        with pytest.raises(ValueError):
+            tool._run_custom_macro("MY_MACRO", new, None, _build_gcmd())
+        assert tool.swapping is False
+        assert tool.active_tool is mounted
+        assert tool.transform.tool is mounted
+        assert tool.gcode_move.reset_last_position.call_count == 2
+
+    def test_a_failing_lane_activation_restores_the_offsets(self):
+        tool, mounted = self._setup()
+        lane = MagicMock()
+        lane.activate_toolhead_extruder.side_effect = ValueError("boom")
+        with pytest.raises(ValueError):
+            tool._run_custom_macro("MY_MACRO", mounted, lane, _build_gcmd())
+        assert tool.swapping is False
+        assert tool.transform.tool is mounted
+
+    def test_pin_changes_do_not_move_the_tool_while_the_macro_runs(self):
+        tool, mounted = self._setup()
+        other = _make_native_tool(tool, "e1", "extruder1", 1, detect_state=DETECT_PRESENT)
+        seen = {}
+
+        def _macro(script):
+            tool.detected_tool = other
+            tool._adopt_detected_tool()
+            seen["active"] = tool.active_tool
+
+        tool.afc.gcode.run_script_from_command = MagicMock(side_effect=_macro)
+        tool._run_custom_macro("MY_MACRO", mounted, None, _build_gcmd())
+        assert seen["active"] is mounted
+
+
 class TestTrackTool:
     def test_follows_the_tool_a_custom_macro_mounted(self):
         tool = _make_toolchanger()
@@ -2391,6 +2497,22 @@ class TestSetFanSpeed:
         assert tool.pending_fan_speed == 0.25
 
 
+class TestStopFan:
+    def test_stops_the_fan_and_returns_its_speed(self):
+        tool = _make_toolchanger()
+        owner = _make_fan_tool(tool, "e0", "extruder", 0, "T0_partfan", speed=0.7)
+        tool.fan_tool = owner
+        assert tool._stop_fan(_build_gcmd()) == 0.7
+        owner.fan.get_status.assert_called_once_with(0)
+        assert _scripts(tool) == ["SET_FAN_SPEED FAN=T0_partfan SPEED=0.0"]
+        assert tool.fan_tool is owner
+
+    def test_no_fan_owner_returns_none_and_runs_nothing(self):
+        tool = _make_toolchanger()
+        assert tool._stop_fan(_build_gcmd()) is None
+        assert _scripts(tool) == []
+
+
 class TestTransferFan:
     def test_no_new_tool_does_nothing(self):
         tool = _make_toolchanger()
@@ -2399,6 +2521,29 @@ class TestTransferFan:
         assert _scripts(tool) == []
         assert tool.pending_fan_speed == 0.5
         assert tool.fan_tool is None
+
+    def test_docking_stops_the_fan_and_keeps_its_speed_for_the_next_tool(self):
+        tool = _make_toolchanger()
+        old = _make_fan_tool(tool, "e0", "extruder", 0, "T0_partfan", speed=0.6)
+        tool.fan_tool = old
+        tool.pending_fan_speed = 0.2
+        tool._transfer_fan(None, _build_gcmd())
+        old.fan.get_status.assert_called_once_with(0)
+        assert _scripts(tool) == ["SET_FAN_SPEED FAN=T0_partfan SPEED=0.0"]
+        assert tool.pending_fan_speed == 0.6
+        assert tool.fan_tool is None
+
+    def test_the_kept_speed_goes_to_the_next_tools_fan(self):
+        tool = _make_toolchanger()
+        old = _make_fan_tool(tool, "e0", "extruder", 0, "T0_partfan", speed=0.6)
+        new = _make_fan_tool(tool, "e1", "extruder1", 1, "T1_partfan")
+        tool.fan_tool = old
+        tool._transfer_fan(None, _build_gcmd())
+        tool.afc.gcode.run_script_from_command.reset_mock()
+        tool._transfer_fan(new, _build_gcmd())
+        assert _scripts(tool) == ["SET_FAN_SPEED FAN=T1_partfan SPEED=0.6"]
+        assert tool.pending_fan_speed is None
+        assert tool.fan_tool is new
 
     def test_new_tool_without_fan_does_nothing(self):
         tool = _make_toolchanger()

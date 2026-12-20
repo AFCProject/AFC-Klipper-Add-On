@@ -1959,17 +1959,18 @@ class AFCLane:
             return self.buffer_obj.trailing_state
         else: return None
 
-    def activate_toolhead_extruder(self):
-        if self.afc.toolhead.get_extruder() is self.extruder_obj.toolhead_extruder:
-            # self.afc.gcode.respond_info("Extruder already active") #TODO remove before pushing to dev/main
+    def activate_toolhead_extruder(self) -> None:
+        """
+        Makes this lane's toolhead extruder the active one, like klippy `ACTIVATE_EXTRUDER`
+        without the prints. The extruder's own last position is restored so its stepper does
+        not jump back to 0, which caused step compression when swapping tools during a print.
+        """
+        extruder = self.extruder_obj.toolhead_extruder
+        if self.afc.toolhead.get_extruder() is extruder:
             return
-        else:
-            # self.afc.gcode.respond_info("Activating extruder")
-            # Code below is pulled exactly from klippy/kinematics/extruder.py file without the prints
-            self.afc.toolhead.flush_step_generation()
-            self.afc.toolhead.set_extruder( self.extruder_obj.toolhead_extruder, 0.)
-            self.printer.send_event("extruder:activate_extruder")
-
+        self.afc.toolhead.flush_step_generation()
+        self.afc.toolhead.set_extruder(extruder, extruder.last_position)
+        self.printer.send_event("extruder:activate_extruder")
 
     def _is_normal_printing_state(self):
         """
