@@ -213,9 +213,13 @@ def name_in_use_message(name: str) -> str:
 
 def check_existing_unit_installed(ctx: Context) -> bool:
     """
-    Has a first unit been installed (does any config file define an `[AFC_stepper lane`)?
+    Has a first unit been installed? A filament changer defines an `[AFC_stepper lane` and a
+    toolchanger such as the ATC defines an `[AFC_Toolchanger`, which has no lanes.
 
     :param ctx: installer context
-    :return bool: True if a lane section exists
+    :return bool: True if a lane or toolchanger section exists
     """
-    return _any_file_contains(ctx.afc_config_dir, b"[AFC_stepper lane", follow_links=False)
+    return any(
+        _any_file_contains(ctx.afc_config_dir, needle, follow_links=False)
+        for needle in (b"[AFC_stepper lane", b"[AFC_Toolchanger ")
+    )

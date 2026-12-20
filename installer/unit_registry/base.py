@@ -50,6 +50,10 @@ class UnitType(ABC):
     buffer_selectable: bool = True  # False: the buffer follows the sensor / ramming choice
     ramming_hardware: str = "a TurtleNeck buffer"  # wording for the sensor / ramming option
     ramming_supported: bool = True  # False: always a toolhead sensor, no ramming toggle shown
+    # False: the unit has no single toolhead extruder to map, so the sensor, buffer and
+    # extruder choices and the steps that apply them are skipped.
+    toolhead_setup: bool = True
+    additional_supported: bool = True  # False: not offered when adding another unit
 
     @abstractmethod
     def copy_files(

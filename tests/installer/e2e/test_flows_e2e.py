@@ -7,6 +7,7 @@ from installer.unit_registry.registry import UNIT_TYPES
 from tests.installer.e2e.harness import Case, Result, preinstall, run_case
 
 TYPES = [unit.display_name for unit in UNIT_TYPES]
+ADDITIONAL_TYPES = [unit.display_name for unit in UNIT_TYPES if unit.additional_supported]
 CONFIG = "printer_data/config"
 # A first unit that ramms with its own TurtleNeck buffer (the buffer row is number 11)
 FIRST_UNIT = ["I", "1", "11", "I", "", "", "Q"]
@@ -122,7 +123,7 @@ def additional(tmp_path: Path, keys: List[str], **kwargs: object) -> Result:
 
 
 class TestAdditionalUnit:
-    @pytest.mark.parametrize("index", range(len(TYPES)), ids=TYPES)
+    @pytest.mark.parametrize("index", range(len(ADDITIONAL_TYPES)), ids=ADDITIONAL_TYPES)
     def test_each_unit_type_adds_a_unit_file(self, tmp_path: Path, index: int) -> None:
         before = run_case(
             tmp_path / "before", Case(args=["-t"], answers=["Q"], prepare=preinstall(FIRST_UNIT))
