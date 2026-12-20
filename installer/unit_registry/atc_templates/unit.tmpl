@@ -42,6 +42,9 @@ backend: atc
 #z_probe_height: 10
 #z_probe_speed: 150
 #z_probe_lift_speed: 10
+# Start heating the next tool while the current one probes. Only turn it on if the heater of a
+# docked tool is powered, otherwise Klipper stops with a heater error.
+#z_probe_preheat_next: False
 
 # To use your own moves instead, set these. Defaults for every tool, a tool can override them in
 # its own [AFC_extruder] section. End a ROUNDED_G0 chain with D=0 so the toolhead is clear of the

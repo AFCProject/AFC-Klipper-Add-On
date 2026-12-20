@@ -203,6 +203,15 @@ where the toolhead starts and ends each touch, 10 by default. `z_probe_speed` an
 `z_probe_lift_speed` are in mm/s. The position is in toolhead coordinates, so tool X and Y offsets
 do not move it.
 
+If `wipe: True` is set in `[AFC]`, each tool is wiped with `wipe_cmd` once it is hot, before it
+travels to the probe. The log shows `waiting for <tool> to reach <temp>C before probing` while
+AFC waits for the hotend.
+
+`z_probe_preheat_next: True` starts heating the next tool while the current one touches the bed, so
+the next pickup does not wait for it. It is off by default. Only turn it on if the heater of a
+docked tool is powered. If it is not, Klipper stops with a heater error because the tool never
+warms up. The preheated heaters are turned off again when the command ends or fails.
+
 Home the printer first, with both tools docked or one mounted. The command picks up each tool, heats
 it, touches the bed and turns the heater off again. `SAVE=0` only applies the offsets, by default
 they are also written to `gcode_z_offset` in each `[AFC_extruder]` section. A failed touch changes
