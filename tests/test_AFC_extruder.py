@@ -2843,6 +2843,38 @@ class TestToolTemplate:
         ext, config, template, gcode_macro = self._call({})
         gcode_macro.load_template.assert_called_with(config, "pickup_gcode", "")
 
+    def test_atc_unit_without_text_gets_the_built_in_template(self):
+        from extras.AFC_utils import ATC_PICKUP_GCODE
+        ext, config, template, gcode_macro = self._call({"backend": "atc"})
+        gcode_macro.load_template.assert_called_with(config, "pickup_gcode", ATC_PICKUP_GCODE)
+
+    def test_atc_backend_name_is_case_insensitive(self):
+        from extras.AFC_utils import ATC_PICKUP_GCODE
+        ext, config, template, gcode_macro = self._call({"backend": "ATC"})
+        gcode_macro.load_template.assert_called_with(config, "pickup_gcode", ATC_PICKUP_GCODE)
+
+    def test_atc_unit_text_wins_over_the_built_in_template(self):
+        ext, config, template, gcode_macro = self._call({"backend": "atc",
+                                                         "pickup_gcode": "G0 X1"})
+        gcode_macro.load_template.assert_called_with(config, "pickup_gcode", "G0 X1")
+
+    def test_atc_unit_has_no_built_in_text_for_other_options(self):
+        from tests.conftest import MockConfig
+        ext = _make_real_extruder()
+        config = MockConfig(values={})
+        tc_config = MockConfig(values={"backend": "atc"})
+        ext._tool_template(config, tc_config, "before_change_gcode")
+        gcode_macro = ext.printer._objects["gcode_macro"]
+        gcode_macro.load_template.assert_called_with(config, "before_change_gcode", "")
+
+    def test_other_backends_get_no_built_in_template(self):
+        ext, config, template, gcode_macro = self._call({"backend": "native"})
+        gcode_macro.load_template.assert_called_with(config, "pickup_gcode", "")
+
+    def test_no_toolchanger_section_gets_no_built_in_template(self):
+        ext, config, template, gcode_macro = self._call()
+        gcode_macro.load_template.assert_called_with(config, "pickup_gcode", "")
+
 
 class TestGetParams:
     def _params(self, values, name="AFC_extruder extruder"):

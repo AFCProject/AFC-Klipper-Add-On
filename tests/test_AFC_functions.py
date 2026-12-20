@@ -7140,3 +7140,59 @@ class TestCmdAfcTestLanesParkAndVerify:
         func = _make_func()
         self._run_test_lane(func, park=True, park_cmd=None)
         func.afc.gcode.run_script_from_command.assert_not_called()
+
+
+# ── cmd_AFC_LOG ───────────────────────────────────────────────────────────────
+
+class TestCmdAfcLog:
+    def test_registered_with_the_other_afc_commands(self):
+        func = _make_real_func()
+        commands = func.printer.lookup_object("gcode")._commands
+        assert commands["_AFC_LOG"] == func.cmd_AFC_LOG
+
+    def test_defaults_to_info_level(self):
+        func = _make_func()
+        gcmd = _make_gcmd()
+        gcmd.get.side_effect = lambda name, default=None, **kw: {"MSG": "Tool docked"}.get(
+            name, default)
+        func.cmd_AFC_LOG(gcmd)
+        assert func.logger.messages == [("info", "Tool docked")]
+
+    def test_info_level_is_case_insensitive(self):
+        func = _make_func()
+        gcmd = _make_gcmd()
+        gcmd.get.side_effect = lambda name, default=None, **kw: {"MSG": "hello",
+                                                                 "LEVEL": "INFO"}.get(name,
+                                                                                      default)
+        func.cmd_AFC_LOG(gcmd)
+        assert func.logger.messages == [("info", "hello")]
+
+    def test_debug_level_logs_to_file_only(self):
+        func = _make_func()
+        func.logger.debug = MagicMock()
+        gcmd = _make_gcmd()
+        gcmd.get.side_effect = lambda name, default=None, **kw: {"MSG": "step",
+                                                                 "LEVEL": "debug"}.get(name,
+                                                                                       default)
+        func.cmd_AFC_LOG(gcmd)
+        func.logger.debug.assert_called_once_with("step", only_debug=True)
+        assert func.logger.messages == []
+
+    def test_empty_message_is_logged_when_msg_is_missing(self):
+        func = _make_func()
+        gcmd = _make_gcmd()
+        gcmd.get.side_effect = lambda name, default=None, **kw: default
+        func.cmd_AFC_LOG(gcmd)
+        assert func.logger.messages == [("info", "")]
+
+    def test_unknown_level_raises_and_logs_nothing(self):
+        func = _make_func()
+        gcmd = _make_gcmd()
+        gcmd.get.side_effect = lambda name, default=None, **kw: {"MSG": "x",
+                                                                 "LEVEL": "error"}.get(name,
+                                                                                       default)
+        gcmd.error.side_effect = lambda msg: Exception(msg)
+        with pytest.raises(Exception, match="LEVEL must be info or debug, got error"):
+            func.cmd_AFC_LOG(gcmd)
+        gcmd.error.assert_called_once_with("LEVEL must be info or debug, got error")
+        assert func.logger.messages == []
