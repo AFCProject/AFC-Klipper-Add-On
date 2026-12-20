@@ -215,7 +215,7 @@ class AfcAtc(AfcToolchanger):
         """
         Sets the active tool without moving. Use it when AFC lost track of the mounted tool, for
         example after a tool was swapped by hand. A tool can only be set while the detection pin
-        sees one mounted.
+        sees one mounted. During a print the print must be paused first.
 
         `EXTRUDER` - extruder of the mounted tool, `none` when no tool is mounted
 
@@ -237,6 +237,10 @@ class AfcAtc(AfcToolchanger):
         if self.swapping:
             error_str = "Can't set the active tool during a tool change"
             raise gcmd.error(error_str)
+        if (self.function.in_print()
+            and not self.function.is_paused()):
+            error_str = "Pause the print before setting the active tool"
+            raise gcmd.error(error_str)
         if (not no_tool
             and (tool is None
                  or tool.tc_unit_obj is not self)):
@@ -253,8 +257,7 @@ class AfcAtc(AfcToolchanger):
             error_str = f"No tool is mounted, the detection pin of {self.name} sees none"
             raise gcmd.error(error_str)
         if tool is None:
-            self._set_active_tool(None)
-            self.transform.tool = None
+            self._adopt_tool(None)
             self.logger.info(f"{self.name} no tool is mounted")
             self.afc.save_vars()
             return

@@ -266,11 +266,11 @@ class AfcToolchanger(afcUnit):
             return
         self._adopt_tool(tool)
 
-    def _adopt_tool(self, tool: AFCExtruder) -> None:
+    def _adopt_tool(self, tool: Optional[AFCExtruder]) -> None:
         """
         Makes a tool the active one so its offsets and fan apply.
 
-        :param tool: Tool mounted on the toolhead
+        :param tool: Tool mounted on the toolhead, None if no tool is mounted
         """
         self._set_active_tool(tool)
         self._set_transform_tool(tool)

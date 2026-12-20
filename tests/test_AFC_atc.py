@@ -601,7 +601,31 @@ class TestAfcAtcCmdAFCSetActiveTool:
         unit.has_detection = True
         unit.tool_mounted = mounted
         unit.afc.run_script = MagicMock()
+        unit.function.in_print.return_value = False
+        unit.function.is_paused.return_value = False
         return unit, stepper, exts
+
+    def test_a_running_print_refuses(self):
+        unit, _, exts = self._setup()
+        unit.function.in_print.return_value = True
+        gcmd = _build_gcmd({"EXTRUDER": "e1"})
+        with pytest.raises(Exception):
+            unit.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
+        gcmd.error.assert_called_once_with("Pause the print before setting the active tool")
+        assert unit.active_tool is None
+
+    def test_a_paused_print_allows_setting_the_tool(self):
+        unit, _, exts = self._setup()
+        unit.function.in_print.return_value = True
+        unit.function.is_paused.return_value = True
+        unit.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "e1"}))
+        assert unit.active_tool is exts[1]
+
+    def test_a_paused_printer_outside_a_print_allows_setting_the_tool(self):
+        unit, _, exts = self._setup()
+        unit.function.is_paused.return_value = True
+        unit.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "e1"}))
+        assert unit.active_tool is exts[1]
 
     def test_a_tool_change_in_progress_refuses(self):
         unit, _, exts = self._setup()
@@ -679,6 +703,7 @@ class TestAfcAtcCmdAFCSetActiveTool:
         unit.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "None"}))
         assert unit.active_tool is None
         assert unit.transform.tool is None
+        unit.gcode_move.reset_last_position.assert_called_once_with()
         stepper.sync_to_extruder.assert_not_called()
         unit.afc.run_script.assert_not_called()
         unit.afc.save_vars.assert_called_once_with()

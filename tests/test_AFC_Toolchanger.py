@@ -1713,6 +1713,19 @@ class TestAdoptTool:
         tool._adopt_tool(ext)
         tool._set_active_tool.assert_called_once_with(ext)
 
+    def test_no_tool_clears_the_active_tool_and_the_transform(self):
+        tool = _make_toolchanger()
+        ext = _make_fan_tool(tool, "e1", "extruder1", 1, "T1_partfan")
+        tool._adopt_tool(ext)
+        tool.gcode_move.reset_last_position.reset_mock()
+        tool.pending_fan_speed = 0.5
+        tool._adopt_tool(None)
+        assert tool.active_tool is None
+        assert tool.transform.tool is None
+        tool.gcode_move.reset_last_position.assert_called_once_with()
+        assert tool.fan_tool is ext
+        assert tool.pending_fan_speed == 0.5
+
 
 class TestAdoptDetectedTool:
     def _setup(self):
