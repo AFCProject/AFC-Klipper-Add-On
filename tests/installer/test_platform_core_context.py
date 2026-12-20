@@ -97,6 +97,9 @@ class TestContextCreate:
         assert ctx.test_mode is True
         assert ctx.git_install is False
 
+    def test_no_answers_by_default(self, tmp_path: Path) -> None:
+        assert Context.create(tmp_path, home=tmp_path).answers == {}
+
 
 class TestContextDerivedPaths:
     def test_derived_paths_follow_the_fields_when_they_change(
