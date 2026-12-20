@@ -1633,7 +1633,8 @@ class AFCSpool:
                 return
             self.logger.info(f"Spoolman is older than {min_version}, cannot look up tag UID "
                              f"{tag_uid}, applying SPOOL_ID {fallback_id} to {cur_lane.name}")
-            on_done = lambda: self._update_active_spool_if_current(cur_lane)
+            def on_done() -> None:
+                self._update_active_spool_if_current(cur_lane)
             self._apply_fallback_spool_id(cur_lane, fallback_id, on_done)
             return
         try:
@@ -1662,7 +1663,8 @@ class AFCSpool:
                                      gcmd="callback")
             return
 
-        on_done = lambda: self._update_active_spool_if_current(cur_lane)
+        def on_done() -> None:
+            self._update_active_spool_if_current(cur_lane)
         match = spools[0] if spools else None
         if match is not None:
             if self._spool_on_other_lane(cur_lane, match["id"]):
