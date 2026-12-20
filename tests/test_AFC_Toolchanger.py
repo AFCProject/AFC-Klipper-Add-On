@@ -263,6 +263,12 @@ class TestLoadConfigPrefix:
         instance = load_config_prefix(_make_config_for_init(values={"backend": "Native"}))
         assert type(instance) is AfcToolchanger
 
+    def test_atc_backend_regardless_of_case(self):
+        from extras.AFC_Toolchanger import load_config_prefix
+        from extras.AFC_atc import AfcAtc
+        instance = load_config_prefix(_make_config_for_init(values={"backend": "Atc"}))
+        assert type(instance) is AfcAtc
+
     def test_invalid_backend_raises_listing_valid_options(self):
         from configparser import Error as ConfigError
         from extras.AFC_Toolchanger import load_config_prefix
@@ -270,9 +276,9 @@ class TestLoadConfigPrefix:
         with pytest.raises(ConfigError) as exc:
             load_config_prefix(config)
         assert str(exc.value) == ("[AFC_Toolchanger my_tc] invalid backend 'bogus', "
-                                  "valid options: ktc, native")
+                                  "valid options: atc, ktc, native")
 
-    @pytest.mark.parametrize("backend,module", [("ktc", "AFC_ktc")])
+    @pytest.mark.parametrize("backend,module", [("atc", "AFC_atc"), ("ktc", "AFC_ktc")])
     def test_import_failure_names_the_module(self, monkeypatch, backend, module):
         from configparser import Error as ConfigError
         from extras.AFC_Toolchanger import load_config_prefix
@@ -2142,12 +2148,84 @@ class TestNativeSwap:
             "reset_last_position",
             ("SET_GCODE_OFFSET X=0.0 Y=0.0 Z=0.0", None, old),
             ("dropoff_gcode:e0", None, old),
-            "activate",
             ("pickup_gcode:e1", None, new),
+            "activate",
             ("after_change_gcode:e1", None, new),
             "reset_last_position",
             ("RESTORE_GCODE_STATE NAME=_afc_toolchange MOVE=0", new, new),
         ]
+
+    def test_activate_after_pickup_runs_after_pickup_and_check_before_after_change(self):
+        tool, old, new, lane = self._setup()
+        tool.activate_after_pickup = True
+        tool.has_detection = True
+        events = _record_events(tool, lane)
+        tool._verify_detected = MagicMock(side_effect=lambda t: events.append(("verify", t)))
+
+        assert tool._native_swap(lane, _build_gcmd()) is True
+
+        names = [e if isinstance(e, str) else e[0] for e in events]
+        assert names.count("activate") == 1
+        assert (names.index("dropoff_gcode:e0")
+                < names.index("pickup_gcode:e1")
+                < names.index("verify", names.index("pickup_gcode:e1"))
+                < names.index("activate")
+                < names.index("after_change_gcode:e1"))
+
+    def test_activate_after_pickup_skips_activation_before_pickup(self):
+        tool, old, new, lane = self._setup()
+        tool.activate_after_pickup = True
+        events = _record_events(tool, lane)
+        tool._native_swap(lane, _build_gcmd())
+        names = [e if isinstance(e, str) else e[0] for e in events]
+        assert names.index("pickup_gcode:e1") < names.index("activate")
+
+    def test_activate_after_pickup_does_not_activate_when_pickup_fails(self):
+        tool, old, new, lane = self._setup()
+        tool.activate_after_pickup = True
+        new.pickup_gcode.render.side_effect = Exception("boom")
+        assert tool._native_swap(lane, _build_gcmd()) is False
+        lane.activate_toolhead_extruder.assert_not_called()
+
+    def test_activate_after_pickup_defaults_to_on(self):
+        assert AfcToolchanger.activate_after_pickup is True
+        assert _make_toolchanger().activate_after_pickup is True
+
+    def test_activate_after_pickup_can_be_turned_off_in_the_config(self):
+        tool = _make_toolchanger({"activate_after_pickup": False})
+        assert tool.activate_after_pickup is False
+        assert AfcToolchanger.activate_after_pickup is True
+
+    def test_activate_after_pickup_set_to_true_in_the_config_stays_on(self):
+        assert _make_toolchanger({"activate_after_pickup": True}).activate_after_pickup is True
+
+    def _config_swap_events(self, values):
+        tool = _make_toolchanger(values)
+        tool.gcode_macro.create_template_context.return_value = {}
+        old = _make_native_tool(tool, "e0", "extruder", 0)
+        new = _make_native_tool(tool, "e1", "extruder1", 1)
+        lane = MagicMock()
+        lane.extruder_obj = new
+        tool.active_tool = old
+        events = _record_events(tool, lane)
+        tool._native_swap(lane, _build_gcmd())
+        return [e if isinstance(e, str) else e[0] for e in events]
+
+    def test_config_option_off_activates_the_extruder_before_the_pickup(self):
+        names = self._config_swap_events({"activate_after_pickup": False})
+        assert names.index("dropoff_gcode:e0") < names.index("activate") < names.index(
+            "pickup_gcode:e1")
+
+    def test_config_default_activates_the_extruder_after_the_pickup(self):
+        names = self._config_swap_events(None)
+        assert names.index("pickup_gcode:e1") < names.index("activate") < names.index(
+            "after_change_gcode:e1")
+
+    def test_activate_after_pickup_unselect_activates_nothing(self):
+        tool, old, new, lane = self._setup()
+        tool.activate_after_pickup = True
+        tool._native_swap(None, _build_gcmd())
+        lane.activate_toolhead_extruder.assert_not_called()
 
     def test_new_tool_becomes_active_and_gets_transform(self):
         tool, old, new, lane = self._setup()
@@ -2270,9 +2348,58 @@ class TestNativeSwap:
         tool._native_swap(lane, _build_gcmd())
 
         names = [e[0] for e in events if isinstance(e, tuple)]
-        assert names.index("pickup_gcode:e1") < names.index("verify")
-        assert names.index("verify") < names.index("after_change_gcode:e1")
-        tool._verify_detected.assert_called_once_with(new)
+        pickup = names.index("pickup_gcode:e1")
+        assert pickup < names.index("verify", pickup) < names.index("after_change_gcode:e1")
+        assert tool._verify_detected.call_args_list[-1].args == (new,)
+
+    def test_dropoff_is_verified_before_the_pickup_when_swapping(self):
+        tool, old, new, lane = self._setup()
+        tool.has_detection = True
+        events = _record_events(tool, lane)
+        tool._verify_detected = MagicMock(side_effect=lambda t: events.append(("verify", t)))
+
+        tool._native_swap(lane, _build_gcmd())
+
+        names = [e[0] for e in events if isinstance(e, tuple)]
+        assert names.index("dropoff_gcode:e0") < names.index("verify") < names.index(
+            "pickup_gcode:e1")
+        assert [c.args for c in tool._verify_detected.call_args_list] == [(None,), (new,)]
+
+    def test_a_dropoff_that_leaves_the_tool_mounted_stops_before_the_pickup(self):
+        tool, old, new, lane = self._setup()
+        tool.has_detection = True
+        events = _record_events(tool, lane)
+        tool._verify_detected = MagicMock(side_effect=tool.printer.command_error("stuck"))
+        tool.function.in_print.return_value = False
+
+        assert tool._native_swap(lane, _build_gcmd()) is False
+
+        names = [e[0] for e in events if isinstance(e, tuple)]
+        assert "dropoff_gcode:e0" in names
+        assert "pickup_gcode:e1" not in names
+        tool._verify_detected.assert_called_once_with(None)
+
+    def test_pickup_without_an_old_tool_has_no_dropoff_check(self):
+        tool, old, new, lane = self._setup()
+        tool.active_tool = None
+        tool.has_detection = True
+        tool._verify_detected = MagicMock()
+        tool._native_swap(lane, _build_gcmd())
+        assert [c.args for c in tool._verify_detected.call_args_list] == [(new,)]
+
+    def test_unselect_is_verified_once_not_after_the_dropoff_as_well(self):
+        tool, old, new, lane = self._setup()
+        tool.has_detection = True
+        tool._verify_detected = MagicMock()
+        tool._native_swap(None, _build_gcmd())
+        tool._verify_detected.assert_called_once_with(None)
+
+    def test_dropoff_is_not_verified_without_detection(self):
+        tool, old, new, lane = self._setup()
+        tool.has_detection = False
+        tool._verify_detected = MagicMock()
+        tool._native_swap(lane, _build_gcmd())
+        tool._verify_detected.assert_not_called()
 
     def test_pickup_is_not_verified_without_detection(self):
         tool, old, new, lane = self._setup()
@@ -2374,7 +2501,7 @@ class TestNativeSwap:
         assert scripts == ["SAVE_GCODE_STATE NAME=_afc_toolchange"]
         tool.gcode_move.reset_last_position.assert_not_called()
 
-    def test_fan_is_transferred_after_activation_before_pickup(self):
+    def test_fan_is_transferred_before_pickup_and_activation(self):
         tool, old, new, lane = self._setup()
         events = _record_events(tool, lane)
         tool._transfer_fan = MagicMock(side_effect=lambda t, g: events.append(("fan", t)))
@@ -2383,8 +2510,17 @@ class TestNativeSwap:
         tool._native_swap(lane, gcmd)
 
         names = [e if isinstance(e, str) else e[0] for e in events]
-        assert names.index("activate") < names.index("fan") < names.index("pickup_gcode:e1")
+        assert names.index("fan") < names.index("pickup_gcode:e1") < names.index("activate")
         tool._transfer_fan.assert_called_once_with(new, gcmd)
+
+    def test_fan_is_transferred_after_activation_when_activating_before_pickup(self):
+        tool, old, new, lane = self._setup()
+        tool.activate_after_pickup = False
+        events = _record_events(tool, lane)
+        tool._transfer_fan = MagicMock(side_effect=lambda t, g: events.append(("fan", t)))
+        tool._native_swap(lane, _build_gcmd())
+        names = [e if isinstance(e, str) else e[0] for e in events]
+        assert names.index("activate") < names.index("fan") < names.index("pickup_gcode:e1")
 
     def test_unselect_asks_fan_transfer_for_no_tool(self):
         tool, old, new, lane = self._setup()

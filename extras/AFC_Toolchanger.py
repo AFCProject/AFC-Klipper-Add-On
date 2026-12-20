@@ -116,6 +116,9 @@ class AfcToolchanger(afcUnit):
     native_swap = True
     # Value of the backend option that selects this class
     backend_name = "native"
+    # Default of the activate_after_pickup option, True activates the klipper extruder after the
+    # pickup and not before it
+    activate_after_pickup = True
 
     def __init__(self, config: ConfigWrapper) -> None:
         """
@@ -124,6 +127,8 @@ class AfcToolchanger(afcUnit):
         :param config: AFC_Toolchanger config section
         """
         super().__init__(config)
+        self.activate_after_pickup: bool = config.getboolean("activate_after_pickup",
+                                                             type(self).activate_after_pickup)
         self.type = config.get("type", "Toolchanger")
         self.logo       = '<span class=success--text>Toolchanger Ready\n</span>'
         self.logo_error = '<span class=error--text>Toolchanger Not Ready</span>\n'
@@ -583,8 +588,10 @@ class AfcToolchanger(afcUnit):
     def _native_swap(self, lane: Optional[AFCLane], gcmd: AFCGcmd) -> bool:
         """
         Dock the active tool with its dropoff_gcode and pick up the lane's tool with its
-        pickup_gcode. Gcode offsets are zeroed while docking so macros work in toolhead
-        coordinates. The position is not moved back here, AFC restores it after the toolchange.
+        pickup_gcode. The klipper extruder is activated before the pickup, or after it and the
+        sensor check when `activate_after_pickup` is set. Gcode offsets are zeroed while docking
+        so macros work in toolhead coordinates. The position is not moved back here, AFC
+        restores it after the toolchange.
 
         :param lane: Lane whose tool to pick up, None to only dock the active tool
         :param gcmd: command context the templates are run through
@@ -615,8 +622,12 @@ class AfcToolchanger(afcUnit):
             self.afc.run_script("SET_GCODE_OFFSET X=0.0 Y=0.0 Z=0.0", gcmd=gcmd)
             if old_tool is not None:
                 self._run_template(old_tool.dropoff_gcode, old_tool, context, gcmd)
+                if (self.has_detection
+                    and new_tool is not None):
+                    self._verify_detected(None)
             self._set_active_tool(new_tool)
-            if lane is not None:
+            if (lane is not None
+                and not self.activate_after_pickup):
                 lane.activate_toolhead_extruder()
             self._transfer_fan(new_tool, gcmd)
             if new_tool is not None:
@@ -624,6 +635,9 @@ class AfcToolchanger(afcUnit):
             if self.has_detection:
                 self._verify_detected(new_tool)
             if new_tool is not None:
+                if (lane is not None
+                    and self.activate_after_pickup):
+                    lane.activate_toolhead_extruder()
                 self._run_template(new_tool.after_change_gcode, new_tool, context, gcmd)
             self._set_transform_tool(new_tool)
             self.afc.run_script("RESTORE_GCODE_STATE NAME=_afc_toolchange MOVE=0", gcmd=gcmd)
@@ -936,8 +950,14 @@ def load_config_prefix(config: ConfigWrapper) -> afcUnit:
     if backend == "native":
         return AfcToolchanger(config)
 
+    if backend == "atc":
+        # Imported here since AFC_atc subclasses AfcToolchanger from this module
+        try: from extras.AFC_atc import AfcAtc
+        except: raise error(ERROR_STR.format(import_lib="AFC_atc", trace=traceback.format_exc()))
+        return AfcAtc(config)
+
     error_str = (f"[{config.get_name()}] invalid backend '{backend}', "
-                 "valid options: ktc, native")
+                 "valid options: atc, ktc, native")
     raise error(error_str)
 
 def load_config(config: ConfigWrapper):
