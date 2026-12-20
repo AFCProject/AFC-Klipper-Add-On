@@ -84,3 +84,4 @@ AFC builds on top of, and includes code adapted from, several other open source 
 - [decay71/multiace](https://github.com/decay71/multiace) - implementation of ACE2 commands used in `extras/AFC_ACE2.py`.
 - [OpenAMSOrg/klipper_openams](https://github.com/OpenAMSOrg/klipper_openams) - code inspiration for `extras/AFC_OpenAMS.py`.
 - [Frix-x/klippain-shaketune](https://github.com/Frix-x/klippain-shaketune) - code modified for use in `extras/AFC_functions.py`.
+- [viesturz/klipper-toolchanger](https://github.com/viesturz/klipper-toolchanger) - toolchanging code adapted for `extras/AFC_ktc.py`, and the rounded path code adapted for `extras/AFC_rounded_path.py`.
