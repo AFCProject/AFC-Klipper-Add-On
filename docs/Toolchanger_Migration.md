@@ -64,8 +64,8 @@ Not supported: `initialize_on`, `require_tool_present`, `abort_on_tool_missing`,
 `transfer_fan_speed`, `uses_axis`, `on_axis_not_homed`, `error_gcode`, `recover_gcode`,
 `t_command_restore_axis`, tool probes, `ENTER_DOCKING_MODE`/`EXIT_DOCKING_MODE`,
 `TEST_TOOL_DOCKING` and `SET_TOOL_PARAMETER`/`SAVE_TOOL_PARAMETER`. Errors during a swap pause the
-print through AFC's own error handling. Pickup is always verified when every tool has a
-`detection_pin`.
+print through AFC's own error handling. Pickup and unselect are always verified when every tool has
+a `detection_pin`.
 
 ## Templates
 
@@ -73,17 +73,22 @@ Templates are run with the same values as in KTC: `tool` (the tool being docked 
 its `params_*`, `name`, `tool_number`, `gcode_*_offset`, `fan`, `detect_state`), `toolchanger`,
 `dropoff_tool`, `pickup_tool` and `start_position`. Changes needed in ported macros:
 
-- AFC returns the toolhead to the position it had before the toolchange, and lowers Z before
-  moving X and Y. Remove the moves to `restore_position` from `pickup_gcode`, but keep the move
-  to your safe Y and end the `ROUNDED_G0` chain with `D=0`, so the toolhead is clear of the docks
-  when AFC takes over. `restore_position` is still provided if you want it.
+- The AFC load and toolchange workflow returns the toolhead to the position it had before the
+  toolchange. It first moves to the saved Z plus `z_hop`, then to the saved X and Y, then down to
+  the saved Z. Remove the moves to `restore_position` from `pickup_gcode` if you only use that
+  workflow, but keep the move to your safe Y and end the `ROUNDED_G0` chain with `D=0`, so the
+  toolhead is clear of the docks when AFC takes over. A direct `AFC_SELECT_TOOL` or
+  `AFC_UNSELECT_TOOL` does not return the toolhead, it restores the gcode state with `MOVE=0`.
+  A macro that calls them directly has to move back itself, or keep its own moves to
+  `restore_position`.
 - `tool.params_*` values and `tool.detect_state` use the same names and values as KTC.
 - Replace `VERIFY_TOOL_DETECTED T={tool.tool_number}` with
   `AFC_VERIFY_TOOL_DETECTED EXTRUDER={tool.extruder}`.
 - `dropoff_tool` and `pickup_tool` are `AFC_extruder` names, or `none`.
 
-Gcode offsets are zeroed while the templates run, so moves are in toolhead coordinates, and the
-tool's `gcode_*_offset` are applied again once the swap is done.
+Gcode offsets are zeroed after `before_change_gcode`, so `dropoff_gcode`, `pickup_gcode` and
+`after_change_gcode` move in toolhead coordinates. `before_change_gcode` still runs with the
+offsets of the previous tool. The tool's `gcode_*_offset` are applied again once the swap is done.
 
 ## Without detection pins
 
@@ -92,5 +97,5 @@ Mount nothing before starting, or give every tool a `detection_pin`. All tools i
 `detection_pin`, or none of them.
 
 With detection pins the mounted tool is found a moment after startup, when the pins first report.
-It is only picked up as the active tool if no tool is active, so a bouncing pin during a print
-cannot change the gcode offsets.
+Outside a swap the active tool follows the pins, so a tool that is detected as removed loses its
+gcode offsets at once, and a bouncing pin during a print can change them.

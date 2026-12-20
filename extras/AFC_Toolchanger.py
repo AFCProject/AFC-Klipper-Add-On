@@ -543,7 +543,8 @@ class AfcToolchanger(afcUnit):
         """
         Runs a custom swap or unselect macro in toolhead coordinates, then follows the tool it
         mounted. The tool offsets are removed and detection pins can't change the active tool
-        while the macro runs. A failing macro puts the active tool's offsets back.
+        while the macro runs. A failing macro puts the active tool's offsets back, then follows
+        the detection pins in case the macro mounted a tool before it failed.
 
         :param script: Macro to run
         :param new_tool: Tool the macro mounts, None if it docks the tool
@@ -558,10 +559,13 @@ class AfcToolchanger(afcUnit):
                 # Switching toolhead extruders, this is mainly for setups with multiple extruders
                 lane.activate_toolhead_extruder()
         except Exception:
-            self._set_transform_tool(self.active_tool)
-            raise
-        finally:
             self.swapping = False
+            self._set_transform_tool(self.active_tool)
+            if self.has_detection:
+                self._update_detected_tool()
+                self._adopt_detected_tool()
+            raise
+        self.swapping = False
         self._track_tool(new_tool, gcmd)
 
     def _track_tool(self, tool: Optional[AFCExtruder], gcmd: AFCGcmd) -> None:
@@ -617,8 +621,9 @@ class AfcToolchanger(afcUnit):
             self._transfer_fan(new_tool, gcmd)
             if new_tool is not None:
                 self._run_template(new_tool.pickup_gcode, new_tool, context, gcmd)
-                if self.has_detection:
-                    self._verify_detected(new_tool)
+            if self.has_detection:
+                self._verify_detected(new_tool)
+            if new_tool is not None:
                 self._run_template(new_tool.after_change_gcode, new_tool, context, gcmd)
             self._set_transform_tool(new_tool)
             self.afc.run_script("RESTORE_GCODE_STATE NAME=_afc_toolchange MOVE=0", gcmd=gcmd)
@@ -685,10 +690,15 @@ class AfcToolchanger(afcUnit):
         self.afc.toolhead.wait_moves()
         # Wait some more to allow tool sensors to update
         self.reactor.pause(self.reactor.monotonic() + 0.2)
-        if self.detected_tool is not expected:
-            expected_name = expected.name if expected is not None else "None"
+        if expected is None:
+            mounted = [tool.name for tool in self._unit_tools()
+                       if tool.detect_state == DETECT_PRESENT]
+            if mounted:
+                error_str = f"Expected tool None but detected {', '.join(mounted)}"
+                raise self.printer.command_error(error_str)
+        elif self.detected_tool is not expected:
             detected_name = self.detected_tool.name if self.detected_tool is not None else "None"
-            error_str = f"Expected tool {expected_name} but detected {detected_name}"
+            error_str = f"Expected tool {expected.name} but detected {detected_name}"
             raise self.printer.command_error(error_str)
 
     def _register_fan_commands(self) -> None:
@@ -756,19 +766,20 @@ class AfcToolchanger(afcUnit):
     def _transfer_fan(self, new_tool: Optional[AFCExtruder], gcmd: AFCGcmd) -> None:
         """
         Moves the fan speed over to the fan of a newly picked up tool and stops the old fan.
-        When only docking, the fan is stopped and its speed kept for the next tool.
+        When only docking, or when the new tool has no fan, the old fan is stopped and its speed
+        kept for the next tool with a fan.
 
         :param new_tool: Tool that was picked up, None if only docking
         :param gcmd: command context the fan commands are run through
         """
-        if new_tool is None:
-            docked_speed = self._stop_fan(gcmd)
-            if docked_speed is not None:
-                self.pending_fan_speed = docked_speed
+        if (new_tool is None
+            or not new_tool.fan_name):
+            released_speed = self._stop_fan(gcmd)
+            if released_speed is not None:
+                self.pending_fan_speed = released_speed
                 self.fan_tool = None
             return
-        if (not new_tool.fan_name
-            or new_tool is self.fan_tool):
+        if new_tool is self.fan_tool:
             return
         speed = self._stop_fan(gcmd)
         if speed is None:

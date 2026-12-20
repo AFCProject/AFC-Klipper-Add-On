@@ -2268,6 +2268,7 @@ class afc:
             # and increase unload error count
             if self.afc_stats is not None:
                 self.afc_stats.increase_unload_error_count(self)
+            return
 
         # User manually unloaded spool from toolhead, remove spool from active status
         self.spool.set_active_spool(None)

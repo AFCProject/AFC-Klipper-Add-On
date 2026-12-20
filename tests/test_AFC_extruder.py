@@ -2786,12 +2786,15 @@ class TestLoadToolConfigTemplates:
 
     def test_each_template_attribute_is_its_own_loaded_template(self):
         ext = _make_tool_config_extruder()
+        options = ("pickup_gcode", "dropoff_gcode", "before_change_gcode", "after_change_gcode")
+        templates = {option: MagicMock(name=option) for option in options}
         gcode_macro = ext.printer._objects["gcode_macro"]
-        loaded = gcode_macro.load_template.return_value
-        assert ext.pickup_gcode is loaded
-        assert ext.dropoff_gcode is loaded
-        assert ext.before_change_gcode is loaded
-        assert ext.after_change_gcode is loaded
+        gcode_macro.load_template.side_effect = lambda config, option, default: templates[option]
+        ext._load_tool_config(ext.test_config)
+        assert ext.pickup_gcode is templates["pickup_gcode"]
+        assert ext.dropoff_gcode is templates["dropoff_gcode"]
+        assert ext.before_change_gcode is templates["before_change_gcode"]
+        assert ext.after_change_gcode is templates["after_change_gcode"]
 
 
 class TestToolFloat:

@@ -1187,6 +1187,49 @@ class TestRunCustomMacro:
         assert tool.transform.tool is mounted
         assert tool.gcode_move.reset_last_position.call_count == 2
 
+    def _failing_macro_setup(self, detected_state_of_new, detected_state_of_old):
+        tool = _make_toolchanger()
+        old = _make_native_tool(tool, "e0", "extruder", 0, (1.0, 2.0, 3.0),
+                                detect_state=detected_state_of_old)
+        new = _make_native_tool(tool, "e1", "extruder1", 1, (4.0, 5.0, 6.0),
+                                detect_state=detected_state_of_new)
+        tool.active_tool = old
+        tool.transform.tool = old
+        tool.has_detection = True
+        tool.afc.gcode.run_script_from_command = MagicMock(side_effect=ValueError("boom"))
+        return tool, old, new
+
+    def test_a_failing_macro_adopts_the_tool_detection_sees(self):
+        tool, old, new = self._failing_macro_setup(DETECT_PRESENT, DETECT_ABSENT)
+        with pytest.raises(ValueError):
+            tool._run_custom_macro("MY_MACRO", new, None, _build_gcmd())
+        assert tool.swapping is False
+        assert tool.active_tool is new
+        assert tool.transform.tool is new
+        assert tool.detected_tool is new
+
+    def test_a_failing_macro_keeps_the_tool_detection_still_sees(self):
+        tool, old, new = self._failing_macro_setup(DETECT_ABSENT, DETECT_PRESENT)
+        with pytest.raises(ValueError):
+            tool._run_custom_macro("MY_MACRO", new, None, _build_gcmd())
+        assert tool.active_tool is old
+        assert tool.transform.tool is old
+
+    def test_a_failing_macro_clears_the_tool_when_detection_sees_none(self):
+        tool, old, new = self._failing_macro_setup(DETECT_ABSENT, DETECT_ABSENT)
+        with pytest.raises(ValueError):
+            tool._run_custom_macro("MY_MACRO", new, None, _build_gcmd())
+        assert tool.active_tool is None
+        assert tool.transform.tool is None
+
+    def test_a_failing_macro_without_detection_keeps_the_active_tool(self):
+        tool, old, new = self._failing_macro_setup(DETECT_PRESENT, DETECT_ABSENT)
+        tool.has_detection = False
+        with pytest.raises(ValueError):
+            tool._run_custom_macro("MY_MACRO", new, None, _build_gcmd())
+        assert tool.active_tool is old
+        assert tool.transform.tool is old
+
     def test_a_failing_lane_activation_restores_the_offsets(self):
         tool, mounted = self._setup()
         lane = MagicMock()
@@ -1935,8 +1978,29 @@ class TestVerifyDetected:
 
     def test_no_tool_expected_and_none_detected_does_not_raise(self):
         tool = _make_native_toolchanger()
+        _make_native_tool(tool, "e0", "extruder", 0, detect_state=DETECT_ABSENT)
+        _make_native_tool(tool, "e1", "extruder1", 1, detect_state=DETECT_ABSENT)
         tool.detected_tool = None
         tool._verify_detected(None)
+
+    def test_no_tool_expected_with_conflicting_pins_raises(self):
+        tool = _make_native_toolchanger()
+        _make_native_tool(tool, "e0", "extruder", 0, detect_state=DETECT_PRESENT)
+        _make_native_tool(tool, "e1", "extruder1", 1, detect_state=DETECT_PRESENT)
+        _make_native_tool(tool, "e2", "extruder2", 2, detect_state=DETECT_ABSENT)
+        tool.detected_tool = None
+        with pytest.raises(Exception) as exc_info:
+            tool._verify_detected(None)
+        assert str(exc_info.value) == "Expected tool None but detected e0, e1"
+
+    def test_tool_expected_with_conflicting_pins_raises(self):
+        tool = _make_native_toolchanger()
+        expected = _make_native_tool(tool, "e0", "extruder", 0, detect_state=DETECT_PRESENT)
+        _make_native_tool(tool, "e1", "extruder1", 1, detect_state=DETECT_PRESENT)
+        tool.detected_tool = None
+        with pytest.raises(Exception) as exc_info:
+            tool._verify_detected(expected)
+        assert str(exc_info.value) == "Expected tool e0 but detected None"
 
     def test_other_tool_detected_raises(self):
         tool = _make_native_toolchanger()
@@ -1956,7 +2020,8 @@ class TestVerifyDetected:
 
     def test_tool_detected_when_none_expected_raises(self):
         tool = _make_native_toolchanger()
-        tool.detected_tool = _make_native_tool(tool, "e0", "extruder", 0)
+        tool.detected_tool = _make_native_tool(tool, "e0", "extruder", 0,
+                                               detect_state=DETECT_PRESENT)
         with pytest.raises(Exception) as exc_info:
             tool._verify_detected(None)
         assert str(exc_info.value) == "Expected tool None but detected e0"
@@ -1999,7 +2064,8 @@ class TestCmdAFCVerifyToolDetected:
     def test_none_mismatch_error_propagates(self):
         tool = _make_native_toolchanger()
         tool.has_detection = True
-        tool.detected_tool = _make_native_tool(tool, "e0", "extruder", 0)
+        tool.detected_tool = _make_native_tool(tool, "e0", "extruder", 0,
+                                               detect_state=DETECT_PRESENT)
         with pytest.raises(Exception, match="Expected tool None but detected e0"):
             tool.cmd_AFC_VERIFY_TOOL_DETECTED(_build_gcmd({"EXTRUDER": "none"}))
 
@@ -2215,12 +2281,29 @@ class TestNativeSwap:
         tool._native_swap(lane, _build_gcmd())
         tool._verify_detected.assert_not_called()
 
-    def test_unselect_is_not_verified_even_with_detection(self):
+    def test_unselect_is_verified_with_detection(self):
         tool, old, new, lane = self._setup()
         tool.has_detection = True
         tool._verify_detected = MagicMock()
+        assert tool._native_swap(None, _build_gcmd()) is True
+        tool._verify_detected.assert_called_once_with(None)
+
+    def test_unselect_is_not_verified_without_detection(self):
+        tool, old, new, lane = self._setup()
+        tool.has_detection = False
+        tool._verify_detected = MagicMock()
         tool._native_swap(None, _build_gcmd())
         tool._verify_detected.assert_not_called()
+
+    def test_unselect_that_leaves_the_tool_mounted_fails(self):
+        tool, old, new, lane = self._setup()
+        tool.has_detection = True
+        tool._verify_detected = MagicMock(side_effect=Exception("Expected tool None but"
+                                                                " detected e0"))
+        tool.function.in_print.return_value = False
+        gcmd = _build_gcmd()
+        assert tool._native_swap(None, gcmd) is False
+        assert tool.swapping is False
 
     def test_failed_pickup_returns_false_and_reports_error(self):
         tool, old, new, lane = self._setup()
@@ -2545,15 +2628,39 @@ class TestTransferFan:
         assert tool.pending_fan_speed is None
         assert tool.fan_tool is new
 
-    def test_new_tool_without_fan_does_nothing(self):
+    def test_new_tool_without_fan_releases_the_old_fan(self):
         tool = _make_toolchanger()
         ext = _make_native_tool(tool)
         ext.fan_name = None
         old = _make_fan_tool(tool, "e1", "extruder1", 1, "T1_partfan", speed=0.6)
         tool.fan_tool = old
         tool._transfer_fan(ext, _build_gcmd())
+        assert _scripts(tool) == ["SET_FAN_SPEED FAN=T1_partfan SPEED=0.0"]
+        assert tool.fan_tool is None
+        assert tool.pending_fan_speed == 0.6
+
+    def test_new_tool_without_fan_and_no_fan_owner_does_nothing(self):
+        tool = _make_toolchanger()
+        ext = _make_native_tool(tool)
+        ext.fan_name = None
+        tool.pending_fan_speed = 0.3
+        tool._transfer_fan(ext, _build_gcmd())
         assert _scripts(tool) == []
-        assert tool.fan_tool is old
+        assert tool.fan_tool is None
+        assert tool.pending_fan_speed == 0.3
+
+    def test_reselecting_the_old_fan_tool_applies_the_released_speed(self):
+        tool = _make_toolchanger()
+        fanless = _make_native_tool(tool, "e1", "extruder1", 1)
+        fanless.fan_name = None
+        first = _make_fan_tool(tool, "e0", "extruder", 0, "T0_partfan", speed=0.6)
+        tool.fan_tool = first
+        tool._transfer_fan(fanless, _build_gcmd())
+        tool.pending_fan_speed = 0.0
+        tool.afc.gcode.run_script_from_command.reset_mock()
+        tool._transfer_fan(first, _build_gcmd())
+        assert _scripts(tool) == ["SET_FAN_SPEED FAN=T0_partfan SPEED=0.0"]
+        assert tool.fan_tool is first
 
     def test_new_tool_that_already_owns_the_fan_does_nothing(self):
         tool = _make_toolchanger()

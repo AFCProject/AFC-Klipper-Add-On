@@ -2387,9 +2387,11 @@ class TestToolLoad_DestExtruderAlreadyLoaded:
         obj.function.get_current_extruder.return_value = "extruder1"
         target_lane.tool_swap = MagicMock(return_value=False)
 
-        obj.TOOL_LOAD(target_lane, gcmd=gcmd)
+        result = obj.TOOL_LOAD(target_lane, gcmd=gcmd)
 
         target_lane.tool_swap.assert_not_called()
+        assert result is True
+        obj.TOOL_UNLOAD.assert_called_once_with(loaded_lane, set_start_time=False, gcmd=gcmd)
 
 
 # ── TOOL_LOAD: custom_load_cmd rejects gear-only loading before any movement ────
@@ -2735,6 +2737,19 @@ class TestCmdToolUnload_ErrorCounting:
         obj.TOOL_UNLOAD.return_value = False
         obj.cmd_TOOL_UNLOAD(self._make_gcmd())
         obj.afc_stats.increase_unload_error_count.assert_called_once_with(obj)
+
+    def test_active_spool_is_kept_when_the_unload_fails(self):
+        """A failed unload leaves filament in the toolhead, so the spool stays active."""
+        obj, _ = self._make_cmd_afc()
+        obj.TOOL_UNLOAD.return_value = False
+        obj.cmd_TOOL_UNLOAD(self._make_gcmd())
+        obj.spool.set_active_spool.assert_not_called()
+
+    def test_active_spool_is_cleared_when_the_unload_succeeds(self):
+        obj, _ = self._make_cmd_afc()
+        obj.TOOL_UNLOAD.return_value = True
+        obj.cmd_TOOL_UNLOAD(self._make_gcmd())
+        obj.spool.set_active_spool.assert_called_once_with(None)
 
     def test_increase_unload_error_count_not_called_on_unload_success(self):
         """Distinguishes the failure branch from the success branch: no error
