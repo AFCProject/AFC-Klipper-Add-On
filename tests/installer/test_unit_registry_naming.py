@@ -14,6 +14,7 @@ from installer.unit_registry.naming import (
     valid_unit_name,
     verify_name_not_in_use,
 )
+from installer.unit_registry.atc import render_atc_config
 from installer.unit_registry.registry import name_additional_unit
 from installer.unit_registry.selection import UnitSelection
 from tests.installer.fakes import PrinterTree, RecordingConsole, ScriptedPrompter
@@ -320,6 +321,34 @@ class TestCheckExistingUnitInstalled:
         ctx = make_ctx(printer_tree)
         put(ctx, "AFC.cfg", text)
         assert check_existing_unit_installed(ctx) is ("[AFC_stepper lane" in text)
+
+    def test_true_for_a_toolchanger_without_lanes(self, printer_tree: PrinterTree) -> None:
+        ctx = make_ctx(printer_tree)
+        put(ctx, "AFC_Hardware.cfg", render_atc_config("Tools", 2))
+        assert "[AFC_stepper lane" not in render_atc_config("Tools", 2)
+        assert check_existing_unit_installed(ctx) is True
+
+    @pytest.mark.parametrize(
+        "text",
+        ["[AFC_Toolchanger]\n", "[AFC_Toolchanger", "AFC_Toolchanger Tools",
+         "[AFC_extruder Tools]"],
+    )
+    def test_false_without_a_toolchanger_section_header_text(
+        self, printer_tree: PrinterTree, text: str
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        put(ctx, "AFC.cfg", text)
+        assert check_existing_unit_installed(ctx) is False
+
+    def test_toolchanger_in_a_symlinked_file_is_skipped(
+        self, printer_tree: PrinterTree, tmp_path: Path
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        outside = tmp_path / "outside.cfg"
+        outside.write_text("[AFC_Toolchanger Tools]\n")
+        ctx.afc_config_dir.mkdir(parents=True)
+        (ctx.afc_config_dir / "link.cfg").symlink_to(outside)
+        assert check_existing_unit_installed(ctx) is False
 
     def test_symlinked_files_are_skipped_like_grep_lowercase_r(
         self, printer_tree: PrinterTree, tmp_path: Path

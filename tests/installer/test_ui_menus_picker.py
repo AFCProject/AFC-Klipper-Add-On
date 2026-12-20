@@ -172,6 +172,18 @@ class TestStepAdditional:
         assert prompter.prompts == ["Press Enter to return to the main menu..."]
         assert console.clears == 0
 
+    def test_an_atc_without_lanes_counts_as_a_first_unit(self, tmp_path: Path) -> None:
+        state = make_state(tmp_path, first_unit=False)
+        state.ctx.afc_config_dir.mkdir(parents=True, exist_ok=True)
+        (state.ctx.afc_config_dir / "AFC_Hardware.cfg").write_text(
+            "[AFC_Toolchanger Tools]\nbackend: atc\n")
+        deps, console, _ = fake_deps([str(NAMES.index("BoxTurtle (4-Lane)") + 1)])
+        menu = UnitTypeMenu(state, deps, ADDITIONAL)
+        assert menu.step() == "additional_options"
+        assert "No existing unit installation found" not in "".join(console.written)
+        assert state.selection.installation_type == "BoxTurtle (4-Lane)"
+        assert state.selection.is_additional_unit is True
+
     def test_end_of_input_at_the_refusal_exits_one(self, tmp_path: Path) -> None:
         menu, _, _, _, _ = build(tmp_path, ADDITIONAL, [], first_unit=False)
         with pytest.raises(InstallerExit) as exc:
