@@ -952,6 +952,123 @@ class TestAFCMoonraker:
         mr._get_spool_sync(42, callback)
         callback.assert_called_once_with({"id": 42, "name": "PLA"})
 
+    def test_get_spool_by_tag_queues_sync_read(self):
+        mr = self._make_moonraker()
+        callback = MagicMock()
+        mr.get_spool_by_tag("04A2B3C4", callback)
+        mr._write_queue.put_nowait.assert_called_once_with(
+            (mr._get_spool_by_tag_sync, ("04A2B3C4", callback)))
+        callback.assert_not_called()
+
+    def test_get_spool_by_tag_sync_sends_tag_query(self):
+        from urllib.parse import parse_qs
+        mr = self._make_moonraker()
+        mr._get_results = MagicMock(return_value=[])
+        mr._get_spool_by_tag_sync("04A2B3C4", MagicMock())
+        req = mr._get_results.call_args.args[0]
+        assert req.full_url == "http://localhost:7125/server/spoolman/proxy"
+        assert parse_qs(req.data.decode()) == {
+            "request_method": ["GET"],
+            "path": ["/v1/spool"],
+            "query": ["tag=04A2B3C4"],
+        }
+
+    def test_get_spool_by_tag_sync_returns_spools(self):
+        mr = self._make_moonraker()
+        init_messages = list(mr.logger.messages)
+        spools = [{"id": 17, "tags": [{"uid": "04A2B3C4"}]}]
+        mr._get_results = MagicMock(return_value=spools)
+        callback = MagicMock()
+        mr._get_spool_by_tag_sync("04A2B3C4", callback)
+        callback.assert_called_once_with(spools)
+        assert mr.logger.messages == init_messages
+
+    def test_get_spool_by_tag_sync_passes_none_on_failure(self):
+        mr = self._make_moonraker()
+        init_messages = list(mr.logger.messages)
+        mr._get_results = MagicMock(return_value=None)
+        callback = MagicMock()
+        mr._get_spool_by_tag_sync("04A2B3C4", callback)
+        callback.assert_called_once_with(None)
+        assert mr.logger.messages == init_messages
+
+    # ── get_spoolman_version ─────────────────────────────────────────────────
+
+    def test_get_spoolman_version_sends_info_query(self):
+        from urllib.parse import parse_qs
+        mr = self._make_moonraker()
+        mr._get_results = MagicMock(return_value={"version": "0.27.0"})
+        mr.get_spoolman_version()
+        req = mr._get_results.call_args.args[0]
+        assert req.full_url == "http://localhost:7125/server/spoolman/proxy"
+        assert parse_qs(req.data.decode()) == {
+            "request_method": ["GET"],
+            "path": ["/v1/info"],
+        }
+
+    def test_get_spoolman_version_returns_and_caches_raw_version(self):
+        mr = self._make_moonraker()
+        mr._get_results = MagicMock(return_value={"version": "0.27.0"})
+        result = mr.get_spoolman_version()
+        assert result == "0.27.0"
+        assert mr.spoolman_version == (0, 27, 0)
+
+    def test_get_spoolman_version_returns_none_when_resp_is_none(self):
+        """Independent coverage of the `resp is not None` operand."""
+        mr = self._make_moonraker()
+        mr._get_results = MagicMock(return_value=None)
+        result = mr.get_spoolman_version()
+        assert result is None
+        assert mr.spoolman_version is None
+
+    def test_get_spoolman_version_returns_none_when_version_key_missing(self):
+        """Independent coverage of the `'version' in resp` operand."""
+        mr = self._make_moonraker()
+        mr._get_results = MagicMock(return_value={"other": "data"})
+        result = mr.get_spoolman_version()
+        assert result is None
+        assert mr.spoolman_version is None
+
+    def test_get_spoolman_version_clears_stale_cached_version_on_failure(self):
+        mr = self._make_moonraker()
+        mr._get_results = MagicMock(return_value={"version": "0.27.0"})
+        mr.get_spoolman_version()
+        mr._get_results = MagicMock(return_value=None)
+        mr.get_spoolman_version()
+        assert mr.spoolman_version is None
+
+    # ── spoolman_version property ────────────────────────────────────────────
+
+    def test_spoolman_version_is_none_before_any_query(self):
+        mr = self._make_moonraker()
+        assert mr.spoolman_version is None
+
+    def test_spoolman_version_parses_cached_raw_string(self):
+        mr = self._make_moonraker()
+        mr._get_results = MagicMock(return_value={"version": "0.27.1-dev"})
+        mr.get_spoolman_version()
+        assert mr.spoolman_version == (0, 27, 1)
+
+    def test_spoolman_version_returns_none_for_malformed_cached_string(self):
+        mr = self._make_moonraker()
+        mr._get_results = MagicMock(return_value={"version": "not.a.version"})
+        mr.get_spoolman_version()
+        assert mr.spoolman_version is None
+
+    # ── _parse_spoolman_version ──────────────────────────────────────────────
+
+    def test_parse_spoolman_version_parses_standard_version(self):
+        assert AFC_moonraker._parse_spoolman_version("0.27.0") == (0, 27, 0)
+
+    def test_parse_spoolman_version_parses_version_with_suffix(self):
+        assert AFC_moonraker._parse_spoolman_version("0.27.1-dev") == (0, 27, 1)
+
+    def test_parse_spoolman_version_malformed_returns_none(self):
+        assert AFC_moonraker._parse_spoolman_version("not.a.version") is None
+
+    def test_parse_spoolman_version_missing_patch_returns_none(self):
+        assert AFC_moonraker._parse_spoolman_version("0.27") is None
+
     def test_check_for_td1_with_td1_in_config_and_data(self):
         """Covers lines 371-374: td1 in orig config and data returned."""
         mr = self._make_moonraker()

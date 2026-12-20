@@ -455,6 +455,7 @@ class afc:
             self.moonraker.delete_lane_data()
             self.spoolman = self.moonraker.get_spoolman_server()
             if self.spoolman is not None:
+                self.moonraker.get_spoolman_version()
                 # Wait for remote method to be registered
                 for i in range(0, 30):
                     if self.spool.SPOOLMAN_REMOTE_METHOD in self.webhooks._remote_methods:
