@@ -619,6 +619,9 @@ class AfcToolchanger(afcUnit):
             self.afc.run_script("SET_GCODE_OFFSET X=0.0 Y=0.0 Z=0.0", gcmd=gcmd)
             if old_tool is not None:
                 self._run_template(old_tool.dropoff_gcode, old_tool, context, gcmd)
+                if (self.has_detection
+                    and new_tool is not None):
+                    self._verify_detected(None)
             self._set_active_tool(new_tool)
             if (lane is not None
                 and not self.activate_after_pickup):

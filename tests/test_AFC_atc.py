@@ -55,7 +55,7 @@ class TestAfcAtcInit:
 
     def test_motor_stepper_is_not_set_before_ready(self):
         unit = AfcAtc(_make_config_for_init())
-        assert unit.motor_stepper is None
+        assert not hasattr(unit, "motor_stepper")
 
     def test_a_tool_starts_out_as_mounted(self):
         unit = AfcAtc(_make_config_for_init())
@@ -141,6 +141,18 @@ class TestAfcAtcDetectSensorWithTheRealClass:
 
 
 class TestAfcAtcHandleDetect:
+    def test_a_report_without_a_sensor_still_updates_the_tool_state(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit.detect_sensor = None
+        unit._handle_detect(1.0, True)
+        assert unit.tool_mounted is False
+
+    def test_the_sensor_is_told_about_the_change(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit._handle_detect(7.5, True)
+        unit.detect_sensor.runout_helper.note_filament_present.assert_called_once_with(7.5,
+                                                                                       False)
+
     def test_a_triggered_pin_means_no_tool_is_mounted(self):
         unit = _make_atc(values={"detection_pin": PIN})
         unit._handle_detect(1.0, True)
@@ -213,7 +225,7 @@ class TestAfcAtcHandleReady:
             unit.handle_ready()
         assert str(exc.value) == ("[AFC_Toolchanger my_tc] extruder_motor 'extruder9' "
                                   "is not a configured extruder.")
-        assert unit.motor_stepper is None
+        assert not hasattr(unit, "motor_stepper")
         unit.gcode_move.set_move_transform.assert_not_called()
 
     def test_motor_extruder_without_stepper_raises(self):
@@ -223,7 +235,7 @@ class TestAfcAtcHandleReady:
         assert str(exc.value) == ("[AFC_Toolchanger my_tc] extruder_motor 'extruder' has no "
                                   "stepper. Set step_pin, dir_pin and rotation_distance in "
                                   "that extruder section.")
-        assert unit.motor_stepper is None
+        assert not hasattr(unit, "motor_stepper")
         unit.gcode_move.set_move_transform.assert_not_called()
 
     def test_a_tool_with_its_own_detection_pin_raises(self):
@@ -235,7 +247,7 @@ class TestAfcAtcHandleReady:
         assert str(exc.value) == (
             "[AFC_extruder extruder1] has its own detection_pin. With backend: atc the "
             "detection_pin belongs in [AFC_Toolchanger my_tc], one for all tools.")
-        assert unit.motor_stepper is None
+        assert not hasattr(unit, "motor_stepper")
         assert unit.active_tool is None
 
     def test_tools_without_a_pin_of_their_own_are_accepted(self):
@@ -448,3 +460,63 @@ class TestAfcAtcInheritedChecks:
             "[AFC_extruder extruder1] has a klipper-toolchanger 'tool' but "
             "[AFC_Toolchanger my_tc] does not use klipper-toolchanger. Remove the option, or "
             "set backend: ktc to keep using klipper-toolchanger.")
+
+
+class TestAfcAtcNativeSwap:
+    def _setup(self, tool_mounted=True, active=False, pin=PIN):
+        values = {"detection_pin": pin} if pin else None
+        unit = _make_atc(values=values)
+        _with_stepper(unit)
+        ext = _make_native_tool(unit, "e0", "extruder", 0)
+        ext.fan_name = None
+        lane = MagicMock()
+        lane.extruder_obj = ext
+        unit.tool_mounted = tool_mounted
+        unit.function.in_print.return_value = False
+        if active:
+            unit.active_tool = ext
+        unit.afc.gcode.run_script_from_command.reset_mock()
+        return unit, ext, lane
+
+    def test_pickup_with_an_unknown_tool_mounted_is_refused(self):
+        unit, ext, lane = self._setup()
+        gcmd = _build_gcmd()
+        assert unit._native_swap(lane, gcmd) is False
+        unit.afc.error.AFC_error.assert_called_once_with(
+            "my_tc: a tool is mounted but AFC does not know which one. "
+            "Dock it by hand before changing tools.", pause=False, gcmd=gcmd)
+        assert unit.afc.gcode.run_script_from_command.call_count == 0
+        assert unit.active_tool is None
+
+    def test_the_refusal_pauses_a_print(self):
+        unit, ext, lane = self._setup()
+        unit.function.in_print.return_value = True
+        unit._native_swap(lane, _build_gcmd())
+        assert unit.afc.error.AFC_error.call_args.kwargs["pause"] is True
+
+    def test_pickup_goes_ahead_when_no_tool_is_mounted(self):
+        unit, ext, lane = self._setup(tool_mounted=False)
+        assert unit._native_swap(lane, _build_gcmd()) is True
+        unit.afc.error.AFC_error.assert_not_called()
+        assert unit.active_tool is ext
+
+    def test_pickup_goes_ahead_when_AFC_knows_the_active_tool(self):
+        unit, ext, lane = self._setup(active=True)
+        other = _make_native_tool(unit, "e1", "extruder1", 1)
+        other.fan_name = None
+        lane.extruder_obj = other
+        assert unit._native_swap(lane, _build_gcmd()) is True
+        unit.afc.error.AFC_error.assert_not_called()
+        assert unit.active_tool is other
+
+    def test_pickup_goes_ahead_without_a_detection_pin(self):
+        unit, ext, lane = self._setup(pin=None)
+        assert unit.tool_mounted is True
+        assert unit._native_swap(lane, _build_gcmd()) is True
+        unit.afc.error.AFC_error.assert_not_called()
+        assert unit.active_tool is ext
+
+    def test_unselect_is_never_refused(self):
+        unit, ext, lane = self._setup()
+        assert unit._native_swap(None, _build_gcmd()) is True
+        unit.afc.error.AFC_error.assert_not_called()

@@ -2160,7 +2160,7 @@ class TestNativeSwap:
         tool.activate_after_pickup = True
         tool.has_detection = True
         events = _record_events(tool, lane)
-        tool._verify_detected = MagicMock(side_effect=lambda t: events.append("verify"))
+        tool._verify_detected = MagicMock(side_effect=lambda t: events.append(("verify", t)))
 
         assert tool._native_swap(lane, _build_gcmd()) is True
 
@@ -2168,7 +2168,7 @@ class TestNativeSwap:
         assert names.count("activate") == 1
         assert (names.index("dropoff_gcode:e0")
                 < names.index("pickup_gcode:e1")
-                < names.index("verify")
+                < names.index("verify", names.index("pickup_gcode:e1"))
                 < names.index("activate")
                 < names.index("after_change_gcode:e1"))
 
@@ -2317,9 +2317,58 @@ class TestNativeSwap:
         tool._native_swap(lane, _build_gcmd())
 
         names = [e[0] for e in events if isinstance(e, tuple)]
-        assert names.index("pickup_gcode:e1") < names.index("verify")
-        assert names.index("verify") < names.index("after_change_gcode:e1")
-        tool._verify_detected.assert_called_once_with(new)
+        pickup = names.index("pickup_gcode:e1")
+        assert pickup < names.index("verify", pickup) < names.index("after_change_gcode:e1")
+        assert tool._verify_detected.call_args_list[-1].args == (new,)
+
+    def test_dropoff_is_verified_before_the_pickup_when_swapping(self):
+        tool, old, new, lane = self._setup()
+        tool.has_detection = True
+        events = _record_events(tool, lane)
+        tool._verify_detected = MagicMock(side_effect=lambda t: events.append(("verify", t)))
+
+        tool._native_swap(lane, _build_gcmd())
+
+        names = [e[0] for e in events if isinstance(e, tuple)]
+        assert names.index("dropoff_gcode:e0") < names.index("verify") < names.index(
+            "pickup_gcode:e1")
+        assert [c.args for c in tool._verify_detected.call_args_list] == [(None,), (new,)]
+
+    def test_a_dropoff_that_leaves_the_tool_mounted_stops_before_the_pickup(self):
+        tool, old, new, lane = self._setup()
+        tool.has_detection = True
+        events = _record_events(tool, lane)
+        tool._verify_detected = MagicMock(side_effect=tool.printer.command_error("stuck"))
+        tool.function.in_print.return_value = False
+
+        assert tool._native_swap(lane, _build_gcmd()) is False
+
+        names = [e[0] for e in events if isinstance(e, tuple)]
+        assert "dropoff_gcode:e0" in names
+        assert "pickup_gcode:e1" not in names
+        tool._verify_detected.assert_called_once_with(None)
+
+    def test_pickup_without_an_old_tool_has_no_dropoff_check(self):
+        tool, old, new, lane = self._setup()
+        tool.active_tool = None
+        tool.has_detection = True
+        tool._verify_detected = MagicMock()
+        tool._native_swap(lane, _build_gcmd())
+        assert [c.args for c in tool._verify_detected.call_args_list] == [(new,)]
+
+    def test_unselect_is_verified_once_not_after_the_dropoff_as_well(self):
+        tool, old, new, lane = self._setup()
+        tool.has_detection = True
+        tool._verify_detected = MagicMock()
+        tool._native_swap(None, _build_gcmd())
+        tool._verify_detected.assert_called_once_with(None)
+
+    def test_dropoff_is_not_verified_without_detection(self):
+        tool, old, new, lane = self._setup()
+        tool.has_detection = False
+        tool._verify_detected = MagicMock()
+        tool._native_swap(lane, _build_gcmd())
+        tool._verify_detected.assert_not_called()
 
     def test_pickup_is_not_verified_without_detection(self):
         tool, old, new, lane = self._setup()

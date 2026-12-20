@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 from configparser import Error as error
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Optional
 
 from extras.AFC_Toolchanger import AfcToolchanger
 from extras.AFC_utils import DETECT_UNAVAILABLE, VirtualFilamentSensor
@@ -21,6 +21,9 @@ from extras.AFC_utils import DETECT_UNAVAILABLE, VirtualFilamentSensor
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from extras.AFC_extruder import AFCExtruder
+    from extras.AFC_lane import AFCLane
+    from extras.AFC_utils import AFCGcmd
+    from extras.extruder import ExtruderStepper
 
 # Klipper extruder section that owns the shared motor
 DEFAULT_MOTOR_EXTRUDER = "extruder"
@@ -33,6 +36,8 @@ class AfcAtc(AfcToolchanger):
     backend_name = "atc"
     # The extruder is activated once the tool is on the toolhead
     activate_after_pickup = True
+    # Stepper of the shared motor, set in handle_ready
+    motor_stepper: ExtruderStepper
 
     def __init__(self, config: ConfigWrapper) -> None:
         """
@@ -41,7 +46,6 @@ class AfcAtc(AfcToolchanger):
         super().__init__(config)
         # Klipper extruder that has the stepper pins for the shared motor
         self.motor_extruder_name: str = config.get("extruder_motor", DEFAULT_MOTOR_EXTRUDER)
-        self.motor_stepper: Any = None
         # A triggered pin means no tool is mounted
         self.detection_pin: Optional[str] = config.get("detection_pin", None)
         # Buttons only report changes and start untriggered, so a tool that is already mounted
@@ -50,7 +54,7 @@ class AfcAtc(AfcToolchanger):
         # Shows the detection pin as a filament sensor in the web gui, overrides the AFC value
         self.enable_sensors_in_gui: bool = config.getboolean("enable_sensors_in_gui",
                                                              self.afc.enable_sensors_in_gui)
-        self.detect_sensor: Any = None
+        self.detect_sensor: Optional[VirtualFilamentSensor] = None
         if self.detection_pin:
             buttons = self.printer.load_object(config, "buttons")
             buttons.register_buttons([self.detection_pin], self._handle_detect)
@@ -73,7 +77,8 @@ class AfcAtc(AfcToolchanger):
             self.logger.info(f"{self.name} tool mounted")
         else:
             self.logger.info(f"{self.name} tool removed")
-        self.detect_sensor.runout_helper.note_filament_present(eventtime, self.tool_mounted)
+        if self.detect_sensor is not None:
+            self.detect_sensor.runout_helper.note_filament_present(eventtime, self.tool_mounted)
         self.note_detect_change(eventtime)
 
     def handle_ready(self) -> None:
@@ -121,6 +126,25 @@ class AfcAtc(AfcToolchanger):
             self.detected_tool = self.active_tool
         elif len(tools) == 1:
             self.detected_tool = tools[0]
+
+    def _native_swap(self, lane: Optional[AFCLane], gcmd: AFCGcmd) -> bool:
+        """
+        Refuses a pickup while the pin sees a tool that AFC does not know, since the pin can't
+        tell which tool it is and the dropoff would be skipped.
+
+        :param lane: Lane whose tool to pick up, None to only dock the active tool
+        :param gcmd: command context the templates are run through
+        :return bool: True if the swap finished, False if an error was reported
+        """
+        if (lane is not None
+            and self.active_tool is None
+            and self.detection_pin is not None
+            and self.tool_mounted):
+            error_str = (f"{self.name}: a tool is mounted but AFC does not know which one. "
+                         "Dock it by hand before changing tools.")
+            self.afc.error.AFC_error(error_str, pause=self.function.in_print(), gcmd=gcmd)
+            return False
+        return super()._native_swap(lane, gcmd)
 
     def _verify_detected(self, expected: Optional[AFCExtruder]) -> None:
         """
