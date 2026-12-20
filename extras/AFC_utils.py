@@ -151,6 +151,26 @@ AFC_LOG MSG="Pickup {tool.name}: done"
 # Built-in template text of an ATC unit by option name
 ATC_DEFAULT_TEMPLATES = {"pickup_gcode": ATC_PICKUP_GCODE, "dropoff_gcode": ATC_DROPOFF_GCODE}
 
+# Default restore_gcode, moves back to the saved position on the axes in `restore_axis`. Z lifts
+# by `z_hop` for the XY travel when XY and Z are both restored.
+DEFAULT_RESTORE_GCODE = r"""
+{% set pos = restore_position %}
+{% set has_xy = 'X' in restore_axis or 'Y' in restore_axis %}
+SAVE_GCODE_STATE NAME=_afc_restore
+G90
+{% if has_xy and 'Z' in restore_axis and z_hop %}
+  G0 Z{"%.3f" | format(pos['Z'] + z_hop)}
+{% endif %}
+{% if has_xy %}
+  G0{% for a in ['X', 'Y'] if a in restore_axis %} {a}{"%.3f" | format(pos[a])}{% endfor %}
+
+{% endif %}
+{% if 'Z' in restore_axis %}
+  G0 Z{"%.3f" | format(pos['Z'])}
+{% endif %}
+RESTORE_GCODE_STATE NAME=_afc_restore MOVE=0
+"""
+
 ERROR_STR = "Error trying to import {import_lib}, please rerun install-afc.sh script in your AFC-Klipper-Add-On directory then restart klipper\n\n{trace}"
 
 _NATURAL_SORT_RE = re.compile(r'(\d+)')

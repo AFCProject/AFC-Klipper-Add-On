@@ -469,7 +469,7 @@ class TestCmdAFCUnselectTool:
             side_effect=lambda: call_order.append("wait_moves"))
         tool.afc.function.handle_activate_extruder = MagicMock(
             side_effect=lambda *a, **k: call_order.append("handle_activate_extruder"))
-        gcmd = _build_gcmd()
+        gcmd = _build_gcmd({"RESTORE_AXIS": ""})
 
         tool.cmd_AFC_UNSELECT_TOOL(gcmd)
 
@@ -544,7 +544,7 @@ class TestCmdAFCUnselectTool:
         extruder = _make_extruder_obj()
         extruder.custom_unselect = "MY_CUSTOM_UNSELECT"
         tool = _make_toolchanger_for_unselect(current_extruder=extruder)
-        gcmd = _build_gcmd()
+        gcmd = _build_gcmd({"RESTORE_AXIS": ""})
 
         tool.cmd_AFC_UNSELECT_TOOL(gcmd)
 
@@ -559,7 +559,7 @@ class TestCmdAFCUnselectTool:
         extruder.custom_unselect = None
         tool = _make_toolchanger_for_unselect(current_extruder=extruder)
         tool._native_swap = MagicMock(return_value=True)
-        gcmd = _build_gcmd()
+        gcmd = _build_gcmd({"RESTORE_AXIS": ""})
 
         tool.cmd_AFC_UNSELECT_TOOL(gcmd)
 
@@ -3273,7 +3273,7 @@ class TestProbeToolZ:
         assert tool._probe_tool_z(exts[1], 150.0, False, None, gcmd) == 0.25
 
         assert events == [
-            "AFC_SELECT_TOOL TOOL=extruder1",
+            "AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=",
             "M104 S150.0",
             ([175.0, 160.0, None], 150.0),
             ([None, None, 10.0], 10.0),
@@ -3300,7 +3300,7 @@ class TestProbeToolZ:
         gcmd = _build_gcmd()
         tool._probe_tool_z(exts[1], 175.0, False, None, gcmd)
         assert [c.args for c in tool.afc.run_script.call_args_list] == [
-            ("AFC_SELECT_TOOL TOOL=extruder1", gcmd), ("M104 S175.0", gcmd),
+            ("AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=", gcmd), ("M104 S175.0", gcmd),
             ("M109 S175.0", gcmd), ("M104 S0", gcmd)]
 
     def test_logs_the_tool_being_measured(self):
@@ -3322,14 +3322,14 @@ class TestProbeToolZ:
     def test_without_wipe_the_heater_wait_comes_after_the_travel(self):
         tool, exts = _make_z_tool()
         assert self._run_events(tool, exts[1]) == [
-            "AFC_SELECT_TOOL TOOL=extruder1", "M104 S150.0", "move", "move", "M109 S150.0",
+            "AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=", "M104 S150.0", "move", "move", "M109 S150.0",
             "probe", "M104 S0", "move"]
 
     def test_wipe_waits_for_the_heat_then_brushes_before_the_travel(self):
         tool, exts = _make_z_tool()
         tool.afc.wipe = True
         assert self._run_events(tool, exts[1]) == [
-            "AFC_SELECT_TOOL TOOL=extruder1", "M104 S150.0", "M109 S150.0",
+            "AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=", "M104 S150.0", "M109 S150.0",
             "AFC_BRUSH EXTRUDER=e1", "move", "move", "probe", "M104 S0", "move"]
 
     def test_wipe_logs_the_wait_and_the_brush_in_order(self):
@@ -3358,7 +3358,7 @@ class TestProbeToolZ:
         tool.afc.wipe_cmd = None
         events = self._run_events(tool, exts[1])
         assert events == [
-            "AFC_SELECT_TOOL TOOL=extruder1", "M104 S150.0", "move", "move", "M109 S150.0",
+            "AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=", "M104 S150.0", "move", "move", "M109 S150.0",
             "probe", "M104 S0", "move"]
 
     def test_a_wipe_macro_with_wipe_disabled_does_not_brush(self):
@@ -3373,7 +3373,7 @@ class TestProbeToolZ:
         tool, exts = _make_z_tool(tools=3, values={**Z_PROBE_VALUES, "z_probe_preheat_next": True})
         events = self._run_events(tool, exts[1], exts[2])
         assert events == [
-            "AFC_SELECT_TOOL TOOL=extruder1", "M104 S150.0", "move", "move", "M109 S150.0",
+            "AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=", "M104 S150.0", "move", "move", "M109 S150.0",
             "SET_HEATER_TEMPERATURE HEATER=extruder2 TARGET=150.0", "probe", "M104 S0", "move"]
 
     def test_the_next_tool_is_not_heated_without_the_option(self):
@@ -3529,7 +3529,7 @@ class TestCmdAFCCalibrateToolZ:
         tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd())
         selected = [c.args[0] for c in tool.afc.run_script.call_args_list
                     if c.args[0].startswith("AFC_SELECT_TOOL")]
-        assert selected == ["AFC_SELECT_TOOL TOOL=extruder1", "AFC_SELECT_TOOL TOOL=extruder"]
+        assert selected == ["AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=", "AFC_SELECT_TOOL TOOL=extruder RESTORE_AXIS="]
         assert exts[1].gcode_z_offset == 0.0
         assert exts[0].gcode_z_offset == 0.2
 
@@ -3579,7 +3579,7 @@ class TestCmdAFCCalibrateToolZ:
         self._probe_results(tool, [0.0, 0.0])
         tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd())
         scripts = [c.args[0] for c in tool.afc.run_script.call_args_list]
-        assert scripts[-2:] == ["M104 S0", "AFC_UNSELECT_TOOL"]
+        assert scripts[-2:] == ["M104 S0", "AFC_UNSELECT_TOOL RESTORE_AXIS="]
 
     def test_the_last_tool_is_docked_after_the_offsets_are_saved(self):
         tool, exts = _make_z_tool()
@@ -3589,8 +3589,8 @@ class TestCmdAFCCalibrateToolZ:
         self._probe_results(tool, [0.0, 0.05])
         gcmd = _build_gcmd()
         tool.cmd_AFC_CALIBRATE_TOOL_Z(gcmd)
-        assert events[-3:] == ["saved", "saved", "AFC_UNSELECT_TOOL"]
-        assert tool.afc.run_script.call_args_list[-1].args == ("AFC_UNSELECT_TOOL", gcmd)
+        assert events[-3:] == ["saved", "saved", "AFC_UNSELECT_TOOL RESTORE_AXIS="]
+        assert tool.afc.run_script.call_args_list[-1].args == ("AFC_UNSELECT_TOOL RESTORE_AXIS=", gcmd)
         assert tool.logger.messages[-1] == ("info", "my_tc docking e1")
 
     def test_the_tool_stays_mounted_when_docking_after_is_off(self):
@@ -3598,7 +3598,7 @@ class TestCmdAFCCalibrateToolZ:
         self._probe_results(tool, [0.0, 0.05])
         tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd())
         scripts = [c.args[0] for c in tool.afc.run_script.call_args_list]
-        assert "AFC_UNSELECT_TOOL" not in scripts
+        assert "AFC_UNSELECT_TOOL RESTORE_AXIS=" not in scripts
         assert scripts[-1] == "M104 S0"
         assert not any(msg == ("info", "my_tc docking e1") for msg in tool.logger.messages)
 
@@ -3607,7 +3607,7 @@ class TestCmdAFCCalibrateToolZ:
         self._probe_results(tool, [0.0, 0.05])
         tool.afc.run_script.side_effect = (
             lambda s, g: (_ for _ in ()).throw(tool.printer.command_error("dock failed"))
-            if s == "AFC_UNSELECT_TOOL" else None)
+            if s == "AFC_UNSELECT_TOOL RESTORE_AXIS=" else None)
         with pytest.raises(Exception, match="dock failed"):
             tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd())
         assert [e.gcode_z_offset for e in exts] == [0.0, 0.05]
@@ -3661,3 +3661,262 @@ class TestCmdAFCCalibrateToolZ:
         assert tool.afc.run_script.call_args_list[-1].args[0] == "M104 S0"
         assert [e.gcode_z_offset for e in exts] == [0.5, 0.0, 0.0]
         tool.afc.function.ConfigRewrite.assert_not_called()
+
+
+# RESTORE_AXIS and restore_gcode
+
+def _make_restore_toolchanger(position=(10.0, 20.5, 3.0, 0.0), z_hop=0.5):
+    tool = _make_toolchanger()
+    tool.gcode_move.get_status.return_value = {"gcode_position": list(position)}
+    tool.afc.z_hop = z_hop
+    tool.afc.run_script = MagicMock()
+    tool.gcode_macro.create_template_context = MagicMock(return_value={"printer": "ctx"})
+    tool.get_status = MagicMock(return_value={"name": "tc"})
+    tool.restore_gcode = MagicMock()
+    tool.restore_gcode.render.return_value = "RENDERED_RESTORE"
+    return tool
+
+
+class TestAfcToolchangerInitRestoreGcode:
+    def test_loads_restore_gcode_with_the_default_template(self):
+        from extras.AFC_utils import DEFAULT_RESTORE_GCODE
+        tool = _make_toolchanger()
+        load_calls = tool.gcode_macro.load_template.call_args_list
+        restore_calls = [c for c in load_calls if c.args[1] == "restore_gcode"]
+        assert len(restore_calls) == 1
+        assert restore_calls[0].args[2] == DEFAULT_RESTORE_GCODE
+        assert tool.restore_gcode is tool.gcode_macro.load_template.return_value
+
+    def test_unselect_registers_the_restore_axis_option(self):
+        tool = _make_toolchanger()
+        calls = {c.args[1]: c for c in tool.functions.register_commands.call_args_list}
+        assert calls["AFC_UNSELECT_TOOL"].args[4] == {
+            "RESTORE_AXIS": {"type": "string", "default": "XYZ"}}
+        assert calls["AFC_SELECT_TOOL"].args[4]["RESTORE_AXIS"] == {
+            "type": "string", "default": "XYZ"}
+
+
+class TestRestoreAxes:
+    def test_defaults_to_all_axes(self):
+        tool = _make_restore_toolchanger()
+        assert tool._restore_axes(_build_gcmd()) == "XYZ"
+
+    def test_lower_case_is_accepted(self):
+        tool = _make_restore_toolchanger()
+        assert tool._restore_axes(_build_gcmd({"RESTORE_AXIS": "xy"})) == "XY"
+
+    def test_empty_restores_nothing(self):
+        tool = _make_restore_toolchanger()
+        assert tool._restore_axes(_build_gcmd({"RESTORE_AXIS": ""})) == ""
+
+    def test_axes_come_back_in_xyz_order_without_repeats(self):
+        tool = _make_restore_toolchanger()
+        assert tool._restore_axes(_build_gcmd({"RESTORE_AXIS": "zxz"})) == "XZ"
+
+    def test_an_invalid_axis_raises_naming_it(self):
+        tool = _make_restore_toolchanger()
+        gcmd = _build_gcmd({"RESTORE_AXIS": "XEA"})
+        with pytest.raises(Exception, match="invalid"):
+            tool._restore_axes(gcmd)
+        gcmd.error.assert_called_once_with(
+            "RESTORE_AXIS 'XEA' is invalid, use any of XYZ and not AE")
+
+
+class TestStartGcodePosition:
+    def test_returns_only_the_requested_axes(self):
+        tool = _make_restore_toolchanger(position=(10.0, 20.5, 3.0, 7.0))
+        assert tool._start_gcode_position("XZ") == {"X": 10.0, "Z": 3.0}
+
+    def test_no_axes_gives_an_empty_position(self):
+        tool = _make_restore_toolchanger()
+        assert tool._start_gcode_position("") == {}
+
+
+class TestRestorePosition:
+    def test_no_axes_runs_nothing(self):
+        tool = _make_restore_toolchanger()
+        tool._restore_position("", {}, None, _build_gcmd())
+        tool.restore_gcode.render.assert_not_called()
+        tool.afc.run_script.assert_not_called()
+
+    def test_runs_the_rendered_template_with_axes_and_position(self):
+        tool = _make_restore_toolchanger(z_hop=0.5)
+        extruder = MagicMock()
+        extruder.get_tool_status.return_value = {"name": "e1"}
+        gcmd = _build_gcmd()
+        tool._restore_position("XY", {"X": 1.0, "Y": 2.0}, extruder, gcmd)
+        tool.restore_gcode.render.assert_called_once_with({
+            "printer": "ctx", "tool": {"name": "e1"}, "toolchanger": {"name": "tc"},
+            "restore_axis": "XY", "restore_position": {"X": 1.0, "Y": 2.0}, "z_hop": 0.5})
+        tool.afc.run_script.assert_called_once_with("RENDERED_RESTORE", gcmd=gcmd)
+
+    def test_without_a_mounted_tool_the_template_gets_none(self):
+        tool = _make_restore_toolchanger()
+        tool._restore_position("Z", {"Z": 3.0}, None, _build_gcmd())
+        assert tool.restore_gcode.render.call_args.args[0]["tool"] is None
+
+
+class TestDefaultRestoreGcode:
+    @staticmethod
+    def _render(axes, position, z_hop):
+        import jinja2
+        from extras.AFC_utils import DEFAULT_RESTORE_GCODE
+        env = jinja2.Environment("{%", "%}", "{", "}", trim_blocks=True)
+        text = env.from_string(DEFAULT_RESTORE_GCODE).render(
+            restore_axis=axes, restore_position=position, z_hop=z_hop)
+        return [line.strip() for line in text.splitlines() if line.strip()]
+
+    def test_all_axes_lift_travel_then_lower(self):
+        lines = self._render("XYZ", {"X": 10.0, "Y": 20.5, "Z": 3.0}, 0.5)
+        assert lines == ["SAVE_GCODE_STATE NAME=_afc_restore", "G90", "G0 Z3.500",
+                         "G0 X10.000 Y20.500", "G0 Z3.000",
+                         "RESTORE_GCODE_STATE NAME=_afc_restore MOVE=0"]
+
+    def test_no_lift_without_z_hop(self):
+        lines = self._render("XYZ", {"X": 10.0, "Y": 20.5, "Z": 3.0}, 0)
+        assert lines[2:-1] == ["G0 X10.000 Y20.500", "G0 Z3.000"]
+
+    def test_xy_only_has_no_z_move(self):
+        lines = self._render("XY", {"X": 10.0, "Y": 20.5}, 0.5)
+        assert lines[2:-1] == ["G0 X10.000 Y20.500"]
+
+    def test_one_xy_axis_only_moves_that_axis(self):
+        lines = self._render("Y", {"Y": 20.5}, 0.5)
+        assert lines[2:-1] == ["G0 Y20.500"]
+
+    def test_z_only_has_no_lift_and_no_xy_move(self):
+        lines = self._render("Z", {"Z": 3.0}, 0.5)
+        assert lines[2:-1] == ["G0 Z3.000"]
+
+    def test_x_without_z_has_no_lift_even_with_z_hop(self):
+        lines = self._render("X", {"X": 10.0}, 0.5)
+        assert lines[2:-1] == ["G0 X10.000"]
+
+
+class TestCmdAFCSelectToolRestore:
+    def _setup(self, params, swap_result=True):
+        tool = _make_restore_toolchanger()
+        tool.tool_swap = MagicMock(return_value=swap_result)
+        extruder = _make_extruder_for_toolchanger(tool)
+        extruder.get_tool_status = MagicMock(return_value={"name": "e0"})
+        tool._ensure_homed = MagicMock()
+        return tool, extruder, _build_gcmd({"TOOL": "extruder", **params})
+
+    def test_restores_all_axes_by_default_after_the_swap(self):
+        tool, extruder, gcmd = self._setup({})
+        order = []
+        tool.tool_swap.side_effect = lambda *a, **k: order.append("swap") or True
+        tool.afc.run_script.side_effect = lambda *a, **k: order.append("restore")
+        tool.cmd_AFC_SELECT_TOOL(gcmd)
+        assert order == ["swap", "restore"]
+        context = tool.restore_gcode.render.call_args.args[0]
+        assert context["restore_axis"] == "XYZ"
+        assert context["restore_position"] == {"X": 10.0, "Y": 20.5, "Z": 3.0}
+        assert context["tool"] == {"name": "e0"}
+
+    def test_only_the_set_axes_are_passed(self):
+        tool, extruder, gcmd = self._setup({"RESTORE_AXIS": "xz"})
+        tool.cmd_AFC_SELECT_TOOL(gcmd)
+        context = tool.restore_gcode.render.call_args.args[0]
+        assert context["restore_axis"] == "XZ"
+        assert context["restore_position"] == {"X": 10.0, "Z": 3.0}
+
+    def test_empty_axis_skips_the_restore_but_still_swaps(self):
+        tool, extruder, gcmd = self._setup({"RESTORE_AXIS": ""})
+        tool.cmd_AFC_SELECT_TOOL(gcmd)
+        tool.tool_swap.assert_called_once_with(extruder.tc_lane, gcmd=gcmd)
+        tool.restore_gcode.render.assert_not_called()
+        tool.afc.run_script.assert_not_called()
+
+    def test_position_is_read_before_the_swap(self):
+        tool, extruder, gcmd = self._setup({})
+        def moved(*a, **k):
+            tool.gcode_move.get_status.return_value = {"gcode_position": [99.0, 99.0, 99.0, 0]}
+            return True
+        tool.tool_swap.side_effect = moved
+        tool.cmd_AFC_SELECT_TOOL(gcmd)
+        context = tool.restore_gcode.render.call_args.args[0]
+        assert context["restore_position"] == {"X": 10.0, "Y": 20.5, "Z": 3.0}
+
+    def test_a_failed_swap_does_not_restore(self):
+        tool, extruder, gcmd = self._setup({}, swap_result=False)
+        with pytest.raises(Exception, match="failed"):
+            tool.cmd_AFC_SELECT_TOOL(gcmd)
+        tool.restore_gcode.render.assert_not_called()
+
+    def test_an_invalid_axis_raises_before_swapping(self):
+        tool, extruder, gcmd = self._setup({"RESTORE_AXIS": "Q"})
+        with pytest.raises(Exception, match="invalid"):
+            tool.cmd_AFC_SELECT_TOOL(gcmd)
+        tool.tool_swap.assert_not_called()
+
+    def test_an_unknown_tool_does_not_restore(self):
+        tool, extruder, gcmd = self._setup({"TOOL": "missing"})
+        tool.cmd_AFC_SELECT_TOOL(gcmd)
+        tool.tool_swap.assert_not_called()
+        tool.restore_gcode.render.assert_not_called()
+        assert tool.logger.messages == [("error", "Key:missing invalid for TOOL")]
+
+
+class TestCmdAFCUnselectToolRestore:
+    def _setup(self, params, custom=None):
+        extruder = _make_extruder_obj()
+        extruder.custom_unselect = custom
+        tool = _make_toolchanger_for_unselect(current_extruder=extruder)
+        restore = _make_restore_toolchanger()
+        tool.gcode_move.get_status.return_value = restore.gcode_move.get_status.return_value
+        tool.afc.z_hop = 0.5
+        tool.afc.run_script = MagicMock()
+        tool.gcode_macro.create_template_context = MagicMock(return_value={"printer": "ctx"})
+        tool.get_status = MagicMock(return_value={"name": "tc"})
+        tool.restore_gcode = restore.restore_gcode
+        tool._native_swap = MagicMock(return_value=True)
+        tool._ensure_homed = MagicMock()
+        return tool, _build_gcmd(params)
+
+    def test_restores_all_axes_by_default_after_the_dock(self):
+        tool, gcmd = self._setup({})
+        order = []
+        tool._native_swap.side_effect = lambda *a, **k: order.append("dock") or True
+        tool.afc.run_script.side_effect = lambda *a, **k: order.append("restore")
+        tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        assert order == ["dock", "restore"]
+        context = tool.restore_gcode.render.call_args.args[0]
+        assert context["restore_axis"] == "XYZ"
+        assert context["restore_position"] == {"X": 10.0, "Y": 20.5, "Z": 3.0}
+        assert context["tool"] is None
+        assert tool.afc.current_state == State.IDLE
+
+    def test_only_the_set_axes_are_passed(self):
+        tool, gcmd = self._setup({"RESTORE_AXIS": "Y"})
+        tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        context = tool.restore_gcode.render.call_args.args[0]
+        assert context["restore_axis"] == "Y"
+        assert context["restore_position"] == {"Y": 20.5}
+
+    def test_empty_axis_skips_the_restore(self):
+        tool, gcmd = self._setup({"RESTORE_AXIS": ""})
+        tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        tool._native_swap.assert_called_once_with(None, gcmd)
+        tool.restore_gcode.render.assert_not_called()
+
+    def test_custom_unselect_also_restores(self):
+        tool, gcmd = self._setup({}, custom="MY_UNSELECT")
+        tool._run_custom_macro = MagicMock()
+        tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        tool._native_swap.assert_not_called()
+        tool.restore_gcode.render.assert_called_once()
+        tool.afc.run_script.assert_called_once_with("RENDERED_RESTORE", gcmd=gcmd)
+
+    def test_a_failed_dock_does_not_restore(self):
+        tool, gcmd = self._setup({})
+        tool._native_swap.return_value = False
+        with pytest.raises(Exception, match="failed"):
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        tool.restore_gcode.render.assert_not_called()
+
+    def test_an_invalid_axis_raises_before_docking(self):
+        tool, gcmd = self._setup({"RESTORE_AXIS": "A"})
+        with pytest.raises(Exception, match="invalid"):
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        tool._native_swap.assert_not_called()

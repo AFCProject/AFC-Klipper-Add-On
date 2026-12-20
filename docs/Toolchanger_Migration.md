@@ -58,12 +58,13 @@ params_park_z: 318
 | `T0`, `T1` commands | not registered, `Tn` stays AFC's lane map |
 | `SELECT_TOOL T=<n>` / `TOOL=` | `AFC_SELECT_TOOL TOOL=<extruder name or AFC_extruder name>` |
 | `UNSELECT_TOOL` | `AFC_UNSELECT_TOOL` |
+| `RESTORE_AXIS` of the select and unselect commands, `t_command_restore_axis` | `RESTORE_AXIS` of `AFC_SELECT_TOOL` and `AFC_UNSELECT_TOOL`, see below |
 | `VERIFY_TOOL_DETECTED T=<n>` | `AFC_VERIFY_TOOL_DETECTED EXTRUDER=<name>` |
 | `M106 S P`, `M107 P` | same, `P` is the extruder number. A `P` without a tool of that number is ignored with a warning, so slicer `P2` and `P3` for auxiliary and chamber fans do nothing. A tool with that number takes the command as its part fan. |
 
 Not supported: `initialize_on`, `require_tool_present`, `abort_on_tool_missing`, `verify_tool_pickup`,
 `transfer_fan_speed`, `uses_axis`, `on_axis_not_homed`, `error_gcode`, `recover_gcode`,
-`t_command_restore_axis`, tool probes, `ENTER_DOCKING_MODE`/`EXIT_DOCKING_MODE`,
+tool probes, `ENTER_DOCKING_MODE`/`EXIT_DOCKING_MODE`,
 `TEST_TOOL_DOCKING` and `SET_TOOL_PARAMETER`/`SAVE_TOOL_PARAMETER`. Errors during a swap pause the
 print through AFC's own error handling. Pickup and unselect are always verified when every tool has
 a `detection_pin`.
@@ -79,9 +80,8 @@ its `params_*`, `name`, `tool_number`, `gcode_*_offset`, `fan`, `detect_state`),
   the saved Z. Remove the moves to `restore_position` from `pickup_gcode` if you only use that
   workflow, but keep the move to your safe Y and end the `ROUNDED_G0` chain with `D=0`, so the
   toolhead is clear of the docks when AFC takes over. A direct `AFC_SELECT_TOOL` or
-  `AFC_UNSELECT_TOOL` does not return the toolhead, it restores the gcode state with `MOVE=0`.
-  A macro that calls them directly has to move back itself, or keep its own moves to
-  `restore_position`.
+  `AFC_UNSELECT_TOOL` restores the gcode state with `MOVE=0`, then returns the toolhead with
+  `restore_gcode`, see below.
 - `tool.params_*` values and `tool.detect_state` use the same names and values as KTC.
 - Replace `VERIFY_TOOL_DETECTED T={tool.tool_number}` with
   `AFC_VERIFY_TOOL_DETECTED EXTRUDER={tool.extruder}`.
@@ -90,6 +90,31 @@ its `params_*`, `name`, `tool_number`, `gcode_*_offset`, `fan`, `detect_state`),
 Gcode offsets are zeroed after `before_change_gcode`, so `dropoff_gcode`, `pickup_gcode` and
 `after_change_gcode` move in toolhead coordinates. `before_change_gcode` still runs with the
 offsets of the previous tool. The tool's `gcode_*_offset` are applied again once the swap is done.
+
+## Restoring the position
+
+`AFC_SELECT_TOOL` and `AFC_UNSELECT_TOOL` take `RESTORE_AXIS`, the axes to move back to the
+starting position once the tool is mounted or docked. It defaults to `XYZ`, and `RESTORE_AXIS=`
+with no value restores nothing. `restore_gcode` is only run when at least one axis is set, and it
+only gets the axes that are set. A failed change does not run it.
+
+`restore_gcode` is a template on `[AFC_Toolchanger]`. The default lifts Z by `z_hop` when X or Y
+and Z are restored, moves X and Y, then lowers Z. It has the values below on top of the usual
+`tool` and `toolchanger`. `tool` is `none` after an unselect.
+
+| Value | Meaning |
+|---|---|
+| `restore_axis` | Axes to restore in X, Y, Z order, for example `XY` |
+| `restore_position` | Starting position by axis, only for the axes in `restore_axis` |
+| `z_hop` | The `z_hop` of `[AFC]` |
+
+`restore_position` is in gcode coordinates, read before the tool changed. It is not the toolhead
+position given to the pickup and dropoff templates. The moves run after the gcode state and the
+offsets of the new tool are back, so the nozzle of the new tool ends up at the same gcode position.
+
+AFC's own toolchange workflow returns the toolhead itself, and `AFC_CALIBRATE_TOOL_Z` passes an
+empty `RESTORE_AXIS`. A macro that calls the commands inside such a workflow should do the same,
+or the toolhead moves twice.
 
 ## Extruder activation
 
