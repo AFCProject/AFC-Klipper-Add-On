@@ -1669,6 +1669,64 @@ class TestSetActiveTool:
         assert tool.active_tool is None
 
 
+class TestMountedToolName:
+    def test_names_the_active_tool(self):
+        tool = _make_toolchanger()
+        tool.active_tool = _make_native_tool(tool, "e1", "extruder1", 1)
+        assert tool.mounted_tool_name() == "e1"
+
+    def test_no_active_tool_has_no_name(self):
+        tool = _make_toolchanger()
+        tool.active_tool = None
+        assert tool.mounted_tool_name() is None
+
+
+class TestAdoptTool:
+    def test_tool_becomes_active_and_gets_the_transform(self):
+        tool = _make_toolchanger()
+        ext = _make_fan_tool(tool, "e1", "extruder1", 1, "T1_partfan")
+        tool._adopt_tool(ext)
+        assert tool.active_tool is ext
+        assert tool.transform.tool is ext
+
+    def test_tool_with_a_fan_takes_over_the_fan(self):
+        tool = _make_toolchanger()
+        ext = _make_fan_tool(tool, "e1", "extruder1", 1, "T1_partfan")
+        tool.pending_fan_speed = 0.5
+        tool._adopt_tool(ext)
+        assert tool.fan_tool is ext
+        assert tool.pending_fan_speed is None
+
+    def test_tool_without_a_fan_leaves_the_fan_state_alone(self):
+        tool = _make_toolchanger()
+        ext = _make_fan_tool(tool, "e1", "extruder1", 1, None)
+        tool.pending_fan_speed = 0.5
+        tool._adopt_tool(ext)
+        assert tool.active_tool is ext
+        assert tool.fan_tool is None
+        assert tool.pending_fan_speed == 0.5
+
+    def test_tool_is_set_through_set_active_tool(self):
+        tool = _make_toolchanger()
+        ext = _make_fan_tool(tool, "e1", "extruder1", 1, None)
+        tool._set_active_tool = MagicMock()
+        tool._adopt_tool(ext)
+        tool._set_active_tool.assert_called_once_with(ext)
+
+    def test_no_tool_clears_the_active_tool_and_the_transform(self):
+        tool = _make_toolchanger()
+        ext = _make_fan_tool(tool, "e1", "extruder1", 1, "T1_partfan")
+        tool._adopt_tool(ext)
+        tool.gcode_move.reset_last_position.reset_mock()
+        tool.pending_fan_speed = 0.5
+        tool._adopt_tool(None)
+        assert tool.active_tool is None
+        assert tool.transform.tool is None
+        tool.gcode_move.reset_last_position.assert_called_once_with()
+        assert tool.fan_tool is ext
+        assert tool.pending_fan_speed == 0.5
+
+
 class TestAdoptDetectedTool:
     def _setup(self):
         tool = _make_toolchanger()
@@ -2154,6 +2212,28 @@ class TestNativeSwap:
             "reset_last_position",
             ("RESTORE_GCODE_STATE NAME=_afc_toolchange MOVE=0", new, new),
         ]
+
+    def test_a_successful_swap_saves_the_vars(self):
+        tool, old, new, lane = self._setup()
+        tool.afc.save_vars.reset_mock()
+        assert tool._native_swap(lane, _build_gcmd()) is True
+        tool.afc.save_vars.assert_called_once_with()
+
+    def test_the_vars_are_saved_after_the_pickup_not_before(self):
+        tool, old, new, lane = self._setup()
+        events = _record_events(tool, lane)
+        tool.afc.save_vars = MagicMock(side_effect=lambda: events.append("save"))
+        tool._native_swap(lane, _build_gcmd())
+        names = [e if isinstance(e, str) else e[0] for e in events]
+        assert names.index("pickup_gcode:e1") < names.index("save")
+        assert names.count("save") == 1
+
+    def test_a_failed_swap_saves_the_vars_once_through_recovery(self):
+        tool, old, new, lane = self._setup()
+        new.pickup_gcode.render.side_effect = Exception("boom")
+        tool.afc.save_vars.reset_mock()
+        assert tool._native_swap(lane, _build_gcmd()) is False
+        tool.afc.save_vars.assert_called_once_with()
 
     def test_activate_after_pickup_runs_after_pickup_and_check_before_after_change(self):
         tool, old, new, lane = self._setup()

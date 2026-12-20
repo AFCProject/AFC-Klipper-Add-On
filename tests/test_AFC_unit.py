@@ -220,6 +220,25 @@ class TestGetStatus:
         assert status["buffers"] == []
 
 
+# ── check_runout ──────────────────────────────────────────────────────────────
+
+class TestPersistActiveTool:
+    def test_a_plain_unit_does_not_persist_the_active_tool(self):
+        assert afcUnit.persist_active_tool is False
+
+
+class TestMountedToolName:
+    def test_a_plain_unit_has_no_mounted_tool(self):
+        assert _make_unit().mounted_tool_name() is None
+
+
+class TestRestoreMountedTool:
+    def test_a_plain_unit_ignores_the_saved_tool(self):
+        unit = _make_unit()
+        assert unit.restore_mounted_tool("extruder1") is None
+        assert unit.logger.messages == []
+
+
 class TestCheckRunout:
     def test_returns_false(self):
         unit = _make_unit()
