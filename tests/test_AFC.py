@@ -2354,7 +2354,7 @@ class TestToolLoad_DestExtruderAlreadyLoaded:
         target_lane.tool_swap = MagicMock()
 
         call_order = []
-        target_lane.tool_swap.side_effect = lambda gcmd=None: call_order.append("swap")
+        target_lane.tool_swap.side_effect = lambda gcmd=None: call_order.append("swap") or True
         obj.TOOL_UNLOAD.side_effect = lambda *a, **kw: (call_order.append("unload"), True)[1]
 
         obj.TOOL_LOAD(target_lane, gcmd=gcmd)
@@ -2364,6 +2364,33 @@ class TestToolLoad_DestExtruderAlreadyLoaded:
         assert call_order.index("swap") < call_order.index("unload"), (
             f"tool_swap must precede TOOL_UNLOAD; order was {call_order}"
         )
+        obj.TOOL_UNLOAD.assert_called_once_with(loaded_lane, set_start_time=False, gcmd=gcmd)
+
+    def test_failed_tool_swap_stops_the_load(self):
+        """tool_swap reports its own error, TOOL_LOAD must not go on to unload or load."""
+        gcmd = MagicMock()
+        obj, target_lane, loaded_lane, dest_extruder = _make_afc_for_dest_extruder_loaded()
+        dest_extruder.th_extruder_name = "extruder1"
+        obj.function.get_current_extruder.return_value = "extruder"
+        target_lane.tool_swap = MagicMock(return_value=False)
+
+        result = obj.TOOL_LOAD(target_lane, gcmd=gcmd)
+
+        assert result is False
+        target_lane.tool_swap.assert_called_once_with(gcmd=gcmd)
+        obj.TOOL_UNLOAD.assert_not_called()
+
+    def test_no_tool_swap_when_extruder_already_active(self):
+        gcmd = MagicMock()
+        obj, target_lane, loaded_lane, dest_extruder = _make_afc_for_dest_extruder_loaded()
+        dest_extruder.th_extruder_name = "extruder1"
+        obj.function.get_current_extruder.return_value = "extruder1"
+        target_lane.tool_swap = MagicMock(return_value=False)
+
+        result = obj.TOOL_LOAD(target_lane, gcmd=gcmd)
+
+        target_lane.tool_swap.assert_not_called()
+        assert result is True
         obj.TOOL_UNLOAD.assert_called_once_with(loaded_lane, set_start_time=False, gcmd=gcmd)
 
 
@@ -2710,6 +2737,19 @@ class TestCmdToolUnload_ErrorCounting:
         obj.TOOL_UNLOAD.return_value = False
         obj.cmd_TOOL_UNLOAD(self._make_gcmd())
         obj.afc_stats.increase_unload_error_count.assert_called_once_with(obj)
+
+    def test_active_spool_is_kept_when_the_unload_fails(self):
+        """A failed unload leaves filament in the toolhead, so the spool stays active."""
+        obj, _ = self._make_cmd_afc()
+        obj.TOOL_UNLOAD.return_value = False
+        obj.cmd_TOOL_UNLOAD(self._make_gcmd())
+        obj.spool.set_active_spool.assert_not_called()
+
+    def test_active_spool_is_cleared_when_the_unload_succeeds(self):
+        obj, _ = self._make_cmd_afc()
+        obj.TOOL_UNLOAD.return_value = True
+        obj.cmd_TOOL_UNLOAD(self._make_gcmd())
+        obj.spool.set_active_spool.assert_called_once_with(None)
 
     def test_increase_unload_error_count_not_called_on_unload_success(self):
         """Distinguishes the failure branch from the success branch: no error
@@ -5706,6 +5746,15 @@ class TestToolUnload_CurLaneNoneAfterToolSwap:
         lane.tool_swap.assert_called_once()
         afc.unload_sequence.assert_not_called()
 
+    def test_failed_swap_returns_false_without_unloading(self):
+        afc, lane = self._make()
+        lane.tool_swap.return_value = False
+
+        result = afc.TOOL_UNLOAD(lane, force_unload=False, gcmd=MagicMock())
+
+        assert result is False
+        afc.unload_sequence.assert_not_called()
+
     def test_state_is_idle_after_no_lane_path(self):
         afc, lane = self._make()
         afc.TOOL_UNLOAD(lane, force_unload=False, gcmd=MagicMock())
@@ -6027,6 +6076,7 @@ def _make_afc_for_save_vars(prep_done=True):
     lane.get_status.return_value = {"map": ["T0"]}
     unit = MagicMock()
     unit.name = "Turtle_1"
+    unit.persist_active_tool = False
     unit.lanes = {"lane1": lane}
     obj.units = {"Turtle_1": unit}
     obj.lanes = {"lane1": lane}

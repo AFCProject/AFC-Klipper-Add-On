@@ -669,6 +669,45 @@ class TestSetupToolStartEndstop:
         assert "tool" not in lane.endstops
 
 
+class TestActivateToolheadExtruder:
+    def _make(self, active=None):
+        lane = _make_afc_lane()
+        lane.extruder_obj.toolhead_extruder = MagicMock()
+        lane.extruder_obj.toolhead_extruder.last_position = 42.5
+        lane.afc.toolhead = MagicMock()
+        lane.afc.toolhead.get_extruder.return_value = active
+        lane.printer = MagicMock()
+        return lane
+
+    def test_already_active_extruder_is_left_alone(self):
+        lane = self._make()
+        lane.afc.toolhead.get_extruder.return_value = lane.extruder_obj.toolhead_extruder
+        lane.activate_toolhead_extruder()
+        lane.afc.toolhead.flush_step_generation.assert_not_called()
+        lane.afc.toolhead.set_extruder.assert_not_called()
+        lane.printer.send_event.assert_not_called()
+
+    def test_other_extruder_is_activated_at_its_own_last_position(self):
+        lane = self._make(active=MagicMock())
+        lane.activate_toolhead_extruder()
+        lane.afc.toolhead.set_extruder.assert_called_once_with(
+            lane.extruder_obj.toolhead_extruder, 42.5)
+
+    def test_steps_are_flushed_before_the_extruder_is_set(self):
+        lane = self._make(active=MagicMock())
+        order = []
+        lane.afc.toolhead.flush_step_generation.side_effect = lambda: order.append("flush")
+        lane.afc.toolhead.set_extruder.side_effect = lambda *a: order.append("set")
+        lane.printer.send_event.side_effect = lambda *a: order.append("event")
+        lane.activate_toolhead_extruder()
+        assert order == ["flush", "set", "event"]
+
+    def test_activation_event_is_sent(self):
+        lane = self._make(active=MagicMock())
+        lane.activate_toolhead_extruder()
+        lane.printer.send_event.assert_called_once_with("extruder:activate_extruder")
+
+
 class TestSyncToExtruder:
     def test_noop_when_no_drive_stepper(self):
         lane = _make_afc_lane()
@@ -830,6 +869,26 @@ class TestToolSwap:
 
         # No AttributeError from calling into a None tc_unit_obj is itself
         # the proof the early return fired.
+
+    def test_nothing_to_swap_is_success(self):
+        lane = _make_afc_lane()
+        lane.extruder_obj.tc_unit_obj = None
+
+        assert lane.tool_swap(gcmd=MagicMock()) is True
+
+    def test_returns_toolchanger_result_on_success(self):
+        lane = _make_afc_lane()
+        lane.extruder_obj.tc_unit_obj = MagicMock()
+        lane.extruder_obj.tc_unit_obj.tool_swap.return_value = True
+
+        assert lane.tool_swap(MagicMock()) is True
+
+    def test_returns_toolchanger_result_on_failure(self):
+        lane = _make_afc_lane()
+        lane.extruder_obj.tc_unit_obj = MagicMock()
+        lane.extruder_obj.tc_unit_obj.tool_swap.return_value = False
+
+        assert lane.tool_swap(MagicMock()) is False
 
     def test_delegates_to_toolchanger_unit_with_set_start_time_false(self):
         lane = _make_afc_lane()

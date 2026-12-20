@@ -147,9 +147,6 @@ class afcFunction:
         self.printer.register_event_handler("klippy:connect", self.handle_connect)
         self.printer.register_event_handler("afc_stepper:register_macros",self.register_lane_macros)
         self.printer.register_event_handler("afc_hub:register_macros",self.register_hub_macros)
-        # TODO: Use or remove once fully moved away from KTC
-        # self.reactor = self.printer.get_reactor()
-        # self.activate_extruder_cb = self.reactor.register_timer( self.handle_activate_extruder )
         self.printer.register_event_handler("afc:moonraker_connect", self.handle_moonraker_connect)
         self.auto_var_file = None
         self.errorLog = {}
@@ -727,11 +724,11 @@ class afcFunction:
         # self.reactor.update_timer( self.activate_extruder_cb, self.reactor.monotonic() + 5 )
         self.handle_activate_extruder(0, gcmd="sub_command")
 
-    def handle_activate_extruder(self, eventtime, gcmd: AFCGcmd):
+    def handle_activate_extruder(self, eventtime: float, gcmd: AFCGcmd) -> None:
         """
-        Supposed to be a callback function from timer, currently this is not called from timer event.
-        TODO: Update this functionality before pushing to main/dev or once fully moved away from KTC
+        Syncs lane motors, buffers and leds to the lane loaded in the active toolhead extruder.
 
+        :param eventtime: Unused
         :param gcmd: command context to run the current-change macros through, if any
         """
 
@@ -772,8 +769,6 @@ class afcFunction:
         cur_lane_loaded.sync_to_extruder(gcmd=gcmd)
         cur_lane_loaded.unit_obj.select_lane( cur_lane_loaded, gcmd=gcmd )
         self.logger.debug("Activate extruder done")
-        # TODO: Remove or add back once fully moved away from KTC
-        # return self.reactor.NEVER
 
     def unset_lane_loaded(self, gcmd: GCodeCommand):
         """

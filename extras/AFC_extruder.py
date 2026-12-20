@@ -5,6 +5,7 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 from __future__ import annotations
 
+import ast
 import traceback
 import chelper
 from extras.force_move import calc_move_time
@@ -16,7 +17,7 @@ except ImportError:
 from configparser import Error as error
 from math import ceil
 
-from typing import TYPE_CHECKING, Optional, Union, Dict
+from typing import TYPE_CHECKING, Any, Optional, Union, Dict, cast
 
 if TYPE_CHECKING:
     from klippy import Printer
@@ -28,16 +29,19 @@ if TYPE_CHECKING:
     from toolhead import ToolHead
     from extras.heaters import Heater
     from extras.AFC import afc
-    from extras.AFC_ktc import AfcKtc
+    from extras.AFC_Toolchanger import AFCToolchangerUnit
     from extras.AFC_functions import afcFunction
     from extras.AFC_utils import AFC_moonraker
     from extras.AFC_lane import AFCLane
     from extras.filament_switch_sensor import SwitchSensor
+    from extras.gcode_macro import PrinterGCodeMacro, TemplateWrapper
 
 try: from extras.AFC_utils import ERROR_STR
 except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
 
-try: from extras.AFC_utils import add_filament_switch, VirtualFilamentSensor, PollingEndstopWrapper
+try: from extras.AFC_utils import (add_filament_switch, VirtualFilamentSensor,
+                                   PollingEndstopWrapper, DETECT_UNAVAILABLE, DETECT_ABSENT,
+                                   DETECT_PRESENT)
 except: raise error(ERROR_STR.format(import_lib="AFC_utils", trace=traceback.format_exc()))
 
 try: from extras.AFC_lane import AFCLane, AFCU1Lane
@@ -223,6 +227,11 @@ class AFCExtruderStats:
 class AFCExtruder:
     common_error = "[{}] not found in config file for {}"
     def __init__(self, config: ConfigWrapper) -> None:
+        """
+        Reads the extruder config and sets up the tool and its virtual lane.
+
+        :param config: AFC_extruder config section
+        """
         self.printer:Printer = config.get_printer()
         buttons         = self.printer.load_object(config, 'buttons')
         self.afc: afc   = self.printer.load_object(config, 'AFC')
@@ -288,14 +297,16 @@ class AFCExtruder:
                 raise error(f"{self.fullname} have overlapping led index(s) {list(led_index_intersection)}. Please fix and restart.")
 
         self.tc_unit_name: Optional[str] = config.get("toolchanger_unit", None)
-        self.tc_unit_obj: Optional[AfcKtc] = None
+        self.tc_unit_obj: Optional[AFCToolchangerUnit] = None
         self.tc_lane: Optional[AFCLane|None]            = None
+        # klipper-toolchanger tool of this extruder, only used with `backend: ktc`
         self.tool: Optional[str]        = config.get('tool', None)
-        self.tool_obj                   = None
+        self.tool_obj: Any              = None
         self.map: list                  = config.getlist('map', [])
         self.no_lanes                   = False
         self.custom_tool_swap: Optional[str] = config.get("custom_tool_swap", None)
         self.custom_unselect: Optional[str] = config.get("custom_unselect", None)
+        self._load_tool_config(config)
         self.enable_standalone_purge: bool  = config.getboolean("enable_standalone_purge",
                                                                 self.afc.enable_standalone_purge)
         self.standalone_auto_load_unload: bool  = config.getboolean("standalone_auto_load_unload",
@@ -429,6 +440,159 @@ class AFCExtruder:
     def __str__(self):
         return self.name
 
+    @property
+    def tool_number(self) -> int:
+        """
+        Tool number taken from the toolhead extruder name, `extruder` is 0 and `extruder3` is 3.
+        Falls back to 0 if the name has no number.
+
+        :return int: Tool number of the extruder
+        """
+        if self.th_extruder_name == "extruder":
+            return 0
+        try:
+            return int(self.th_extruder_name.replace("extruder", ""))
+        except ValueError:
+            return 0
+
+    def _load_tool_config(self, config: ConfigWrapper) -> None:
+        """
+        Reads native toolchanger settings (offsets, gcode templates, params and detection pin).
+        Options not set here fall back to the values in the `[AFC_Toolchanger]` section.
+
+        :param config: Config wrapper for this `[AFC_extruder]` section
+        """
+        tc_config: Optional[ConfigWrapper] = None
+        if self.tc_unit_name:
+            tc_section = f"AFC_Toolchanger {self.tc_unit_name}"
+            if config.has_section(tc_section):
+                tc_config = config.getsection(tc_section)
+
+        self.gcode_x_offset: float = self._tool_float(config, tc_config, "gcode_x_offset")
+        self.gcode_y_offset: float = self._tool_float(config, tc_config, "gcode_y_offset")
+        self.gcode_z_offset: float = self._tool_float(config, tc_config, "gcode_z_offset")
+
+        self.params: Dict[str, Any] = {}
+        if tc_config is not None:
+            self.params.update(self._get_params(tc_config))
+        self.params.update(self._get_params(config))
+
+        self.pickup_gcode: TemplateWrapper = self._tool_template(config, tc_config, "pickup_gcode")
+        self.dropoff_gcode: TemplateWrapper = self._tool_template(config, tc_config,
+                                                                  "dropoff_gcode")
+        self.before_change_gcode: TemplateWrapper = self._tool_template(config, tc_config,
+                                                                        "before_change_gcode")
+        self.after_change_gcode: TemplateWrapper = self._tool_template(config, tc_config,
+                                                                       "after_change_gcode")
+
+        self.fan_name: Optional[str] = config.get("fan", None)
+        self.fan: Any = None
+        self.detect_state: str = DETECT_UNAVAILABLE
+        self.detection_pin: Optional[str] = config.get("detection_pin", None)
+        if self.detection_pin:
+            self.printer.load_object(config, "buttons").register_buttons([self.detection_pin],
+                                                                         self._handle_detect)
+            self.detect_state = DETECT_PRESENT
+
+    def _tool_float(self, config: ConfigWrapper, tc_config: Optional[ConfigWrapper],
+                    option: str) -> float:
+        """
+        Float option from this section, falling back to the toolchanger section, then 0.0.
+
+        :param config: This `[AFC_extruder]` config section
+        :param tc_config: `[AFC_Toolchanger]` config section, if any
+        :param option: Option name to read
+        :return float: Option value
+        """
+        default = tc_config.getfloat(option, 0.0) if tc_config is not None else 0.0
+        return config.getfloat(option, default)
+
+    def _tool_template(self, config: ConfigWrapper, tc_config: Optional[ConfigWrapper],
+                       option: str) -> TemplateWrapper:
+        """
+        Gcode template from this section, falling back to the toolchanger section, then empty.
+
+        :param config: This `[AFC_extruder]` config section
+        :param tc_config: `[AFC_Toolchanger]` config section, if any
+        :param option: Option name to read
+        :return TemplateWrapper: Loaded template
+        """
+        default = tc_config.get(option, "") if tc_config is not None else ""
+        gcode_macro: PrinterGCodeMacro = self.printer.load_object(config, "gcode_macro")
+        template: TemplateWrapper = gcode_macro.load_template(config, option, default)
+        return template
+
+    def _get_params(self, config: ConfigWrapper) -> Dict[str, Any]:
+        """
+        Reads every `params_*` option as a python literal, option names keep the prefix.
+
+        :param config: Config section to read from
+        :return Dict[str, Any]: Parsed params
+        """
+        params: Dict[str, Any] = {}
+        for option in config.get_prefix_options("params_"):
+            try:
+                params[option] = ast.literal_eval(config.get(option))
+            except (ValueError, SyntaxError):
+                error_str = (f"Option '{option}' in section '{config.get_name()}' is not a "
+                             "valid python literal")
+                raise error(error_str)
+        return params
+
+    def uses_native_swap(self) -> bool:
+        """
+        True when this extruder is part of a toolchanger that changes tools itself, meaning the
+        unit does not use klipper-toolchanger and no `custom_tool_swap` macro is configured.
+        False until the toolchanger unit is known.
+
+        :return bool: True for native toolchanger tools
+        """
+        return (self.tc_unit_obj is not None
+                and self.tc_unit_obj.native_swap
+                and self.custom_tool_swap is None)
+
+    def _is_active_tool(self) -> bool:
+        """
+        Checks if the toolchanger has this tool picked up.
+
+        :return bool: True if this tool is the toolchanger's active tool
+        """
+        return (self.tc_unit_obj is not None
+                and getattr(self.tc_unit_obj, "active_tool", None) is self)
+
+    def _handle_detect(self, eventtime: float, is_triggered: bool) -> None:
+        """
+        Button callback for the detection pin. A triggered pin means the tool is not mounted,
+        matching klipper-toolchanger.
+
+        :param eventtime: Time of the pin change
+        :param is_triggered: True when the pin is triggered
+        """
+        self.detect_state = DETECT_ABSENT if is_triggered else DETECT_PRESENT
+        # A klipper-toolchanger unit does not follow detection pins
+        note_detect_change = getattr(self.tc_unit_obj, "note_detect_change", None)
+        if note_detect_change is not None:
+            note_detect_change(eventtime)
+
+    def get_tool_status(self) -> Dict[str, Any]:
+        """
+        Tool values exposed to toolchanger gcode templates as `tool`, same names as
+        klipper-toolchanger so existing dock macros keep working.
+
+        :return Dict[str, Any]: `params_*` values plus name, offsets and detection state
+        """
+        return {**self.params,
+                'name': self.name,
+                'toolchanger': self.tc_unit_name,
+                'detect_state': self.detect_state,
+                'tool_number': self.tool_number,
+                'extruder': self.th_extruder_name,
+                'fan': self.fan_name,
+                'active': self._is_active_tool(),
+                'gcode_x_offset': self.gcode_x_offset,
+                'gcode_y_offset': self.gcode_y_offset,
+                'gcode_z_offset': self.gcode_z_offset}
+
     def get_tool_start_endstop_for_lane(self, lane_name: str) -> Optional[PollingEndstopWrapper]:
         """
         Return a per-lane PollingEndstopWrapper that polls this extruder's U1
@@ -503,7 +667,7 @@ class AFCExtruder:
                 )
                 raise error(error_msg)
 
-    def handle_connect(self):
+    def handle_connect(self) -> None:
         """
         Handle the connection event.
         This function is called when the printer connects. It looks up AFC info
@@ -528,6 +692,13 @@ class AFCExtruder:
             self.tool_obj = self.printer.lookup_object(self.tool, None)
             if not self.tool_obj:
                 error_str = self.common_error.format(self.tool, self.fullname)
+                raise error(error_str)
+
+        if self.fan_name:
+            fan_str = f"fan_generic {self.fan_name}"
+            self.fan = self.printer.lookup_object(fan_str, None)
+            if not self.fan:
+                error_str = self.common_error.format(fan_str, self.fullname)
                 raise error(error_str)
 
         if self.park_detector:
@@ -952,6 +1123,10 @@ class AFCExtruder:
         heater = self.get_heater()
         current_temp, target_temp = heater.get_temp(eventtime)
 
+        if target_temp <= 0:
+            self._cancel_temp_wait(gcmd="callback")
+            return self.reactor.NEVER
+
         if (current_temp >= target_temp - self.afc.temp_wait_tolerance
             and current_temp <= target_temp + self.afc.temp_wait_tolerance):
             if self.tool_start_state:
@@ -977,6 +1152,29 @@ class AFCExtruder:
             self.logger.debug(f"{self.th_extruder_name}: waiting for temp: {current_temp}")
 
         return self.reactor.monotonic() + 1
+
+    def _cancel_temp_wait(self, gcmd: AFCGcmd) -> None:
+        """
+        Cancels a load or unload that is waiting for the hotend after its heater was turned off.
+        The lane and the virtual sensor go back to the state from before the sequence started.
+        The captured temperature is dropped and not restored, so the heater stays off.
+
+        :param gcmd: command context the lane state changes are run through
+        """
+        loaded_before = self.current_move_distance < 0
+        action = "unload" if loaded_before else "load"
+        tc_lane = cast(AFCLane, self.tc_lane)
+        self.load_active = False
+        self._set_standalone_lane_states(loaded_before, gcmd=gcmd)
+        self._apply_virtual_tool_start_state(loaded_before)
+        if self.tool_start == "virtual":
+            tc_lane._load_state = tc_lane.prep_state = loaded_before
+        tc_lane.status = AFCLaneState.TOOLED if loaded_before else AFCLaneState.NONE
+        self._captured_toolhead_temp = None
+        self.current_move_distance = 0
+        self.afc.save_vars()
+        self.logger.error(f"{self.th_extruder_name} heater was turned off, {action} of "
+                          f"{self.name} cancelled")
 
     def _update_tool_stn(self, length):
         """
@@ -1083,41 +1281,34 @@ class AFCExtruder:
 
         return True, ""
 
-    def on_shuttle(self):
+    def on_shuttle(self) -> bool:
         """
         Helper function to easily detect if a toolhead is on the shuttle or not. This function is
         for toolchangers and will return True for single toolhead printers.
 
-        :return bool: True if toolheads optotap sensor is triggered. Always returns True for single
-                      toolhead printers.
+        :return bool: True if the toolhead is mounted. Always returns True for single toolhead
+                      printers and for toolchangers with custom swap macros and no detection.
         """
-        # Return true if both are not set as this would be for single toolhead
-        # setups
-        if ( (self.tool_obj is None
-              and self.park_detector_obj is None)
-              and self.tc_unit_name is None):
-            return True
-
-        # Return true if toolchanger unit is defined but no tool object has been defined
-        # this could be because someone is using custom swap and unselect macros
-        if (self.tc_unit_name
-            and (self.tool_obj is None
-                 and self.park_detector_obj is None)):
-            return True
-
-        if (self.tool_obj
-            and hasattr(self.tool_obj, "detect_state")):
-            from extras.toolchanger import DETECT_PRESENT
-            return (
-                self.tool_obj.detect_state == DETECT_PRESENT or
-                self.tool_obj.main_toolchanger.get_selected_tool() == self.tool_obj
-            )
-        elif(self.park_detector_obj
-             and hasattr(self.park_detector_obj, "get_park_detector_status")):
-            status = self.park_detector_obj.get_park_detector_status()
-            return status.get('state') == 'ACTIVATE'
-        else:
+        if self.tool_obj is not None:
+            if hasattr(self.tool_obj, "detect_state"):
+                from extras.toolchanger import DETECT_PRESENT as KTC_DETECT_PRESENT
+                return bool(
+                    self.tool_obj.detect_state == KTC_DETECT_PRESENT
+                    or self.tool_obj.main_toolchanger.get_selected_tool() == self.tool_obj
+                )
+            if self.park_detector_obj is None:
+                return False
+        if self.detect_state != DETECT_UNAVAILABLE:
+            return (self.detect_state == DETECT_PRESENT
+                    or self._is_active_tool())
+        if self.park_detector_obj is not None:
+            if hasattr(self.park_detector_obj, "get_park_detector_status"):
+                status = self.park_detector_obj.get_park_detector_status()
+                return bool(status.get('state') == 'ACTIVATE')
             return False
+        if self.uses_native_swap():
+            return self._is_active_tool()
+        return True
 
     def prep_on_shuttle_check(self, lane: AFCLane, gcmd: AFCGcmd) -> str:
         """
@@ -1133,8 +1324,9 @@ class AFCExtruder:
         """
         msg = ""
         on_shuttle = ""
-        if (self.tool_obj
-            and self.tc_unit_name):
+        if (self.uses_native_swap()
+            or (self.tool_obj
+                and self.tc_unit_name)):
             lane.unit_obj.lane_tool_loaded_idle(lane, gcmd=gcmd)
             if self.on_shuttle():
                 on_shuttle = " and toolhead on shuttle"
@@ -1282,7 +1474,13 @@ class AFCExtruder:
         if not success:
             raise gcmd.error(error_string)
 
-    def get_status(self, eventtime=None):
+    def get_status(self, eventtime: Optional[float] = None) -> Dict[str, Any]:
+        """
+        Status of the extruder for the klipper status object.
+
+        :param eventtime: Event time of the status request, unused here
+        :return Dict[str, Any]: Extruder values and toolchanger tool state
+        """
         self.response = {}
         self.response['tool_stn'] = self.tool_stn
         self.response['tool_stn_unload'] = self.tool_stn_unload
@@ -1301,6 +1499,7 @@ class AFCExtruder:
         self.response['next_pickup'] = self.next_pickup
         self.response['status'] = self.status
         self.response['extruder_name'] = self.th_extruder_name
+        self.response.update(self.get_tool_status())
 
         return self.response
 
