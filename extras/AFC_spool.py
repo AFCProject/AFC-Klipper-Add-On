@@ -1623,6 +1623,8 @@ class AFCSpool:
         if self.afc.moonraker is None:
             self.logger.error(f"Moonraker is not available, cannot look up tag UID {tag_uid}")
             return
+        edits = self._filament_id_edits.get(cur_lane.name, 0)
+        resets = self._lane_resets.get(cur_lane.name, 0)
         version = self.afc.moonraker.spoolman_version
         if (version is None
             or version < self.MIN_SPOOLMAN_VERSION_FOR_TAG_LOOKUP):
@@ -1635,7 +1637,7 @@ class AFCSpool:
                              f"{tag_uid}, applying SPOOL_ID {fallback_id} to {cur_lane.name}")
             def on_done() -> None:
                 self._update_active_spool_if_current(cur_lane)
-            self._apply_fallback_spool_id(cur_lane, fallback_id, on_done)
+            self._apply_fallback_spool_id(cur_lane, fallback_id, on_done, edits, resets)
             return
         try:
             tag_uid = self._normalize_tag_uid(tag_uid)
@@ -1645,10 +1647,11 @@ class AFCSpool:
 
         self.afc.moonraker.get_spool_by_tag(
             tag_uid, lambda spools: self._handle_tag_lookup(cur_lane, tag_uid, fallback_id,
-                                                             spools))
+                                                             spools, edits, resets))
 
     def _handle_tag_lookup(self, cur_lane: AFCLane, tag_uid: str, fallback_id: Union[int, str],
-                           spools: Optional[list[dict[str, Any]]]) -> None:
+                           spools: Optional[list[dict[str, Any]]], filament_id_edits: int,
+                           lane_resets: int) -> None:
         """
         Applies the spool linked to a tag UID, or the fallback spool ID when Spoolman has
         no spool for the tag. Runs on the reactor thread when the tag lookup returns.
@@ -1657,6 +1660,8 @@ class AFCSpool:
         :param tag_uid: Normalized tag UID that was looked up
         :param fallback_id: Spool ID to use when no spool is linked to the tag, or ''
         :param spools: Spools Spoolman returned for this tag UID, None if the lookup failed
+        :param filament_id_edits: The lane's filament id edit count when the lookup was sent
+        :param lane_resets: The lane's spool data reset count when the lookup was sent
         """
         if spools is None:
             self.afc.error.AFC_error(f"Spoolman lookup failed for tag UID {tag_uid}", False,
@@ -1669,16 +1674,19 @@ class AFCSpool:
         if match is not None:
             if self._spool_on_other_lane(cur_lane, match["id"]):
                 return
-            self._apply_spool_data(cur_lane, match["id"], match, True, on_done)
+            self._apply_spool_data(cur_lane, match["id"], match, True, on_done, filament_id_edits,
+                                   lane_resets)
         elif fallback_id != '':
             self.logger.info(f"Tag UID {tag_uid} not found, "
                              f"applying SPOOL_ID {fallback_id} to {cur_lane.name}")
-            self._apply_fallback_spool_id(cur_lane, fallback_id, on_done)
+            self._apply_fallback_spool_id(cur_lane, fallback_id, on_done, filament_id_edits,
+                                          lane_resets)
         else:
             self.logger.info(f"No spool linked to tag UID {tag_uid}, {cur_lane.name} unchanged")
 
     def _apply_fallback_spool_id(self, cur_lane: AFCLane, fallback_id: Union[int, str],
-                                 on_done: Callable[[], None]) -> None:
+                                 on_done: Callable[[], None], filament_id_edits: int,
+                                 lane_resets: int) -> None:
         """
         Fetches a spool by ID from Spoolman and applies it to a lane, used when a tag
         UID lookup found no linked spool, or when Spoolman is too old to look one up.
@@ -1686,12 +1694,15 @@ class AFCSpool:
         :param cur_lane: Lane to assign the spool to
         :param fallback_id: Spool ID to fetch and apply
         :param on_done: Called once `_apply_spool_data` finishes applying the spool
+        :param filament_id_edits: The lane's filament id edit count when the lookup was sent
+        :param lane_resets: The lane's spool data reset count when the lookup was sent
         """
         if self._spool_on_other_lane(cur_lane, fallback_id):
             return
         self.afc.moonraker.get_spool(
             int(fallback_id),
-            lambda spool: self._apply_spool_data(cur_lane, fallback_id, spool, True, on_done))
+            lambda spool: self._apply_spool_data(cur_lane, fallback_id, spool, True, on_done,
+                                                 filament_id_edits, lane_resets))
 
     def _update_active_spool_if_current(self, cur_lane: AFCLane) -> None:
         """

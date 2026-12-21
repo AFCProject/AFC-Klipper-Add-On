@@ -7267,6 +7267,8 @@ class TestSetSpoolByTag:
         """A SPOOL_ID fallback still works on Spoolman too old for tag lookups."""
         spool, lane1, _ = _make_spool_for_tags()
         spool.afc.moonraker.spoolman_version = (0, 26, 9)
+        spool._filament_id_edits["lane1"] = 2
+        spool._lane_resets["lane1"] = 3
         spool._apply_fallback_spool_id = MagicMock()
         spool._set_spool_by_tag(lane1, "04A2B3C4", 5)
         assert spool.logger.messages == [
@@ -7275,6 +7277,7 @@ class TestSetSpoolByTag:
         spool.afc.moonraker.get_spool_by_tag.assert_not_called()
         args = spool._apply_fallback_spool_id.call_args.args
         assert args[:2] == (lane1, 5)
+        assert args[3:5] == (2, 3)
 
         on_done = args[2]
         spool._update_active_spool_if_current = MagicMock()
@@ -7318,20 +7321,22 @@ class TestSetSpoolByTag:
 
     def test_calls_handle_tag_lookup_with_lookup_result(self):
         spool, lane1, _ = _make_spool_for_tags()
+        spool._filament_id_edits["lane1"] = 2
+        spool._lane_resets["lane1"] = 3
         spool._handle_tag_lookup = MagicMock()
         spool._set_spool_by_tag(lane1, "04A2B3C4", 5)
 
         callback = spool.afc.moonraker.get_spool_by_tag.call_args.args[1]
         callback(["spools"])
 
-        spool._handle_tag_lookup.assert_called_once_with(lane1, "04A2B3C4", 5, ["spools"])
+        spool._handle_tag_lookup.assert_called_once_with(lane1, "04A2B3C4", 5, ["spools"], 2, 3)
 
 
 class TestHandleTagLookup:
     def test_failed_lookup_reports_error_and_applies_nothing(self):
         spool, lane1, _ = _make_spool_for_tags()
         spool._apply_spool_data = MagicMock()
-        spool._handle_tag_lookup(lane1, "04A2B3C4", 5, None)
+        spool._handle_tag_lookup(lane1, "04A2B3C4", 5, None, 0, 0)
         spool.afc.error.AFC_error.assert_called_once_with(
             "Spoolman lookup failed for tag UID 04A2B3C4", False, gcmd="callback")
         spool._apply_spool_data.assert_not_called()
@@ -7341,16 +7346,17 @@ class TestHandleTagLookup:
         spool, lane1, _ = _make_spool_for_tags()
         spool._apply_spool_data = MagicMock()
         match = _make_tag_spool(17)
-        spool._handle_tag_lookup(lane1, "04A2B3C4", 5, [match])
+        spool._handle_tag_lookup(lane1, "04A2B3C4", 5, [match], 2, 3)
         args = spool._apply_spool_data.call_args.args
         assert args[:4] == (lane1, 17, match, True)
+        assert args[5:7] == (2, 3)
         spool.afc.moonraker.get_spool.assert_not_called()
 
     def test_match_on_done_updates_active_spool(self):
         spool, lane1, _ = _make_spool_for_tags()
         spool._apply_spool_data = MagicMock()
         spool._update_active_spool_if_current = MagicMock()
-        spool._handle_tag_lookup(lane1, "04A2B3C4", '', [_make_tag_spool(17)])
+        spool._handle_tag_lookup(lane1, "04A2B3C4", '', [_make_tag_spool(17)], 0, 0)
         on_done = spool._apply_spool_data.call_args.args[4]
         on_done()
         spool._update_active_spool_if_current.assert_called_once_with(lane1)
@@ -7362,14 +7368,14 @@ class TestHandleTagLookup:
         untagged = _make_spool_result()
         untagged["id"] = 17
         spool._apply_spool_data = MagicMock()
-        spool._handle_tag_lookup(lane1, "04A2B3C4", '', [untagged])
+        spool._handle_tag_lookup(lane1, "04A2B3C4", '', [untagged], 0, 0)
         assert spool._apply_spool_data.call_args.args[:4] == (lane1, 17, untagged, True)
 
     def test_match_on_other_lane_logs_error_and_applies_nothing(self):
         spool, lane1, lane2 = _make_spool_for_tags()
         lane2.spool_id = 17
         spool._apply_spool_data = MagicMock()
-        spool._handle_tag_lookup(lane1, "04A2B3C4", 5, [_make_tag_spool(17)])
+        spool._handle_tag_lookup(lane1, "04A2B3C4", 5, [_make_tag_spool(17)], 0, 0)
         assert spool.logger.messages == [
             ("error", "SpoolId 17 already assigned to a lane, cannot assign to lane1.")]
         spool._apply_spool_data.assert_not_called()
@@ -7378,7 +7384,7 @@ class TestHandleTagLookup:
     def test_not_found_uses_fallback_id(self):
         spool, lane1, _ = _make_spool_for_tags()
         spool._apply_spool_data = MagicMock()
-        spool._handle_tag_lookup(lane1, "04A2B3C4", 5, [])
+        spool._handle_tag_lookup(lane1, "04A2B3C4", 5, [], 2, 3)
         assert spool.afc.moonraker.get_spool.call_args.args[0] == 5
         assert spool.logger.messages == [
             ("info", "Tag UID 04A2B3C4 not found, applying SPOOL_ID 5 to lane1")]
@@ -7387,11 +7393,12 @@ class TestHandleTagLookup:
         spool.afc.moonraker.get_spool.call_args.args[1](data)
         args = spool._apply_spool_data.call_args.args
         assert args[:4] == (lane1, 5, data, True)
+        assert args[5:7] == (2, 3)
 
     def test_fallback_on_other_lane_logs_error_and_skips_fetch(self):
         spool, lane1, lane2 = _make_spool_for_tags()
         lane2.spool_id = 5
-        spool._handle_tag_lookup(lane1, "04A2B3C4", 5, [])
+        spool._handle_tag_lookup(lane1, "04A2B3C4", 5, [], 0, 0)
         assert spool.logger.messages == [
             ("info", "Tag UID 04A2B3C4 not found, applying SPOOL_ID 5 to lane1"),
             ("error", "SpoolId 5 already assigned to a lane, cannot assign to lane1.")]
@@ -7403,7 +7410,7 @@ class TestHandleTagLookup:
         lane1.material = "PETG"
         spool._apply_spool_data = MagicMock()
         spool.clear_values = MagicMock()
-        spool._handle_tag_lookup(lane1, "04A2B3C4", '', [])
+        spool._handle_tag_lookup(lane1, "04A2B3C4", '', [], 0, 0)
         assert spool.logger.messages == [
             ("info", "No spool linked to tag UID 04A2B3C4, lane1 unchanged")]
         assert lane1.spool_id == 8
@@ -7412,13 +7419,42 @@ class TestHandleTagLookup:
         spool._apply_spool_data.assert_not_called()
         spool.afc.moonraker.get_spool.assert_not_called()
 
+    def test_lane_reset_during_lookup_discards_stale_match(self):
+        """Regression test for a real `_apply_spool_data` call: a lane reset sent
+        after the tag lookup request but before its response must still discard the
+        result, proving the reset counter captured in `_set_spool_by_tag` is forwarded
+        through `_handle_tag_lookup` instead of defaulting to 0."""
+        spool, lane1, _ = _make_spool_for_tags()
+        lane1.spool_id = None
+        resets_at_request = spool._lane_resets.get("lane1", 0)
+        spool.cancel_spool_lookups(lane1)
+        match = _make_tag_spool(17)
+        spool._handle_tag_lookup(lane1, "04A2B3C4", '', [match], 0, resets_at_request)
+        assert lane1.spool_id is None
+
+    def test_filament_id_edit_during_lookup_is_preserved(self):
+        """Regression test for a real `_apply_spool_data` call: a FILAMENT_ID edit sent
+        after the tag lookup request but before its response must not be clobbered by
+        the old-spool-clearing logic, proving the edit counter captured in
+        `_set_spool_by_tag` is forwarded through `_handle_tag_lookup` instead of
+        defaulting to 0."""
+        spool, lane1, _ = _make_spool_for_tags()
+        lane1.spool_id = 99
+        lane1.filament_id = "new_filament"
+        edits_at_request = spool._filament_id_edits.get("lane1", 0)
+        spool._filament_id_edits["lane1"] = edits_at_request + 1
+        match = _make_tag_spool(17)
+        spool._handle_tag_lookup(lane1, "04A2B3C4", '', [match], edits_at_request, 0)
+        assert lane1.spool_id == 17
+        assert lane1.filament_id == "new_filament"
+
 
 class TestApplyFallbackSpoolId:
     def test_other_lane_has_fallback_logs_error_and_skips_fetch(self):
         spool, lane1, lane2 = _make_spool_for_tags()
         lane2.spool_id = 5
         on_done = MagicMock()
-        spool._apply_fallback_spool_id(lane1, 5, on_done)
+        spool._apply_fallback_spool_id(lane1, 5, on_done, 0, 0)
         assert spool.logger.messages == [
             ("error", "SpoolId 5 already assigned to a lane, cannot assign to lane1.")]
         spool.afc.moonraker.get_spool.assert_not_called()
@@ -7427,10 +7463,28 @@ class TestApplyFallbackSpoolId:
         spool, lane1, _ = _make_spool_for_tags()
         spool._apply_spool_data = MagicMock()
         on_done = MagicMock()
-        spool._apply_fallback_spool_id(lane1, 5, on_done)
+        spool._apply_fallback_spool_id(lane1, 5, on_done, 2, 3)
         assert spool.afc.moonraker.get_spool.call_args.args[0] == 5
 
         data = _make_spool_result()
         spool.afc.moonraker.get_spool.call_args.args[1](data)
         args = spool._apply_spool_data.call_args.args
         assert args[:5] == (lane1, 5, data, True, on_done)
+        assert args[5:7] == (2, 3)
+
+    def test_lane_reset_during_fetch_discards_stale_fallback(self):
+        """Regression test for a real `_apply_spool_data` call: a lane reset sent
+        after the fallback SPOOL_ID fetch started but before it returns must still
+        discard the result, proving the reset counter passed in is forwarded through
+        to `_apply_spool_data` instead of defaulting to 0."""
+        spool, lane1, _ = _make_spool_for_tags()
+        lane1.spool_id = None
+        resets_at_request = spool._lane_resets.get("lane1", 0)
+        on_done = MagicMock()
+        spool._apply_fallback_spool_id(lane1, 5, on_done, 0, resets_at_request)
+
+        spool.cancel_spool_lookups(lane1)
+        data = _make_spool_result()
+        spool.afc.moonraker.get_spool.call_args.args[1](data)
+
+        assert lane1.spool_id is None
