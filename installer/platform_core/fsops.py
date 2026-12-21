@@ -61,7 +61,7 @@ def safe_copy(
 
     console.print_msg("WARNING", f"Destination already exists: {effective}")
     while True:
-        answer = prompter.ask(_CHOICE_PROMPT)
+        answer = ctx.answers.get("existing") or prompter.ask(_CHOICE_PROMPT)
         if answer is None:
             console.print_msg(
                 "INFO", f"No interactive input available; skipping: {effective}"

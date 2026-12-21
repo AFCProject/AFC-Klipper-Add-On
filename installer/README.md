@@ -10,6 +10,7 @@ installed and the output is a terminal, menus are drawn with it, otherwise with 
 ## Layout
 
 * `cli.py`, `app.py`, `__main__.py`: flag parsing, the install / update / U1 programs, dispatch.
+* `flag_install.py`: the install the long flags describe, run instead of the menus.
 * `startup.py`, `git_sync.py`: the checks before the menus, branch switching, self update.
 * `actions.py`: the functions the menus call (`RealActions`), wired to the flows.
 * `platform_core/`: `Context` (all settings), console and prompt I/O, command runner, file
@@ -101,6 +102,8 @@ You also need to:
 1. Put the list of values in `unit_registry/options.py` (next to `HTLF_BOARD_TYPES` and friends).
 2. Add the field, with its default, to `UnitSelection` in `unit_registry/selection.py`.
 3. Use `sel.<field>` in the unit's `copy_files()` / `install_additional()`.
+4. To let a command line flag set it, pass `flag="<name>"` to the `ChoiceOption` and add the flag
+   to the flag table (see "Installing from the long flags").
 
 ### A setting that applies to every install (like the macro toggles)
 
@@ -116,6 +119,62 @@ These are rows 1 to 6 on the main menu. Rows that can be edited are listed in `S
 `ui_menus/settings.py`: a short name and a function `set_x(ctx, text) -> message` that raises
 `ValueError("reason")` for bad input. The branch row is read only because changing it needs a
 restart.
+
+## Installing from the long flags
+
+`install-afc.sh --unit HTLF --board ERB ...` installs one unit without showing the menus. Any long
+flag runs `flag_install.py` instead of the main menu, and `--unit` is required with them.
+`--additional` adds another unit to an existing install. `install-afc.sh -h` lists every flag.
+
+### The flag table
+
+`LONG_FLAGS` in `cli.py` is the one table of long flags. Each row is a `Flag`:
+
+* `name`: the flag without its dashes.
+* `values`: the allowed values. `None` means free text or a value the install checks later, and
+  `NO_VALUE` means the flag takes no value.
+* `help`: the text `-h` shows. A line break continues under the help column.
+* `toggle`: for an on / off flag, the `TOGGLES` key it sets.
+* `scope`: `SCOPE_ANY`, `SCOPE_FIRST` for a first install only, or `SCOPE_ADDITIONAL` for adding
+  a unit only.
+* `metavar`: how `-h` names the value when `values` does not list it.
+
+The parser, `TOGGLE_FLAGS`, `flag_names(scope)` and the `-h` text are all derived from it, so a new
+flag is one row. A toggle flag also needs its `Toggle` row in `platform_core/toggles.py`, and a
+test fails if a toggle has no flag.
+
+### A unit declaring a flag
+
+Pass `flag="<name>"` to a `ChoiceOption` in the unit's `install_options()`:
+
+```python
+ChoiceOption("MyUnit Board Type", "myunit_board_type", MYUNIT_BOARD_TYPES, flag="board")
+```
+
+`UnitType.flag_options()` collects these, and `flag_install.py` checks the flag's value against
+the option's choices and stores it on the selection. Units can share a flag name, and a flag a
+unit does not declare is refused for it. The name needs a row in the flag table with
+`values=None`. When the allowed values depend on another choice, override `choices_for(sel)`, as
+`EmuLaneOption` does for the EMB-C lane limits.
+
+A unit that cannot take another unit of its type returns the reason from
+`additional_refusal(ctx)`. The flag install stops with it, where the menus show a warning.
+
+### The shell filter
+
+`afc_find_python` in `include/py_installer.sh` looks for `-y` before Python starts, so it cannot
+read the table. It names no flag: it drops every long flag and the word after it, unless that
+word is another flag, and keeps each short flag with its value, which may start with `--` as
+`getopts` allows. A new row in the table needs no change there, and a shim test runs every row
+through the filter.
+
+### The flow
+
+`run_flag_install` finds the unit, then runs `_install_first` or `_install_additional`. Both
+check the flags against the unit and their scope, put the answers on the same `MenuState` and
+`UnitSelection` the menus use, and call the menus' own steps, so the files written match a menu
+install. A question the flags did not answer is asked with `ask_until`. A problem with the flags
+prints an error and exits 1.
 
 ## Adding a menu or a screen
 
@@ -148,6 +207,9 @@ lines and line endings, and saves atomically:
 * Print with `console.print_msg(kind, text)` (`INFO`, `WARNING`, `ERROR`, anything else is plain).
 * Ask with `prompter.ask(prompt)`. It returns `None` at end of input; most callers then raise
   `InstallerExit(1)`.
+* To ask until the answer is acceptable, use `ask_until(prompter, prompt, valid)`. It trims the
+  answer, can report a rejected one, and stops the installer at end of input unless given an
+  answer to use instead.
 * Run commands through the `CommandRunner` (`runner.run([...])`, always an argument list). Never
   build shell strings. Tests swap in `FakeCommandRunner`, so nothing real runs.
 * To stop the installer, raise `InstallerExit(code)`. `app.py` turns it into the exit status.

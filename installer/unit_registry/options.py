@@ -62,6 +62,7 @@ class ChoiceOption(UnitOption):
         attr: str,
         choices: Tuple[str, ...],
         cast: Callable[[str], object] = str,
+        flag: str = "",
     ) -> None:
         """
         Create the option.
@@ -69,12 +70,23 @@ class ChoiceOption(UnitOption):
         :param label: row label, also used in the status message
         :param attr: the `UnitSelection` attribute that holds the value
         :param choices: the values to step through
-        :param cast: converts a choice before it is stored (for example `int`)
+        :param cast: converts a choice before it is stored, for example `int`
+        :param flag: the long command line flag that sets this option, empty for none
         """
         self.label = label
         self.attr = attr
         self.choices = choices
         self.cast = cast
+        self.flag = flag
+
+    def choices_for(self, sel: UnitSelection) -> Tuple[str, ...]:
+        """
+        The values allowed with the choices already made.
+
+        :param sel: the user's unit choices
+        :return Tuple[str, ...]: the allowed values
+        """
+        return self.choices
 
     def value(self, sel: UnitSelection) -> str:
         """
@@ -109,6 +121,17 @@ class ChoiceOption(UnitOption):
 class EmuLaneOption(ChoiceOption):
     """An EMU lane count limited by the selected board."""
 
+    def choices_for(self, sel: UnitSelection) -> Tuple[str, ...]:
+        """
+        The lane counts supported by the selected board.
+
+        :param sel: the user's unit choices
+        :return Tuple[str, ...]: the allowed lane counts
+        """
+        if sel.emu_board_type == "EMB_C":
+            return EMU_EMB_C_LANE_OPTIONS
+        return EMU_LANE_OPTIONS
+
     def activate(self, ctx: Context, console: Console, prompter: Prompter,
                  sel: UnitSelection) -> str:
         """
@@ -120,9 +143,7 @@ class EmuLaneOption(ChoiceOption):
         :param sel: the user's unit choices, lane count is updated
         :return str: the selected lane count message
         """
-        self.choices = EMU_LANE_OPTIONS
-        if sel.emu_board_type == "EMB_C":
-            self.choices = EMU_EMB_C_LANE_OPTIONS
+        self.choices = self.choices_for(sel)
         return super().activate(ctx, console, prompter, sel)
 
 
