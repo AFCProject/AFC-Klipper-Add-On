@@ -4,6 +4,7 @@ on:
       - main
       - DEV
       - multi_extruder
+      - hotend-changer
   workflow_dispatch:
 
 
