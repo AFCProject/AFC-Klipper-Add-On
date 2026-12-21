@@ -14,7 +14,7 @@ from __future__ import annotations
 import traceback
 from configparser import Error as error
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Union, cast
 
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from extras.AFC_z_probe import AfcZProbe
     from extras.AFC_extruder import AFCExtruder
     from extras.AFC_ktc import AfcKtc
+    from kinematics.extruder import ExtruderStepper
     from extras.gcode_macro import PrinterGCodeMacro, TemplateWrapper
     from extras.gcode_move import GCodeMove
 
@@ -46,6 +47,9 @@ except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.form
 
 # Either backend of a toolchanger unit
 AFCToolchangerUnit = Union["AfcToolchanger", "AfcKtc"]
+
+# Klipper command that fails when the active extruder has no stepper
+PRESSURE_ADVANCE_CMD = "SET_PRESSURE_ADVANCE"
 
 # Tool number used to order a lane without an extruder after every tool
 NO_TOOL_NUMBER = 9999
@@ -123,6 +127,10 @@ class AfcToolchanger(afcUnit):
     # Default of the activate_after_pickup option, True activates the klipper extruder after the
     # pickup and not before it
     activate_after_pickup = True
+    # Stepper that pressure advance is applied to, set by `_wrap_pressure_advance`
+    pressure_advance_stepper: ExtruderStepper
+    # Klipper handler of a SET_PRESSURE_ADVANCE without EXTRUDER, set by `_wrap_pressure_advance`
+    default_pressure_advance: Callable[[GCodeCommand], None]
 
     def __init__(self, config: ConfigWrapper) -> None:
         """
@@ -246,6 +254,36 @@ class AfcToolchanger(afcUnit):
         self._adopt_detected_tool()
         if any(tool.fan_name for tool in tools):
             self._register_fan_commands()
+
+    def _wrap_pressure_advance(self, stepper: ExtruderStepper) -> None:
+        """
+        Wraps klipper's handler for a `SET_PRESSURE_ADVANCE` without `EXTRUDER`. That handler
+        fails when the active extruder is a tool without a stepper, which is the case for every
+        tool that does not own the motor. Nothing is wrapped when klipper has no such handler.
+
+        :param stepper: Stepper that pressure advance is applied to when the active extruder has
+                        none, normally the one shared motor of the unit
+        """
+        mux = getattr(self.afc.gcode, "mux_commands", {}).get(PRESSURE_ADVANCE_CMD)
+        if (mux is None
+            or mux[1].get(None) is None):
+            return
+        self.pressure_advance_stepper = stepper
+        self.default_pressure_advance = mux[1][None]
+        mux[1][None] = self._handle_default_pressure_advance
+
+    def _handle_default_pressure_advance(self, gcmd: GCodeCommand) -> None:
+        """
+        Applies a `SET_PRESSURE_ADVANCE` without `EXTRUDER` to the unit's stepper when the active
+        extruder has none. Otherwise klipper's own handler runs.
+
+        :param gcmd: Command with the pressure advance parameters
+        """
+        extruder = self.printer.lookup_object("toolhead").get_extruder()
+        if getattr(extruder, "extruder_stepper", None) is None:
+            self.pressure_advance_stepper.cmd_SET_PRESSURE_ADVANCE(gcmd)
+            return
+        self.default_pressure_advance(gcmd)
 
     def mounted_tool_name(self) -> Optional[str]:
         """

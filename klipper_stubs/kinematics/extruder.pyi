@@ -3,6 +3,7 @@
 from typing import Any, Dict, Optional
 
 from configfile import ConfigWrapper
+from gcode import GCodeCommand
 from stepper import MCU_stepper
 
 class ExtruderStepper:
@@ -10,6 +11,7 @@ class ExtruderStepper:
 
     def __init__(self, config: ConfigWrapper) -> None: ...
     def sync_to_extruder(self, extruder_name: Optional[str]) -> None: ...
+    def cmd_SET_PRESSURE_ADVANCE(self, gcmd: GCodeCommand) -> None: ...
 
 class PrinterExtruder:
     extruder_stepper: Optional[ExtruderStepper]

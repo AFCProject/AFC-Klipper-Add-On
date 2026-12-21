@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import importlib.util
 import configparser
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 import pytest
 
@@ -3661,3 +3662,80 @@ class TestCmdAFCCalibrateToolZ:
         assert tool.afc.run_script.call_args_list[-1].args[0] == "M104 S0"
         assert [e.gcode_z_offset for e in exts] == [0.5, 0.0, 0.0]
         tool.afc.function.ConfigRewrite.assert_not_called()
+
+
+class TestAfcToolchangerWrapPressureAdvance:
+    def _gcode_with_mux(self, unit, values):
+        unit.afc.gcode.mux_commands = {"SET_PRESSURE_ADVANCE": ("EXTRUDER", values)}
+        return values
+
+    def test_default_handler_is_replaced_and_kept(self):
+        unit = _make_toolchanger()
+        original = MagicMock()
+        values = self._gcode_with_mux(unit, {None: original})
+        stepper = MagicMock()
+        unit._wrap_pressure_advance(stepper)
+        assert unit.default_pressure_advance is original
+        assert unit.pressure_advance_stepper is stepper
+        assert values[None] == unit._handle_default_pressure_advance
+
+    def test_named_extruder_handlers_are_left_alone(self):
+        unit = _make_toolchanger()
+        named = MagicMock()
+        values = self._gcode_with_mux(unit, {None: MagicMock(), "extruder": named})
+        unit._wrap_pressure_advance(MagicMock())
+        assert values["extruder"] is named
+
+    def test_nothing_is_wrapped_without_the_klipper_command(self):
+        unit = _make_toolchanger()
+        unit.afc.gcode.mux_commands = {}
+        unit._wrap_pressure_advance(MagicMock())
+        assert not hasattr(unit, "default_pressure_advance")
+        assert not hasattr(unit, "pressure_advance_stepper")
+
+    def test_nothing_is_wrapped_when_gcode_has_no_mux_table(self):
+        unit = _make_toolchanger()
+        assert not hasattr(unit.afc.gcode, "mux_commands")
+        unit._wrap_pressure_advance(MagicMock())
+        assert not hasattr(unit, "default_pressure_advance")
+        assert not hasattr(unit, "pressure_advance_stepper")
+
+    def test_nothing_is_wrapped_without_a_default_handler(self):
+        unit = _make_toolchanger()
+        named = MagicMock()
+        values = self._gcode_with_mux(unit, {"extruder": named})
+        unit._wrap_pressure_advance(MagicMock())
+        assert values == {"extruder": named}
+        assert not hasattr(unit, "default_pressure_advance")
+        assert not hasattr(unit, "pressure_advance_stepper")
+
+
+class TestAfcToolchangerHandleDefaultPressureAdvance:
+    def _unit(self, active_extruder):
+        unit = _make_toolchanger()
+        unit.pressure_advance_stepper = MagicMock()
+        unit.default_pressure_advance = MagicMock()
+        unit.printer._objects["toolhead"] = SimpleNamespace(
+            get_extruder=lambda: active_extruder)
+        return unit
+
+    def test_extruder_without_stepper_uses_the_motor(self):
+        unit = self._unit(SimpleNamespace(extruder_stepper=None))
+        gcmd = _build_gcmd({"ADVANCE": "0.02"})
+        unit._handle_default_pressure_advance(gcmd)
+        unit.pressure_advance_stepper.cmd_SET_PRESSURE_ADVANCE.assert_called_once_with(gcmd)
+        unit.default_pressure_advance.assert_not_called()
+
+    def test_extruder_without_the_attribute_uses_the_motor(self):
+        unit = self._unit(SimpleNamespace())
+        gcmd = _build_gcmd({"ADVANCE": "0.02"})
+        unit._handle_default_pressure_advance(gcmd)
+        unit.pressure_advance_stepper.cmd_SET_PRESSURE_ADVANCE.assert_called_once_with(gcmd)
+        unit.default_pressure_advance.assert_not_called()
+
+    def test_extruder_with_stepper_runs_the_klipper_handler(self):
+        unit = self._unit(SimpleNamespace(extruder_stepper=MagicMock()))
+        gcmd = _build_gcmd({"ADVANCE": "0.02"})
+        unit._handle_default_pressure_advance(gcmd)
+        unit.default_pressure_advance.assert_called_once_with(gcmd)
+        unit.pressure_advance_stepper.cmd_SET_PRESSURE_ADVANCE.assert_not_called()
