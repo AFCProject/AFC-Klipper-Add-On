@@ -3987,6 +3987,35 @@ class TestClearTail:
         assert lane.logger.messages == []
 
 
+class TestResetTailForPrint:
+    def _make(self, pending=True, tool_loaded=True, usable=True, filament=True):
+        lane = _make_afc_lane()
+        lane.tail_pending = pending
+        lane.tool_loaded = tool_loaded
+        lane.tail_end_pos = 550.0
+        lane.tail_last_pos = 400.0
+        lane.tail_sensor_usable = MagicMock(return_value=usable)
+        lane.get_toolhead_pre_sensor_state.return_value = filament
+        return lane
+
+    def test_a_tail_the_sensor_still_sees_stays_pending(self):
+        lane = self._make()
+        lane.reset_tail_for_print()
+        assert lane.tail_pending is True
+        assert lane.tail_end_pos is None
+        assert lane.tail_last_pos == 0.0
+        assert lane.logger.messages == []
+
+    @pytest.mark.parametrize("condition", ["pending", "tool_loaded", "usable", "filament"])
+    def test_any_other_tail_is_cleared(self, condition):
+        lane = self._make(**{condition: False})
+        lane.reset_tail_for_print()
+        assert lane.tail_pending is False
+        assert lane.tail_end_pos is None
+        assert lane.tail_last_pos == 0.0
+        assert lane.logger.messages == []
+
+
 class TestSetToolUnloaded:
     def _make_lane(self):
         lane = _make_afc_lane()
@@ -4469,6 +4498,14 @@ class TestPurgeTail:
         assert lane.purge_tail(gcmd="callback") is False
         lane.afc.do_poop_kick_wipe.assert_called_once()
         self._failed(lane, self.ERROR)
+
+    @pytest.mark.parametrize("purge_length", [0, -5, float("inf"), float("nan")])
+    def test_an_unusable_purge_length_uses_the_default(self, purge_length):
+        lane = self._make(positions=(400.0, 550.0), purge_length=purge_length,
+                          sensor_usable=False)
+        assert lane.purge_tail(gcmd="callback") is True
+        lane.afc.do_poop_kick_wipe.assert_called_once_with(lane, lane.extruder_obj,
+                                                           purge_length=72.111, gcmd="callback")
 
     def test_stops_purging_once_the_sensor_is_empty(self):
         lane = self._make(positions=(400.0, 460.0), purge_length=60)

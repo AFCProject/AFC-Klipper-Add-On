@@ -1269,6 +1269,20 @@ class AFCLane:
         self.tail_end_pos = None
         self.tail_last_pos = 0.0
 
+    def reset_tail_for_print(self) -> None:
+        """
+        Clear the tail left from an earlier print. A tail the toolhead sensor still sees stays
+        pending, without its old end position, so it isn't retracted as a normal load.
+        """
+        if (self.tail_pending
+            and self.tool_loaded
+            and self.tail_sensor_usable()
+            and self.get_toolhead_pre_sensor_state()):
+            self.tail_end_pos = None
+            self.tail_last_pos = 0.0
+        else:
+            self.clear_tail()
+
     def tail_remaining(self) -> Optional[float]:
         """
         Length in mm of the tail still in the path, counting the filament extruded since the
@@ -1303,6 +1317,9 @@ class AFCLane:
         poop_vars = self.printer.lookup_object("gcode_macro _AFC_POOP_VARS", None)
         if poop_vars is not None:
             chunk = float(poop_vars.variables.get("purge_length", chunk))
+        if not (math.isfinite(chunk)
+                and chunk > 0):
+            chunk = self.TAIL_PURGE_CHUNK
         purges_left = 2 * math.ceil(remaining / chunk)
 
         while remaining > 0:

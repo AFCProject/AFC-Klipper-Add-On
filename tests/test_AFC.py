@@ -3672,7 +3672,7 @@ class TestResetFileCallback:
         obj.lanes = {"lane1": MagicMock(), "lane2": MagicMock()}
         obj._reset_file_callback()
         for lane in obj.lanes.values():
-            lane.clear_tail.assert_called_once_with()
+            lane.reset_tail_for_print.assert_called_once_with()
 
     def test_resets_error_and_pause_state(self):
         obj = self._make()

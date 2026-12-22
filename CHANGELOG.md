@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `finish_tail_on_runout`, `tail_size` and `purge_tail` options, set in `[AFC]` or per unit.
   With `finish_tail_on_runout: True` the print uses up the tail of an empty spool before
-  changing to the runout lane or pausing.
+  changing to the runout lane or pausing. It pauses right away when there is no usable
+  toolhead sensor and the tail length is unknown.
 
 ### Fixed
 - Issue where homing is successful but sensors are not reading triggered after homing and end of failing after the retries

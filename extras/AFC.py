@@ -691,7 +691,7 @@ class afc:
         if self.print_data_metadata:
             self.print_data_metadata.reset()
         for lane in self.lanes.values():
-            lane.clear_tail()
+            lane.reset_tail_for_print()
         self.save_vars()
 
     def in_print_reactor_timer(self, eventtime):
