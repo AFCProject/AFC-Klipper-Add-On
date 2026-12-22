@@ -1261,6 +1261,14 @@ class AFCLane:
                     and self.extruder_obj.fila_tool_start is not None
                     and self.extruder_obj.fila_tool_start.runout_helper.sensor_enabled)
 
+    def clear_tail(self) -> None:
+        """
+        Forget the tail of an empty spool and where it was counted to.
+        """
+        self.tail_pending = False
+        self.tail_end_pos = None
+        self.tail_last_pos = 0.0
+
     def tail_remaining(self) -> Optional[float]:
         """
         Length in mm of the tail still in the path, counting the filament extruded since the
@@ -1389,7 +1397,7 @@ class AFCLane:
             or self.tail_end_pos is None):
             return self.reactor.NEVER
         if not self.afc.function.in_print():
-            self.tail_pending = False
+            self.clear_tail()
             return self.reactor.NEVER
 
         self.tail_last_pos = self.afc.function.get_extruder_pos(eventtime, self.tail_last_pos,
@@ -2062,7 +2070,7 @@ class AFCLane:
         :param gcmd: command context the led macros are run through, if any
         """
         self.tool_loaded = False
-        self.tail_pending = False
+        self.clear_tail()
         self.extruder_obj.lane_loaded = None
         self.status = AFCLaneState.NONE
 

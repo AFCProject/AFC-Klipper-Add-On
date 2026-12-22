@@ -3667,6 +3667,13 @@ class TestResetFileCallback:
         obj.reactor.unregister_timer.assert_not_called()
         assert obj.in_print_timer is new_timer
 
+    def test_clears_the_tail_of_every_lane(self):
+        obj = self._make()
+        obj.lanes = {"lane1": MagicMock(), "lane2": MagicMock()}
+        obj._reset_file_callback()
+        for lane in obj.lanes.values():
+            lane.clear_tail.assert_called_once_with()
+
     def test_resets_error_and_pause_state(self):
         obj = self._make()
         obj._reset_file_callback()

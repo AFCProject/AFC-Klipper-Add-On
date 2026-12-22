@@ -3974,6 +3974,19 @@ class TestHandleToolheadRunout:
         lane._perform_pause_runout.assert_not_called()
 
 
+class TestClearTail:
+    def test_resets_the_tail_state(self):
+        lane = _make_afc_lane()
+        lane.tail_pending = True
+        lane.tail_end_pos = 550.0
+        lane.tail_last_pos = 400.0
+        lane.clear_tail()
+        assert lane.tail_pending is False
+        assert lane.tail_end_pos is None
+        assert lane.tail_last_pos == 0.0
+        assert lane.logger.messages == []
+
+
 class TestSetToolUnloaded:
     def _make_lane(self):
         lane = _make_afc_lane()
