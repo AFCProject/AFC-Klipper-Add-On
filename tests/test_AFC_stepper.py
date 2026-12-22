@@ -16,7 +16,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 import pytest
 
-from extras.AFC_stepper import AFCExtruderStepper, TrapqAppendWrapper
+from extras.AFC_stepper import AFCExtruderStepper, TrapqAppendWrapper, _alloc_x_stepper_kinematics
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -576,6 +576,41 @@ class TestTrapqAppend:
         fn = MagicMock()
         obj.trapq_append(fn, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
         assert fn.call_count == 1
+
+
+# ── _alloc_x_stepper_kinematics ───────────────────────────────────────────────
+
+class TestAllocXStepperKinematics:
+    def test_calls_coefficient_signature_when_three_args(self):
+        """Current Klipper's 3-arg cartesian_stepper_alloc(double, double, double)
+        must be called with the x-axis coefficients, not the old axis char."""
+        _, ffi_main, ffi_lib = _make_chelper_mock(num_args=3)
+        _alloc_x_stepper_kinematics(ffi_main, ffi_lib)
+        ffi_lib.cartesian_stepper_alloc.assert_called_once_with(1., 0., 0.)
+
+    def test_calls_char_signature_when_not_three_args(self):
+        """Kalico/older Klipper's 1-arg cartesian_stepper_alloc(char) must be
+        called with the old axis char, not coefficients."""
+        _, ffi_main, ffi_lib = _make_chelper_mock(num_args=1)
+        _alloc_x_stepper_kinematics(ffi_main, ffi_lib)
+        ffi_lib.cartesian_stepper_alloc.assert_called_once_with(b'x')
+
+    def test_typeof_called_with_cartesian_stepper_alloc(self):
+        """ffi_main.typeof() must receive ffi_lib.cartesian_stepper_alloc as its
+        argument, so the detection inspects the right function."""
+        _, ffi_main, ffi_lib = _make_chelper_mock(num_args=3)
+        _alloc_x_stepper_kinematics(ffi_main, ffi_lib)
+        ffi_main.typeof.assert_called_once_with(ffi_lib.cartesian_stepper_alloc)
+
+    def test_returns_ffi_main_gc_result(self):
+        """The allocated pointer must be wrapped with ffi_main.gc(ptr, ffi_lib.free)
+        so Python's garbage collector frees the C allocation."""
+        _, ffi_main, ffi_lib = _make_chelper_mock(num_args=3)
+        result = _alloc_x_stepper_kinematics(ffi_main, ffi_lib)
+        ffi_main.gc.assert_called_once_with(
+            ffi_lib.cartesian_stepper_alloc.return_value, ffi_lib.free)
+        assert result is ffi_main.gc.return_value
+
 
 class TestDoEnable:
     def test_do_enable_enable_lines_is_none(self):

@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from installer.platform_core.constants import (
     DEFAULT_BRANCH,
@@ -54,6 +54,7 @@ class Context:
     backup_date: str = field(default_factory=_timestamp)
     original_args: List[str] = field(default_factory=list)
     home: Path = field(default_factory=Path.home)
+    answers: Dict[str, str] = field(default_factory=dict)    # long command line flags
 
     @classmethod
     def create(

@@ -49,7 +49,7 @@ except: raise error(ERROR_STR.format(import_lib="AFC", trace=traceback.format_ex
 try: from extras.AFC_stats import AFCStats_var
 except: raise error(ERROR_STR.format(import_lib="AFC_stats", trace=traceback.format_exc()))
 
-try: from extras.AFC_stepper import TrapqAppendWrapper
+try: from extras.AFC_stepper import TrapqAppendWrapper, _alloc_x_stepper_kinematics
 except: raise error(ERROR_STR.format(import_lib="AFC_stepper", trace=traceback.format_exc()))
 
 LARGE_TIME_OFFSET = 99999.9
@@ -398,8 +398,7 @@ class AFCExtruder:
                 self.motion_queuing = None
 
             ffi_main, ffi_lib = chelper.get_ffi()
-            self.stepper_kinematics = ffi_main.gc(
-                ffi_lib.cartesian_stepper_alloc(b'x'), ffi_lib.free)
+            self.stepper_kinematics = _alloc_x_stepper_kinematics(ffi_main, ffi_lib)
 
             trapq_append_wrapper = TrapqAppendWrapper()
             self.prev_sk = self.prev_trapq = None

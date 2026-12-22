@@ -163,6 +163,21 @@ class TestQueryPins:
         with pytest.raises(InstallerExit):
             query_fps_pin(RecordingConsole(), ScriptedPrompter([]), "F", "U")
 
+    @pytest.mark.parametrize("given,answers,expected", [
+        (("A", "T"), [], ("A", "T")),
+        (("A", ""), ["x"], ("A", "x")),
+        (("", "T"), ["y"], ("y", "T")),
+    ])
+    def test_given_tn_pins_are_not_asked_for(self, given, answers, expected) -> None:
+        console, prompter = RecordingConsole(), ScriptedPrompter(answers)
+        assert query_tn_pins(console, prompter, "TN", "U", "", "", *given) == expected
+        assert len(prompter.prompts) == len(answers)
+
+    def test_given_fps_pin_is_not_asked_for(self) -> None:
+        console, prompter = RecordingConsole(), ScriptedPrompter([])
+        assert query_fps_pin(console, prompter, "FPS_PSF", "U", "", "P1") == "P1"
+        assert prompter.prompts == []
+
 
 class TestAppendBufferConfig:
     def append(
@@ -467,6 +482,21 @@ class TestApplyUnitBuffer:
         assert f"[AFC_buffer {target.section_name}]" in text
         assert f"buffer: {target.section_name}" in text
 
+    @pytest.mark.parametrize("buffer,answers", [
+        ("TurtleNeck", {"advance-pin": "^ADV9", "trailing-pin": "^TRL9"}),
+        ("FPS_PSF", {"adc-pin": "ADC9"}),
+    ])
+    def test_pin_answers_are_written_without_asking(self, printer_tree, buffer, answers) -> None:
+        ctx = make_ctx(printer_tree)
+        ctx.answers = answers
+        target = write(ctx.afc_config_dir / "AFC_Turtle_1.cfg", "[AFC_BoxTurtle Turtle_1]\n")
+        prompter = ScriptedPrompter([])
+        sel = UnitSelection(installation_type="BoxTurtle (4-Lane)", unit_name="Turtle_1")
+        apply_unit_buffer(ctx, RecordingConsole(), prompter, sel, buffer)
+        assert prompter.prompts == []
+        for pin in answers.values():
+            assert pin in target.read_text()
+
 
 class TestApplySharedBuffer:
     def test_it_points_the_unit_at_the_buffer_and_drops_the_prebaked_one(
@@ -579,3 +609,9 @@ class TestPromptSharedBufferName:
             "'Gamma' is not one of the existing buffers.",
         ]
 
+    def test_a_given_name_is_returned_without_asking(self, printer_tree: PrinterTree) -> None:
+        ctx = self.ctx_with(printer_tree, ["TN"])
+        ctx.answers = {"share-buffer": "TN"}
+        chosen, console, prompter = self.ask(ctx, [])
+        assert chosen == "TN"
+        assert (prompter.prompts, console.messages) == ([], [])

@@ -1,0 +1,56 @@
+# AFC_Claymore integration test
+#
+# Verifies AFC_Claymore's overrides (_move_lane, system_Test with movement
+# forced off, unselect_lane, eject_lane delegating to afcBoxTurtle, and
+# calibrate_lane/calibration_lane_message delegating to afcBoxTurtle) load
+# correctly and run without error against a real Klipper process.
+#
+# Prerequisites:
+#   - tests/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_claymore_unit.cfg
+
+AFC_CLEAR_MESSAGE
+
+AFC_RECOVER_LANE LANE=lane1
+
+# --- Per-lane metadata commands ---
+SET_COLOR LANE=lane1 COLOR=FF0000
+SET_MATERIAL LANE=lane1 MATERIAL=PLA
+SET_WEIGHT LANE=lane1 WEIGHT=500
+
+# --- Prep/load flow: satisfies calibrate_lane's load/prep preconditions
+# below. [AFC_prep] enable is off in this fixture, so PREP never ran to mark
+# lane1 ready; the prep sensor callback is a no-op without this.
+SET_ATTR OBJECT="AFC_lane lane1" ATTR=_afc_prep_done VALUE=True
+
+# AFC_vivid.prep_load only homes to the load sensor while raw_load_state is
+# still false, so this must run before anything simulates that sensor.
+SIMULATE_CALLBACK OBJECT="AFC_lane lane1" METHOD=prep_callback STATE=1
+ASSERT TEST="{ printer['AFC_lane lane1'].loaded_to_hub }"
+
+# Set position extremely negative so that homing endstop in kalico does not halt the test
+AFC_STEPPER_HOME STEPPER=Claymore_1_drive ENABLE=1 SPEED=100 ACCEL=100 STOP_ON_ENDSTOP=1 DIST=500 ENDSTOP=lane1_load SYNC=1
+AFC_STEPPER_HOME STEPPER=Claymore_1_selector ENABLE=1 SPEED=100 ACCEL=100 STOP_ON_ENDSTOP=1 DIST=500 ENDSTOP=lane1_selector SYNC=1
+
+# Test non-homing move
+AFC_STEPPER_HOME STEPPER=Claymore_1_drive ENABLE=1 SPEED=100 ACCEL=100 STOP_ON_ENDSTOP=0 DIST=500 ENDSTOP=load SYNC=1
+AFC_STEPPER_HOME STEPPER=Claymore_1_drive ENABLE=1 SPEED=100 ACCEL=100 STOP_ON_ENDSTOP=0 DIST=500 ENDSTOP=load SYNC=0
+
+# unselect_lane: Claymore overrides this to call afc_vivid's super(), both
+# FORCE paths are exercised here.
+AFC_UNSELECT_LANE UNIT=Claymore_1 FORCE=0
+AFC_UNSELECT_LANE UNIT=Claymore_1 FORCE=1
+AFC_UNSELECT_LANE UNIT=Claymore_1 FORCE=1 MOVE_DIST=200
+
+# Fake filament at the load switch again. The virtual hub's state follows
+# any lane's load switch, so calibrate_lane now sees the hub as occupied.
+SIMULATE_CALLBACK OBJECT="AFC_lane lane1" METHOD=load_callback STATE=1
+
+# calibrate_lane delegates to afcBoxTurtle.calibrate_lane. It's reached for
+# real here (load/prep preconditions from above are satisfied), and rejects
+# cleanly on its own "hub not clear" check.
+CALIBRATE_AFC LANE=lane1
+EXPECT_LOG Hub is not clear, check before calibration

@@ -123,7 +123,8 @@ class Claymore(UnitType):
         """
         return [
             NameOption("Claymore Name"),
-            ChoiceOption("Claymore Board Type", "claymore_board_type", CLAYMORE_BOARD_TYPES),
+            ChoiceOption("Claymore Board Type", "claymore_board_type", CLAYMORE_BOARD_TYPES,
+                         flag="board"),
         ]
 
     def additional_options(self) -> List[UnitOption]:

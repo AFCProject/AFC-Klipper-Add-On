@@ -1,5 +1,7 @@
 # Automated Filament Control (AFC) Klipper Add-on
 
+[![Nightly Tests](https://github.com/AFCProject/AFC-Klipper-Add-On/actions/workflows/nightly.yaml/badge.svg)](https://github.com/AFCProject/AFC-Klipper-Add-On/actions/workflows/nightly.yaml)
+
 This Klipper plugin is for use with modern filament control systems such as BoxTurtle, NightOwl etc.
 
 More information about BoxTurtle can be found [here](https://github.com/ArmoredTurtle/BoxTurtle)

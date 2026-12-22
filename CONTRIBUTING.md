@@ -19,6 +19,7 @@ Thanks for your interest in contributing! Whether it's a bug report, new feature
 ### Code Style
 
 - Python code should follow [PEP 8](https://peps.python.org/pep-0008/) as closely as possible.
+- See [docs/CODING_STANDARD.md](docs/CODING_STANDARD.md) for the project's full coding standard.
 - Use meaningful commit messages.
 - Keep changes focused—avoid mixing unrelated fixes or features.
 

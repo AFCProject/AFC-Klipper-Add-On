@@ -1,3 +1,9 @@
+Use [docs/CODING_STANDARD.md](docs/CODING_STANDARD.md) as the coding standard for this
+repository. The rules below restate and extend parts of it; where the two disagree,
+these `AGENTS.md` rules take precedence, as `docs/CODING_STANDARD.md` itself states.
+AI agents must follow every rule in `docs/CODING_STANDARD.md`, including sections it
+labels *recommended*, not only the sections and `Must` column it marks mandatory.
+
 # Code Writing / Editing Rules
 
 - **Lines ≤100 characters** — break them up if they exceed that.

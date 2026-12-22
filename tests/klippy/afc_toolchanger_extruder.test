@@ -1,0 +1,14 @@
+# Regression test for AFC issue 963.
+#
+# An [AFC_extruder] with toolchanger_unit set allocates stepper_kinematics
+# through chelper at config load. Klipper f7e0207c changed the signature of
+# cartesian_stepper_alloc, which halted klippy at connect.
+#
+# Prerequisites:
+#   - test/dict/stm32h723.dict must exist (built from test/klippy/stm32h723.config)
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_toolchanger_extruder.cfg
+
+AFC_CLEAR_MESSAGE

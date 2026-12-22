@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12-13-2026]
+### Fixed
+- Updating Snapmaker purge logic to break purge lengths into smaller segements to not exceede extruders max_extrude_only_distance value.
+
+## [12-09-2026]
+### Fixed
+- Issue where homing is successful but sensors are not reading triggered after homing and end of failing after the retries
+
+## [12-06-2026]
+### Fixed
+- Fixed issue with toolchanger cartesian moves introduced in klipper(f7e0207c4)
+## [12-05-2026]
+### Fixed
+- Fixed breaking change from klipper(f7e0207c4)
+
 ## [12-04-2026]
 ### Added
 - Added support for the BMCU running the BMCU-Klipper firmware 1.0.4 as the `AFC_BMCU` unit type. AFC talks to the
@@ -15,6 +30,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the merger.
 - On a Snapmaker U1 head (`u1_filament_sensor_name`), BMCU lanes load and unload the way BMCU-Klipper's
   `snapmaker_u1` preset does.
+
+## [12-03-2026]
+### Added
+- Creality CFS box temperature and humidity: shown in `AFC_CFS_STATUS` and unit status, and
+  available as a `[temperature_sensor]` with `sensor_type: aht2x` and `cfs_unit`, so Fluidd and
+  Mainsail show both.
+## [12-01-2026]
+### Fixed
+- ACE 2 PREP no longer marks a lane staged at the hub just because its slot reads `ready`. Only a V1 unit
+  preloads a fresh spool to the hub itself; on the ACE 2 a spool that was inserted but never staged came up with
+  `load` true, and a tool load from it fed only the bowden length.
+- An ACE lane whose spool was pulled back out while AFC was still staging it after the insert, or while the unit was busy
+  with its own insert cycle, stayed `Loaded` over an empty slot until restart. The next settled poll that reads the
+  slot empty now runs the normal removal for that lane.
+- An ACE lane left `Loaded` (not staged, not in the toolhead) over a slot that has read empty on every settled poll
+  for 30 seconds is now unloaded. The window restarts on any `ready` read and on a reconnect, so the empty reads
+  the ACE gives after a power-up or USB reset do not unload anything.
+- `LANE_UNLOAD` and `AFC_ACE_LANE_RESET` on an ACE lane that is neither staged nor in the toolhead, over an empty
+  slot, now unload the lane without moving. They used to unwind the full eject length against an empty slot, and
+  `AFC_ACE_LANE_RESET` left the lane `Loaded`.
+### Added
+- `variable_part_cooling_only_cool_poop` in `_AFC_POOP_VARS`. When True with `part_cooling_fan`,
+  Poop keeps the fan off while extruding and runs it only during `purge_cool_time`.
 
 ## [11-28-2026]
 ### Fixed
@@ -27,6 +65,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ACE lane calibration for a lane with a hub sensor failed once load_to_hub staged it right after prep. Calibrating that lane (or "All lanes") now ejects the selected lane(s), prompts to fully remove and reinsert filament, then runs calibration once Continue is pressed.
 - `AFC_TOOL_STN_CALIBRATION` now starts measuring where the load stops after the `tool_end` sensor triggers when the lane's full load steps to it (standard load path with `pin_tool_end`), matching where that load starts `tool_stn`. It previously started at the `tool_start` sensor, so the saved `tool_stn` was too long by the `tool_end` load steps. (#935)
 - `AFC_TOOL_STN_CALIBRATION` now keeps the buffer off from the gear load until calibration ends, as a full load does until its `tool_stn` move is done. With the buffer on, its multiplier changed how far the lane pushed the tip before the extruder gears gripped it, so the measured `tool_stn` depended on the buffer's state (with `pin_tool_end`, the load could stop a step early; with `pin_tool_start` only, the first jog moves would overshoot). (#935)
+- A Spoolman spool rejected for its remaining weight no longer erases a `FILAMENT_ID` set with
+  `SET_FILAMENT_INFO` while its lookup was pending.
+- Clearing or ejecting a lane drops its pending Spoolman lookup, so the lookup cannot put the old
+  spool and its `filament_id` back on the lane.
 
 ### Added
 - Ability to turn on having AFC display a prompt to allow the user to select which lane goes with the correct T(n) macro when more than 4 of its T(n) mappings changed and user started print from printers screen or Snapmaker orca. Enabled with `u1_outside_map_enable: True` in AFC.cfg 
@@ -372,6 +414,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2026-07-26]
 ### Fixed
 - Fixed issue 804 by exposing AFC_VERSION to `afc/status` and AFC object endpoints for moonraker
+
+## [2026-08-23]
+### Fixed
+- AFC no longer crashes with `AttributeError: 'GCodeMove' object has no attribute 'absolute_extrude'` during tool changes on current Klipper master builds. Klipper renamed the `absolute_extrude` attribute to `allow_absolute_extrude` (v0.13.0-741 and newer); AFC now reads and restores whichever attribute name the host provides, so it keeps working on older and newer Klipper alike.
 
 ## [2026-07-24]
 ### Added

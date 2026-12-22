@@ -1,0 +1,21 @@
+# AFC filament-switch-sensor GUI commands integration test.
+#
+# QUERY_FILAMENT_SENSOR/SET_FILAMENT_SENSOR are registered for every
+# prep/load sensor (extras/AFC_utils.py), independent of
+# enable_sensors_in_gui -- only had unit-test coverage before.
+#
+# Prerequisites:
+#   - tests/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_with_lane.cfg
+
+AFC_CLEAR_MESSAGE
+
+G28
+
+QUERY_FILAMENT_SENSOR SENSOR=lane1_prep
+SET_FILAMENT_SENSOR SENSOR=lane1_prep ENABLE=1
+QUERY_FILAMENT_SENSOR SENSOR=lane1_load
+SET_FILAMENT_SENSOR SENSOR=lane1_load ENABLE=1
