@@ -99,7 +99,8 @@ class AfcAtc(AfcToolchanger):
         """
         Finds the shared motor before the base class adopts a tool detected at startup, since
         adopting a tool moves the motor onto it. Tools must not have a detection_pin of their
-        own, the unit has one for all of them.
+        own, the unit has one for all of them. Also makes a bare `SET_PRESSURE_ADVANCE` apply
+        to the shared motor when the active tool has no stepper.
         """
         motor_extruder = self.printer.lookup_object(self.motor_extruder_name, None)
         if motor_extruder is None:
@@ -122,6 +123,7 @@ class AfcAtc(AfcToolchanger):
                 raise error(error_str)
 
         self.motor_stepper = stepper
+        self._wrap_pressure_advance(stepper)
         super().handle_ready()
         self.has_detection = self.detection_pin is not None
 
