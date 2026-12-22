@@ -113,7 +113,8 @@ AFC's own toolchange workflow, such as `T0`, always returns all of XYZ itself. T
 
 `restore_gcode` is a template on `[AFC_Toolchanger]`. The default lifts Z by `z_hop` when X or Y
 and Z are restored, moves X and Y, then lowers Z. It has the values below on top of the usual
-`tool` and `toolchanger`. `tool` is `none` after an unselect.
+`tool` and `toolchanger`. After an unselect `tool` is the tool that was docked, and
+`toolchanger.tool` is `none`.
 
 | Value | Meaning |
 |---|---|

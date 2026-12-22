@@ -3822,7 +3822,7 @@ class TestRestorePosition:
             "restore_axis": "XY", "restore_position": {"X": 1.0, "Y": 2.0}, "z_hop": 0.5})
         tool.afc.run_script.assert_called_once_with("RENDERED_RESTORE", gcmd=gcmd)
 
-    def test_without_a_mounted_tool_the_template_gets_none(self):
+    def test_without_a_tool_the_template_gets_none(self):
         tool = _make_restore_toolchanger()
         tool._restore_position("Z", {"Z": 3.0}, None, _build_gcmd())
         assert tool.restore_gcode.render.call_args.args[0]["tool"] is None
@@ -3831,21 +3831,27 @@ class TestRestorePosition:
 class TestLimitZHop:
     def test_full_z_hop_below_the_maximum(self):
         tool = _make_restore_toolchanger(z_hop=5.0, max_z=300.0)
-        assert tool._limit_z_hop(100.0, None) == 5.0
+        assert tool._limit_z_hop(100.0) == 5.0
 
     def test_reduced_near_the_maximum(self):
         tool = _make_restore_toolchanger(z_hop=5.0, max_z=300.0)
-        assert tool._limit_z_hop(297.0, None) == 2.0
+        assert tool._limit_z_hop(297.0) == 2.0
 
     def test_never_negative(self):
         tool = _make_restore_toolchanger(z_hop=5.0, max_z=300.0)
-        assert tool._limit_z_hop(300.0, None) == 0.0
+        assert tool._limit_z_hop(300.0) == 0.0
 
     def test_counts_the_gcode_base_position_and_tool_offset(self):
         tool = _make_restore_toolchanger(position=(0.0, 0.0, 295.0, 0.0), z_hop=5.0,
                                          base_z=1.0, max_z=300.0)
-        extruder = MagicMock(gcode_z_offset=0.5)
-        assert tool._limit_z_hop(295.0, extruder) == 2.5
+        tool.transform.tool = MagicMock(gcode_z_offset=0.5)
+        assert tool._limit_z_hop(295.0) == 2.5
+
+    def test_offset_of_a_docked_tool_is_not_counted(self):
+        tool = _make_restore_toolchanger(z_hop=5.0, max_z=300.0)
+        docked = MagicMock(gcode_z_offset=1.5)
+        tool._restore_position("Z", {"Z": 297.0}, docked, _build_gcmd())
+        assert tool.restore_gcode.render.call_args.args[0]["z_hop"] == 2.0
 
     def test_restore_position_passes_the_limited_z_hop(self):
         tool = _make_restore_toolchanger(z_hop=5.0, max_z=300.0)
@@ -4015,14 +4021,22 @@ class TestCmdAFCUnselectToolRestore:
     def test_restores_all_axes_by_default_after_the_dock(self):
         tool, gcmd = self._setup({})
         order = []
-        tool._native_swap.side_effect = lambda *a, **k: order.append("dock") or True
+        tool.active_tool = _make_extruder_obj("e1")
+        tool.active_tool.get_tool_status.return_value = {"name": "e1"}
+
+        def _dock(*_a):
+            order.append("dock")
+            tool.active_tool = None
+            return True
+
+        tool._native_swap.side_effect = _dock
         tool.afc.run_script.side_effect = lambda *a, **k: order.append("restore")
         tool.cmd_AFC_UNSELECT_TOOL(gcmd)
         assert order == ["dock", "restore"]
         context = tool.restore_gcode.render.call_args.args[0]
         assert context["restore_axis"] == "XYZ"
         assert context["restore_position"] == {"X": 10.0, "Y": 20.5, "Z": 3.0}
-        assert context["tool"] is None
+        assert context["tool"] == {"name": "e1"}
         assert tool.afc.current_state == State.IDLE
 
     def test_only_the_set_axes_are_passed(self):
@@ -4066,9 +4080,13 @@ class TestCmdAFCUnselectToolRestore:
         tool, gcmd = self._setup({}, custom="MY_UNSELECT")
         tool.active_tool = None
         tool._run_custom_macro = MagicMock()
-        tool.afc.function.get_current_extruder_obj.return_value.t_command_restore_axis = "Z"
+        current = tool.afc.function.get_current_extruder_obj.return_value
+        current.t_command_restore_axis = "Z"
+        current.get_tool_status.return_value = {"name": "current"}
         tool.cmd_AFC_UNSELECT_TOOL(gcmd)
-        assert tool.restore_gcode.render.call_args.args[0]["restore_axis"] == "Z"
+        context = tool.restore_gcode.render.call_args.args[0]
+        assert context["restore_axis"] == "Z"
+        assert context["tool"] == {"name": "current"}
 
     def test_custom_unselect_without_a_known_tool_still_restores(self):
         tool, gcmd = self._setup({}, custom="MY_UNSELECT")

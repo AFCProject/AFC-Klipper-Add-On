@@ -520,14 +520,14 @@ class AfcToolchanger(afcUnit):
 
         :param axes: Axes to restore, as returned by `_restore_axes`
         :param position: Position by axis name, only the axes in `axes`
-        :param tool: Tool mounted after the change, None if none is
+        :param tool: Tool exposed to the template as `tool`, the docked one after an unselect
         :param gcmd: command context the rendered script is run through
         """
         if not axes:
             return
         z_hop = self.afc.z_hop
         if "Z" in axes:
-            z_hop = self._limit_z_hop(position["Z"], tool)
+            z_hop = self._limit_z_hop(position["Z"])
         context = {**self.gcode_macro.create_template_context(),
                    'tool': tool.get_tool_status() if tool is not None else None,
                    'toolchanger': self.get_status(),
@@ -536,18 +536,18 @@ class AfcToolchanger(afcUnit):
                    'z_hop': z_hop}
         self.afc.run_script(self.restore_gcode.render(context), gcmd=gcmd)
 
-    def _limit_z_hop(self, z: float, tool: Optional[AFCExtruder]) -> float:
+    def _limit_z_hop(self, z: float) -> float:
         """
-        `z_hop` of `[AFC]`, reduced so the lift stays below the Z axis maximum.
+        `z_hop` of `[AFC]`, reduced so the lift stays below the Z axis maximum. Only the offset
+        of a mounted tool counts, a docked one no longer applies to moves.
 
         :param z: Gcode Z position that is lifted from
-        :param tool: Tool mounted while moving, None if none is
         :return float: Lift distance, never negative
         """
         status = self.gcode_move.get_status()
         offset = status['position'][2] - status['gcode_position'][2]
-        if tool is not None:
-            offset += tool.gcode_z_offset
+        if self.transform.tool is not None:
+            offset += self.transform.tool.gcode_z_offset
         max_z = self.afc.toolhead.get_status(0)['axis_maximum'][2]
         z_hop: float = max(0.0, min(self.afc.z_hop, max_z - 1 - z - offset))
         return z_hop
@@ -621,7 +621,9 @@ class AfcToolchanger(afcUnit):
         ```
         """
         current_extruder = self.afc.function.get_current_extruder_obj()
-        axes = self._restore_axes(gcmd, self.active_tool or current_extruder)
+        # Captured before docking clears the active tool
+        docked_tool = self.active_tool or current_extruder
+        axes = self._restore_axes(gcmd, docked_tool)
         custom_unselect = current_extruder.custom_unselect if current_extruder else None
         if (self.active_tool is None
             and not custom_unselect):
@@ -664,7 +666,7 @@ class AfcToolchanger(afcUnit):
         self.afc.current_state = State.IDLE
         if current_extruder:
             current_extruder.status = State.IDLE
-        self._restore_position(axes, start, None, gcmd)
+        self._restore_position(axes, start, docked_tool, gcmd)
 
 
     def tool_swap(self, lane: AFCLane, set_start_time: bool=True, *, gcmd: AFCGcmd,
