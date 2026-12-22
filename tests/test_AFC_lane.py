@@ -4584,6 +4584,17 @@ class TestStartRunout:
         lane._start_runout(gcmd="callback")
         assert lane.disable_buffer.call_count == disables
 
+    def test_a_second_call_leaves_the_tail_end_where_it_was(self):
+        lane = self._make(has_sensor=False, tail_size=300.0)
+        lane._start_runout(gcmd="callback")
+        lane.afc.function.get_extruder_pos.return_value = 400.0
+        lane._start_runout(gcmd="callback")
+        assert lane.tail_end_pos == 550.0
+        lane.reactor.update_timer.assert_called_once_with("timer", 101.0)
+        lane.disable_buffer.assert_called_once_with()
+        assert lane.logger.messages == [
+            ("info", "lane1 ran out, printing 300mm of its tail first")]
+
     def test_option_off_with_a_runout_lane_changes_lanes_now(self):
         lane = self._make(finish_tail=False)
         lane._start_runout(gcmd="callback")

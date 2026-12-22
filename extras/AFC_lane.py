@@ -1357,6 +1357,8 @@ class AFCLane:
         if not self.unit_obj.finish_tail_on_runout:
             self._perform_runout(gcmd=gcmd)
             return
+        if self.tail_pending:
+            return
 
         self.disable_buffer()
         tail_length = self._tail_length()
