@@ -186,6 +186,9 @@ class TestExcludeTypes:
     def test_openams_in_exclude_types(self):
         assert "OpenAMS" in EXCLUDE_TYPES
 
+    def test_bmcu_in_exclude_types(self):
+        assert "BMCU" in EXCLUDE_TYPES
+
 
 # ── AFCLane initialization ────────────────────────────────────────────────────
 # AFCLane.__init__ is tightly coupled to Klipper's runtime; we bypass it with

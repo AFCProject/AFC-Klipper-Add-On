@@ -1,0 +1,8 @@
+# Config test: load_pressure_pct above the BMCU firmware's 95 % limit.
+#
+# Klipper's range check should raise an error that causes klipper to stop loading.
+DICTIONARY stm32h723.dict
+CONFIG afc_bmcu_pressure_out_of_range.cfg
+
+# Test should fail because klipper should raise an error
+SHOULD_FAIL
