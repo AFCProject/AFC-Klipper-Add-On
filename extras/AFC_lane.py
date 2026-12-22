@@ -1360,8 +1360,6 @@ class AFCLane:
             error_str = (f"{self.name} ran out and there is no toolhead sensor or tail_size to "
                          f"tell when its tail is used up.\nPlease load {self.runout_lane} into "
                          "the toolhead and then hit resume to continue.")
-            self.status = AFCLaneState.NONE
-            self.unit_obj.lane_not_ready(self, gcmd=gcmd)
             self.afc.error.AFC_error(error_str, gcmd=gcmd)
 
     def tail_size_callback(self, eventtime: float) -> float:

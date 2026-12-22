@@ -4649,13 +4649,14 @@ class TestStartRunout:
                                                            (False, False)])
     def test_no_tail_end_to_wait_for_with_a_runout_lane_reports_it(self, has_sensor, runout_sensor):
         lane = self._make(has_sensor=has_sensor, runout_sensor=runout_sensor)
+        lane.status = AFCLaneState.TOOLED
         lane._start_runout(gcmd="callback")
         lane.afc.error.AFC_error.assert_called_once_with(
             "lane1 ran out and there is no toolhead sensor or tail_size to tell when its tail "
             "is used up.\nPlease load lane2 into the toolhead and then hit resume to continue.",
             gcmd="callback")
-        assert lane.status == AFCLaneState.NONE
-        lane.unit_obj.lane_not_ready.assert_called_once_with(lane, gcmd="callback")
+        assert lane.status == AFCLaneState.TOOLED
+        lane.unit_obj.lane_not_ready.assert_not_called()
         assert lane.tail_pending is False
         assert lane.logger.messages == []
         lane._perform_infinite_runout.assert_not_called()
