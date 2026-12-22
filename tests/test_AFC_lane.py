@@ -4380,9 +4380,13 @@ class TestPurgeTail:
                             "macro.\nOnce that is done hit resume to continue printing.")
 
     def _make(self, end_pos=550.0, positions=(400.0, 550.0), poop=True, sensor_usable=True,
-              sensor_on=False, next_lane=None, purge=True):
+              sensor_on=False, next_lane=None, purge=True, purge_length=None):
         lane = _make_afc_lane()
         lane.unit_obj.purge_tail = purge
+        poop_vars = (None if purge_length is None
+                     else MagicMock(variables={"purge_length": purge_length}))
+        lane.printer = MagicMock()
+        lane.printer.lookup_object.return_value = poop_vars
         lane.tail_end_pos = end_pos
         lane.tail_last_pos = 250.0
         lane.extruder_obj.toolhead_extruder = "extruder"
@@ -4407,26 +4411,56 @@ class TestPurgeTail:
         lane.afc.error.handle_lane_failure.assert_called_once_with(lane, message, gcmd="callback")
 
     def test_purges_what_is_left_of_the_tail(self):
-        lane = self._make()
+        lane = self._make(positions=(500.0, 550.0))
         assert lane.purge_tail(gcmd="callback") is True
         lane.afc.do_poop_kick_wipe.assert_called_once_with(lane, lane.extruder_obj,
-                                                           purge_length=150.0, gcmd="callback")
+                                                           purge_length=50.0, gcmd="callback")
+        lane.printer.lookup_object.assert_called_once_with("gcode_macro _AFC_POOP_VARS", None)
         lane.afc.error.handle_lane_failure.assert_not_called()
 
-    def test_purges_again_when_the_macro_extrudes_less_than_asked(self):
-        # A purge_length_modifier of 0.6 turns the 150mm asked for into 90mm
-        lane = self._make(positions=(400.0, 490.0, 560.0))
+    def test_long_tail_is_purged_in_chunks(self):
+        lane = self._make(positions=(400.0, 460.0, 520.0, 550.0), purge_length=60,
+                          sensor_usable=False)
         assert lane.purge_tail(gcmd="callback") is True
         assert lane.afc.do_poop_kick_wipe.call_args_list == [
-            call(lane, lane.extruder_obj, purge_length=150.0, gcmd="callback"),
-            call(lane, lane.extruder_obj, purge_length=60.0, gcmd="callback")]
+            call(lane, lane.extruder_obj, purge_length=60.0, gcmd="callback"),
+            call(lane, lane.extruder_obj, purge_length=60.0, gcmd="callback"),
+            call(lane, lane.extruder_obj, purge_length=30.0, gcmd="callback")]
         lane.afc.error.handle_lane_failure.assert_not_called()
 
+    def test_chunk_defaults_without_poop_macro_variables(self):
+        lane = self._make(positions=(400.0, 550.0), sensor_usable=False)
+        assert lane.purge_tail(gcmd="callback") is True
+        lane.afc.do_poop_kick_wipe.assert_called_once_with(lane, lane.extruder_obj,
+                                                           purge_length=72.111, gcmd="callback")
+
+    def test_purges_again_when_the_macro_extrudes_less_than_asked(self):
+        lane = self._make(positions=(400.0, 436.0, 472.0, 508.0, 544.0, 550.0), purge_length=60,
+                          sensor_usable=False)
+        assert lane.purge_tail(gcmd="callback") is True
+        assert [c.kwargs["purge_length"] for c in lane.afc.do_poop_kick_wipe.call_args_list] == [
+            60.0, 60.0, 60.0, 42.0, 6.0]
+        lane.afc.error.handle_lane_failure.assert_not_called()
+
+    def test_gives_up_after_twice_the_expected_purges(self):
+        positions = (400.0, 410.0, 420.0, 430.0, 440.0, 450.0, 460.0)
+        lane = self._make(positions=positions, purge_length=60, sensor_usable=False)
+        assert lane.purge_tail(gcmd="callback") is False
+        assert lane.afc.do_poop_kick_wipe.call_count == 6
+        self._failed(lane, self.ERROR)
+
     def test_a_purge_that_moves_no_filament_fails(self):
-        lane = self._make(positions=(400.0, 400.0))
+        lane = self._make(positions=(400.0, 400.0), sensor_on=True)
         assert lane.purge_tail(gcmd="callback") is False
         lane.afc.do_poop_kick_wipe.assert_called_once()
         self._failed(lane, self.ERROR)
+
+    def test_stops_purging_once_the_sensor_is_empty(self):
+        lane = self._make(positions=(400.0, 460.0), purge_length=60)
+        lane.get_toolhead_pre_sensor_state.side_effect = [True, False]
+        assert lane.purge_tail(gcmd="callback") is True
+        assert lane.afc.do_poop_kick_wipe.call_count == 2
+        lane.afc.error.handle_lane_failure.assert_not_called()
 
     def test_without_a_toolhead_sensor_the_purge_is_enough(self):
         lane = self._make(sensor_usable=False, sensor_on=True)

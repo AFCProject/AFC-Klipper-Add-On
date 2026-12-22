@@ -102,6 +102,7 @@ class AFCMoveWarning(Enum):
 class AFCLane:
     UPDATE_WEIGHT_DELAY = 10.0
     TAIL_POLL_DELAY = 1.0  # seconds
+    TAIL_PURGE_CHUNK = 72.111  # mm
     PREP_GUARD_WINDOW = 2.0  # seconds
     def __init__(self, config: ConfigWrapper) -> None:
         self._config            = config
@@ -1276,11 +1277,11 @@ class AFCLane:
     def purge_tail(self, gcmd: AFCGcmd) -> bool:
         """
         Purge the part of the tail still in the path before this lane is unloaded, since the
-        unit can't retract it. The poop macro can extrude less than it is asked to, so the tail
-        is measured again after each purge and purged again until none is left. The print pauses
-        when the length left is unknown, `purge_tail` is off so the user can pull the tail out,
-        poop is off, a purge moves no filament, or the toolhead sensor still sees filament
-        afterwards.
+        unit can't retract it. It is purged `variable_purge_length` at a time, with a kick and
+        wipe after each, and measured again every time. Purging stops early once the toolhead
+        sensor is empty. The print pauses when the length left is unknown, `purge_tail` is off so
+        the user can pull the tail out, poop is off, a purge moves no filament, it takes over
+        twice the expected purges, or the toolhead sensor still sees filament afterwards.
 
         :param gcmd: command context the purge macros are run through, if any
         :return bool: True when the tail is out of the path
@@ -1290,11 +1291,23 @@ class AFCLane:
         if remaining is None:
             return self._tail_not_purged(pull_out, gcmd=gcmd)
 
+        chunk = self.TAIL_PURGE_CHUNK
+        poop_vars = self.printer.lookup_object("gcode_macro _AFC_POOP_VARS", None)
+        if poop_vars is not None:
+            chunk = float(poop_vars.variables.get("purge_length", chunk))
+        purges_left = 2 * math.ceil(remaining / chunk)
+
         while remaining > 0:
             if (pull_out
-                or not self.afc.poop):
+                or not self.afc.poop
+                or purges_left <= 0):
                 return self._tail_not_purged(pull_out, gcmd=gcmd)
-            self.afc.do_poop_kick_wipe(self, self.extruder_obj, purge_length=remaining, gcmd=gcmd)
+            purges_left -= 1
+            self.afc.do_poop_kick_wipe(self, self.extruder_obj, purge_length=min(chunk, remaining),
+                                       gcmd=gcmd)
+            if (self.tail_sensor_usable()
+                and not self.get_toolhead_pre_sensor_state()):
+                return True
             left = self.tail_remaining()
             if left >= remaining:
                 return self._tail_not_purged(pull_out, gcmd=gcmd)
