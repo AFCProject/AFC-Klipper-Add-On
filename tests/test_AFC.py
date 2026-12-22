@@ -5491,14 +5491,23 @@ class TestUnloadSequenceSkipUnload:
         assert lane.status == AFCLaneState.NONE
         assert afc.save_vars.call_count == 2
 
-    def test_runs_no_unload_command_macro_or_unit_hook(self):
+    def test_runs_only_the_post_unload_macro(self):
         gcmd = MagicMock()
         afc, lane, hub, extruder = self._make()
 
         afc.unload_sequence(lane, hub, extruder, gcmd=gcmd)
 
-        afc.run_script.assert_not_called()
+        afc.run_script.assert_called_once_with("MY_POST_MACRO", gcmd=gcmd)
         lane.unit_obj.unit_unload_lane.assert_not_called()
+
+    def test_runs_nothing_without_a_post_unload_macro(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make()
+        afc.post_unload_macro = None
+
+        afc.unload_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        afc.run_script.assert_not_called()
 
     def test_still_lights_the_led_and_shuts_the_lane_down(self):
         gcmd = MagicMock()
@@ -5542,7 +5551,7 @@ class TestUnloadSequenceMidTail:
         lane.purge_tail.assert_called_once_with(gcmd=gcmd)
         lane.set_tool_unloaded.assert_called_once_with(normal_toolchange=True, gcmd=gcmd)
         lane.unsync_to_extruder.assert_called_once_with(gcmd=gcmd)
-        afc.run_script.assert_not_called()
+        afc.run_script.assert_called_once_with("MY_POST_MACRO", gcmd=gcmd)
         lane.unit_obj.unit_unload_lane.assert_not_called()
 
     def test_a_failed_purge_stops_the_unload(self):

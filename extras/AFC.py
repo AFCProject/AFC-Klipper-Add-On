@@ -2475,6 +2475,10 @@ class afc:
         if skip_unload:
             # The tail was printed, so there is nothing left to cut or retract
             cur_lane.unsync_to_extruder(gcmd=gcmd)
+
+            if self.post_unload_macro is not None:
+                self.run_script(self.post_unload_macro, gcmd=gcmd)
+
             cur_lane.set_tool_unloaded(normal_toolchange=True, gcmd=gcmd)
             cur_lane.status = AFCLaneState.NONE
             self.save_vars()
