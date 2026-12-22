@@ -1358,6 +1358,7 @@ class TestHandleLoadRunout:
         lane._prep_capture_td1 = MagicMock()
         lane._perform_infinite_runout = MagicMock()
         lane._perform_pause_runout = MagicMock()
+        lane.disable_buffer = MagicMock()
         lane.td1_device_id = None
         lane.tool_loaded = False
         lane.hub = "PB1"
@@ -1698,6 +1699,7 @@ class TestHandlePrepRunout:
         lane.set_unloaded = MagicMock()
         lane._perform_infinite_runout = MagicMock()
         lane._perform_pause_runout = MagicMock()
+        lane.disable_buffer = MagicMock()
         lane.afc.save_vars = MagicMock()
         # Real dict, not the MagicMock default — _any_lane_prep_active() iterates it.
         # Starts with just this lane, itself not active.
@@ -4560,7 +4562,14 @@ class TestStartRunout:
         lane.afc.function.get_extruder_pos = MagicMock(return_value=250.0)
         lane._perform_infinite_runout = MagicMock()
         lane._perform_pause_runout = MagicMock()
+        lane.disable_buffer = MagicMock()
         return lane
+
+    @pytest.mark.parametrize("finish_tail, disables", [(True, 1), (False, 0)])
+    def test_the_buffer_is_disabled_only_to_finish_the_tail(self, finish_tail, disables):
+        lane = self._make(finish_tail=finish_tail, tail_size=300.0)
+        lane._start_runout(gcmd="callback")
+        assert lane.disable_buffer.call_count == disables
 
     def test_option_off_with_a_runout_lane_changes_lanes_now(self):
         lane = self._make(finish_tail=False)

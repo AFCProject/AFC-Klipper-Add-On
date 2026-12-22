@@ -1350,6 +1350,7 @@ class AFCLane:
             self._perform_runout(gcmd=gcmd)
             return
 
+        self.disable_buffer()
         tail_length = self._tail_length()
         if tail_length > 0:
             self.tail_last_pos = self.afc.function.get_extruder_pos(
