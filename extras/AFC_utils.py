@@ -667,6 +667,7 @@ class AFC_moonraker:
         self.afc_stats_key  = "afc_stats"
         self.afc_stats: Optional[dict[str, Any]] = None
         self.last_stats_time: Optional[datetime] = None
+        self._spoolman_version_str: Optional[str] = None
         self._lane_data     = False
         self.logger.debug(f"Moonraker url: {self.host}")
         self.FILENAME_PATH: str = "server/files/metadata?filename="
@@ -933,6 +934,83 @@ class AFC_moonraker:
         if resp is None:
             self._log_async(self.logger.info, f"SpoolID: {id} not found")
         self.reactor.register_async_callback(lambda et, resp=resp: callback(resp))
+
+    def get_spool_by_tag(self, tag_uid: str,
+                         callback: Callable[[Optional[list[dict[str, Any]]]], None]) -> None:
+        """
+        Queues a query for a spool by its physical tag UID.
+        Runs asynchronously on the background writer thread.
+
+        :param tag_uid: Physical RFID tag UID to lookup in Spoolman
+        :param callback: Called with the list of matching spools (or None on error)
+        """
+        self._write_queue.put_nowait((self._get_spool_by_tag_sync, (tag_uid, callback)))
+
+    def _get_spool_by_tag_sync(self, tag_uid: str,
+                               callback: Callable[[Optional[list[dict[str, Any]]]], None]) -> None:
+        """
+        Does the actual GET for a spool by its physical tag UID.
+        Schedules the callback on the reactor thread.
+
+        :param tag_uid: Physical RFID tag UID to lookup in Spoolman
+        :param callback: Called with the response data (or None on failure)
+        """
+        request_payload = {
+            "request_method": "GET",
+            "path": "/v1/spool",
+            "query": urlencode({"tag": tag_uid})
+        }
+        spool_url = urljoin(self.host, 'server/spoolman/proxy')
+        req = Request(spool_url, urlencode(request_payload).encode())
+
+        resp = self._get_results(req)
+        self.reactor.register_async_callback(lambda et, resp=resp: callback(resp))
+
+    def get_spoolman_version(self) -> Optional[str]:
+        """
+        Queries spoolman's own version via moonrakers proxy and caches it for
+        `self.spoolman_version`. Called synchronously at moonraker connect time.
+
+        :returns: Spoolman version string, e.g. `0.27.0`, or None if the query failed
+        """
+        request_payload = {
+            "request_method": "GET",
+            "path": "/v1/info"
+        }
+        info_url = urljoin(self.host, 'server/spoolman/proxy')
+        req = Request(info_url, urlencode(request_payload).encode())
+
+        resp = self._get_results(req)
+        if (resp is not None
+            and 'version' in resp):
+            self._spoolman_version_str = str(resp['version'])
+        else:
+            self._spoolman_version_str = None
+        return self._spoolman_version_str
+
+    @property
+    def spoolman_version(self) -> Optional[tuple[int, int, int]]:
+        """
+        Parsed `(major, minor, patch)` version of the cached Spoolman version, or None
+        if `get_spoolman_version` hasn't been called yet or the cached string isn't in
+        `major.minor.patch` form.
+        """
+        if self._spoolman_version_str is None:
+            return None
+        return self._parse_spoolman_version(self._spoolman_version_str)
+
+    @staticmethod
+    def _parse_spoolman_version(version: str) -> Optional[tuple[int, int, int]]:
+        """
+        Parses a Spoolman version string into a `(major, minor, patch)` tuple.
+
+        :param version: Spoolman version string, e.g. `0.27.0`
+        :return: Parsed version tuple, or None if `version` isn't in `major.minor.patch` form
+        """
+        match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+).*", version)
+        if match is None:
+            return None
+        return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
     def check_for_td1(self) -> tuple[bool, bool, bool]:
         """
