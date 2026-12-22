@@ -254,6 +254,15 @@ class TestAfcAtcHandleReady:
         unit.handle_ready()
         assert unit.motor_stepper is stepper
 
+    def test_pressure_advance_is_wrapped_on_ready(self):
+        unit = _make_atc()
+        unit.afc.gcode.mux_commands = {"SET_PRESSURE_ADVANCE": ("EXTRUDER", {None: MagicMock()})}
+        unit.handle_ready()
+        assert unit.pressure_advance_stepper is unit.motor_stepper
+        unit.afc.function._rename.assert_called_once_with(
+            "SET_PRESSURE_ADVANCE", "_AFC_RENAMED_SET_PRESSURE_ADVANCE_",
+            unit.cmd_SET_PRESSURE_ADVANCE, unit.cmd_SET_PRESSURE_ADVANCE_help)
+
     def test_custom_motor_extruder_is_the_one_looked_up(self):
         stepper = MagicMock()
         unit = _make_atc(values={"extruder_motor": "extruder1"},

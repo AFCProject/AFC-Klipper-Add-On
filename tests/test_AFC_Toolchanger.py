@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import importlib.util
 import configparser
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 import pytest
 
@@ -3920,3 +3921,77 @@ class TestCmdAFCUnselectToolRestore:
         with pytest.raises(Exception, match="invalid"):
             tool.cmd_AFC_UNSELECT_TOOL(gcmd)
         tool._native_swap.assert_not_called()
+
+
+class TestAfcToolchangerWrapPressureAdvance:
+    def _gcode_with_mux(self, unit):
+        unit.afc.gcode.mux_commands = {"SET_PRESSURE_ADVANCE": ("EXTRUDER", {None: MagicMock()})}
+
+    def test_command_is_renamed_and_replaced(self):
+        unit = _make_toolchanger()
+        self._gcode_with_mux(unit)
+        stepper = MagicMock()
+        unit._wrap_pressure_advance(stepper)
+        unit.afc.function._rename.assert_called_once_with(
+            "SET_PRESSURE_ADVANCE", "_AFC_RENAMED_SET_PRESSURE_ADVANCE_",
+            unit.cmd_SET_PRESSURE_ADVANCE, unit.cmd_SET_PRESSURE_ADVANCE_help)
+        assert unit.pressure_advance_stepper is stepper
+
+    def test_nothing_is_renamed_without_the_klipper_command(self):
+        unit = _make_toolchanger()
+        unit.afc.gcode.mux_commands = {}
+        unit._wrap_pressure_advance(MagicMock())
+        unit.afc.function._rename.assert_not_called()
+        assert not hasattr(unit, "pressure_advance_stepper")
+
+    def test_nothing_is_renamed_when_gcode_has_no_mux_table(self):
+        unit = _make_toolchanger()
+        assert not hasattr(unit.afc.gcode, "mux_commands")
+        unit._wrap_pressure_advance(MagicMock())
+        unit.afc.function._rename.assert_not_called()
+        assert not hasattr(unit, "pressure_advance_stepper")
+
+
+class TestAfcToolchangerCmdSetPressureAdvance:
+    def _unit(self, active_extruder):
+        unit = _make_toolchanger()
+        unit.pressure_advance_stepper = MagicMock()
+        unit.afc.run_script = MagicMock()
+        unit.printer._objects["toolhead"] = SimpleNamespace(
+            get_extruder=lambda: active_extruder)
+        return unit
+
+    def _gcmd(self, params):
+        gcmd = _build_gcmd(params)
+        gcmd.get_raw_command_parameters = lambda: "ADVANCE=0.02"
+        return gcmd
+
+    def test_extruder_without_stepper_uses_the_motor(self):
+        unit = self._unit(SimpleNamespace(extruder_stepper=None))
+        gcmd = self._gcmd({"ADVANCE": "0.02"})
+        unit.cmd_SET_PRESSURE_ADVANCE(gcmd)
+        unit.pressure_advance_stepper.cmd_SET_PRESSURE_ADVANCE.assert_called_once_with(gcmd)
+        unit.afc.run_script.assert_not_called()
+
+    def test_extruder_without_the_attribute_uses_the_motor(self):
+        unit = self._unit(SimpleNamespace())
+        gcmd = self._gcmd({"ADVANCE": "0.02"})
+        unit.cmd_SET_PRESSURE_ADVANCE(gcmd)
+        unit.pressure_advance_stepper.cmd_SET_PRESSURE_ADVANCE.assert_called_once_with(gcmd)
+        unit.afc.run_script.assert_not_called()
+
+    def test_extruder_with_stepper_runs_the_renamed_command(self):
+        unit = self._unit(SimpleNamespace(extruder_stepper=MagicMock()))
+        gcmd = self._gcmd({"ADVANCE": "0.02"})
+        unit.cmd_SET_PRESSURE_ADVANCE(gcmd)
+        unit.afc.run_script.assert_called_once_with(
+            "_AFC_RENAMED_SET_PRESSURE_ADVANCE_ ADVANCE=0.02", gcmd)
+        unit.pressure_advance_stepper.cmd_SET_PRESSURE_ADVANCE.assert_not_called()
+
+    def test_named_extruder_runs_the_renamed_command_even_without_stepper(self):
+        unit = self._unit(SimpleNamespace(extruder_stepper=None))
+        gcmd = self._gcmd({"ADVANCE": "0.02", "EXTRUDER": "extruder1"})
+        unit.cmd_SET_PRESSURE_ADVANCE(gcmd)
+        unit.afc.run_script.assert_called_once_with(
+            "_AFC_RENAMED_SET_PRESSURE_ADVANCE_ ADVANCE=0.02", gcmd)
+        unit.pressure_advance_stepper.cmd_SET_PRESSURE_ADVANCE.assert_not_called()

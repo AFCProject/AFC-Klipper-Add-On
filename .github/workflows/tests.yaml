@@ -6,6 +6,7 @@ on:
       - main
       - DEV
       - multi_extruder
+      - hotend-changer
   push:
     branches:
       - main
