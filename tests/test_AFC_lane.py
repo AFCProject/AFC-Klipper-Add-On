@@ -3798,8 +3798,8 @@ class TestCmdSetLaneLoaded:
 
 class TestHandleToolheadRunout:
     def _make_lane_for_toolhead_runout(self, normal_printing_state=True, printing=True,
-                                       on_shuttle=True, prep=True, load=True, hub=True,
-                                       runout=None, standalone=False, tail_pending=False):
+                                       on_shuttle=True, prep=True, load=True, hub=True, runout=None,
+                                       standalone=False, tail_pending=False):
         from tests.conftest import MockLogger
 
         lane = _make_afc_lane("AFC_stepper lane1")
@@ -3932,8 +3932,7 @@ class TestHandleToolheadRunout:
         lane._perform_infinite_runout.assert_called_once()
 
     def test_tail_pending_starts_infinite_runout(self):
-        lane = self._make_lane_for_toolhead_runout(prep=False, runout="lane2",
-                                                   tail_pending=True)
+        lane = self._make_lane_for_toolhead_runout(prep=False, runout="lane2", tail_pending=True)
         lane.handle_toolhead_runout("callback", sensor="tool_start")
         lane._perform_infinite_runout.assert_called_once_with(gcmd="callback")
         lane._perform_pause_runout.assert_not_called()
@@ -3943,22 +3942,19 @@ class TestHandleToolheadRunout:
         assert lane.logger.messages == []
 
     def test_tail_pending_without_runout_lane_pauses(self):
-        lane = self._make_lane_for_toolhead_runout(prep=False, runout=None,
-                                                   tail_pending=True)
+        lane = self._make_lane_for_toolhead_runout(prep=False, runout=None, tail_pending=True)
         lane.handle_toolhead_runout("callback", sensor="tool_start")
         lane._perform_pause_runout.assert_called_once_with(gcmd="callback")
         lane._perform_infinite_runout.assert_not_called()
 
     def test_runout_lane_without_tail_pending_pauses_when_not_standalone(self):
-        lane = self._make_lane_for_toolhead_runout(prep=False, runout="lane2",
-                                                   tail_pending=False)
+        lane = self._make_lane_for_toolhead_runout(prep=False, runout="lane2", tail_pending=False)
         lane.handle_toolhead_runout("callback", sensor="tool_start")
         lane._perform_pause_runout.assert_called_once_with(gcmd="callback")
         lane._perform_infinite_runout.assert_not_called()
 
     def test_tail_pending_with_sensor_disabled_only_warns(self):
-        lane = self._make_lane_for_toolhead_runout(prep=False, runout="lane2",
-                                                   tail_pending=True)
+        lane = self._make_lane_for_toolhead_runout(prep=False, runout="lane2", tail_pending=True)
         lane.extruder_obj.fila_tool_start.runout_helper.sensor_enabled = False
         lane.handle_toolhead_runout("callback", sensor="tool_start")
         assert lane.logger.messages == [
@@ -4291,8 +4287,8 @@ class TestPerformRunout:
 
 
 class TestTailLength:
-    def _make(self, tail_size=0.0, dist_hub=155.0, hub="PB1", bowden=900.0,
-              use_dist_hub=False, has_hub=True):
+    def _make(self, tail_size=0.0, dist_hub=155.0, hub="PB1", bowden=900.0, use_dist_hub=False,
+              has_hub=True):
         lane = _make_afc_lane()
         lane.unit_obj.tail_size = tail_size
         lane.dist_hub = dist_hub
@@ -4413,8 +4409,8 @@ class TestPurgeTail:
     def test_purges_what_is_left_of_the_tail(self):
         lane = self._make()
         assert lane.purge_tail(gcmd="callback") is True
-        lane.afc.do_poop_kick_wipe.assert_called_once_with(
-            lane, lane.extruder_obj, purge_length=150.0, gcmd="callback")
+        lane.afc.do_poop_kick_wipe.assert_called_once_with(lane, lane.extruder_obj,
+                                                           purge_length=150.0, gcmd="callback")
         lane.afc.error.handle_lane_failure.assert_not_called()
 
     def test_purges_again_when_the_macro_extrudes_less_than_asked(self):
@@ -4570,8 +4566,7 @@ class TestStartRunout:
         lane.reactor.update_timer.assert_not_called()
 
     @pytest.mark.parametrize("has_sensor, runout_sensor", [(False, True), (True, False)])
-    def test_without_a_sensor_that_reports_runout_counts_the_tail(self, has_sensor,
-                                                                  runout_sensor):
+    def test_without_a_sensor_that_reports_runout_counts_the_tail(self, has_sensor, runout_sensor):
         lane = self._make(has_sensor=has_sensor, runout_sensor=runout_sensor, tail_size=300.0)
         lane._start_runout(gcmd="callback")
         assert lane.tail_pending is True
@@ -4641,8 +4636,7 @@ class TestStartRunout:
 
     @pytest.mark.parametrize("has_sensor, runout_sensor", [(False, True), (True, False),
                                                            (False, False)])
-    def test_no_tail_end_to_wait_for_without_a_runout_lane_pauses(self, has_sensor,
-                                                                  runout_sensor):
+    def test_no_tail_end_to_wait_for_without_a_runout_lane_pauses(self, has_sensor, runout_sensor):
         lane = self._make(has_sensor=has_sensor, runout_sensor=runout_sensor, runout_lane=None)
         lane._start_runout(gcmd="callback")
         lane._perform_pause_runout.assert_called_once_with(gcmd="callback")
@@ -4653,8 +4647,7 @@ class TestStartRunout:
 
     @pytest.mark.parametrize("has_sensor, runout_sensor", [(False, True), (True, False),
                                                            (False, False)])
-    def test_no_tail_end_to_wait_for_with_a_runout_lane_reports_it(self, has_sensor,
-                                                                   runout_sensor):
+    def test_no_tail_end_to_wait_for_with_a_runout_lane_reports_it(self, has_sensor, runout_sensor):
         lane = self._make(has_sensor=has_sensor, runout_sensor=runout_sensor)
         lane._start_runout(gcmd="callback")
         lane.afc.error.AFC_error.assert_called_once_with(

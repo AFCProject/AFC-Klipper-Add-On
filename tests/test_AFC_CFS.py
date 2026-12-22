@@ -3243,8 +3243,8 @@ class TestAfcCFSUpdateLanePresence:
         unit.on_filament_insert = Recorder()
         unit.on_filament_remove = Recorder()
         unit.apply_lane_state = Recorder(result="msg")
-        for name in ("set_loaded", "set_unloaded", "_perform_infinite_runout",
-                     "_start_runout", "_perform_pause_runout"):
+        for name in ("set_loaded", "set_unloaded", "_perform_infinite_runout", "_start_runout",
+                     "_perform_pause_runout"):
             setattr(lane, name, Recorder())
         return unit, lane
 

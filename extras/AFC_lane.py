@@ -1269,8 +1269,8 @@ class AFCLane:
         """
         if self.tail_end_pos is None:
             return None
-        self.tail_last_pos = self.afc.function.get_extruder_pos(
-            None, self.tail_last_pos, self.extruder_obj.toolhead_extruder)
+        self.tail_last_pos = self.afc.function.get_extruder_pos(None, self.tail_last_pos,
+                                                               self.extruder_obj.toolhead_extruder)
         return max(self.tail_end_pos - self.tail_last_pos, 0.0)
 
     def purge_tail(self, gcmd: AFCGcmd) -> bool:
@@ -1380,8 +1380,8 @@ class AFCLane:
             self.tail_pending = False
             return self.reactor.NEVER
 
-        self.tail_last_pos = self.afc.function.get_extruder_pos(
-            eventtime, self.tail_last_pos, self.extruder_obj.toolhead_extruder)
+        self.tail_last_pos = self.afc.function.get_extruder_pos(eventtime, self.tail_last_pos,
+                                                               self.extruder_obj.toolhead_extruder)
         if (self.tail_last_pos >= self.tail_end_pos
             and self.afc.function.is_printing()
             and not self.afc.in_toolchange):

@@ -1434,8 +1434,7 @@ def _make_unit_with_global_tail(values, finish_tail=False, tail_size=0.0, purge_
     afc.finish_tail_on_runout = finish_tail
     afc.tail_size = tail_size
     afc.purge_tail = purge_tail
-    config = MockConfig(name="AFC_BoxTurtle Turtle_1", printer=MockPrinter(afc=afc),
-                        values=values)
+    config = MockConfig(name="AFC_BoxTurtle Turtle_1", printer=MockPrinter(afc=afc), values=values)
     return afcUnit(config)
 
 
