@@ -58,7 +58,7 @@ params_park_z: 318
 | `T0`, `T1` commands | not registered, `Tn` stays AFC's lane map |
 | `SELECT_TOOL T=<n>` / `TOOL=` | `AFC_SELECT_TOOL TOOL=<extruder name or AFC_extruder name>` |
 | `UNSELECT_TOOL` | `AFC_UNSELECT_TOOL` |
-| `RESTORE_AXIS` of the select and unselect commands, `t_command_restore_axis` | `RESTORE_AXIS` of `AFC_SELECT_TOOL` and `AFC_UNSELECT_TOOL`, see below |
+| `RESTORE_AXIS` of the select and unselect commands, `t_command_restore_axis` | `RESTORE_AXIS` of `AFC_SELECT_TOOL` and `AFC_UNSELECT_TOOL`, `t_command_restore_axis` on `[AFC_extruder]` or `[AFC_Toolchanger]`, see below |
 | `VERIFY_TOOL_DETECTED T=<n>` | `AFC_VERIFY_TOOL_DETECTED EXTRUDER=<name>` |
 | `M106 S P`, `M107 P` | same, `P` is the extruder number. A `P` without a tool of that number is ignored with a warning, so slicer `P2` and `P3` for auxiliary and chamber fans do nothing. A tool with that number takes the command as its part fan. |
 
@@ -73,7 +73,10 @@ a `detection_pin`.
 
 Templates are run with the same values as in KTC: `tool` (the tool being docked or picked up, with
 its `params_*`, `name`, `tool_number`, `gcode_*_offset`, `fan`, `detect_state`), `toolchanger`,
-`dropoff_tool`, `pickup_tool` and `start_position`. Changes needed in ported macros:
+`dropoff_tool`, `pickup_tool`, `start_position` and `restore_position`. As in KTC,
+`restore_position` only holds the axes being restored. It is empty when nothing is restored, such
+as during `AFC_CALIBRATE_TOOL_Z`, so guard moves with for example
+`{% if 'X' in restore_position %}`. Changes needed in ported macros:
 
 - The AFC load and toolchange workflow returns the toolhead to the position it had before the
   toolchange. It first moves to the saved Z plus `z_hop`, then to the saved X and Y, then down to
@@ -94,9 +97,19 @@ offsets of the previous tool. The tool's `gcode_*_offset` are applied again once
 ## Restoring the position
 
 `AFC_SELECT_TOOL` and `AFC_UNSELECT_TOOL` take `RESTORE_AXIS`, the axes to move back to the
-starting position once the tool is mounted or docked. It defaults to `XYZ`, and `RESTORE_AXIS=`
-with no value restores nothing. `restore_gcode` is only run when at least one axis is set, and it
-only gets the axes that are set. A failed change does not run it.
+starting position once the tool is mounted or docked. `RESTORE_AXIS=` with no value restores
+nothing. Without the parameter the `t_command_restore_axis` of the tool is used, the tool being
+picked up on select and the mounted tool on unselect. It is set on `[AFC_extruder]`, or for all
+tools on `[AFC_Toolchanger]`, and defaults to `XYZ`.
+
+`restore_gcode` is only run when at least one axis is set, and it only gets the axes that are
+set. A failed change does not run it. Selecting the mounted tool, or unselecting with no tool
+mounted, neither homes nor moves, unless the tool has a `custom_tool_swap` or `custom_unselect`
+macro.
+
+AFC's own toolchange workflow, such as `T0`, always returns all of XYZ itself. There
+`t_command_restore_axis` of the tool being picked up only selects the axes in the
+`restore_position` of the templates.
 
 `restore_gcode` is a template on `[AFC_Toolchanger]`. The default lifts Z by `z_hop` when X or Y
 and Z are restored, moves X and Y, then lowers Z. It has the values below on top of the usual
@@ -106,15 +119,15 @@ and Z are restored, moves X and Y, then lowers Z. It has the values below on top
 |---|---|
 | `restore_axis` | Axes to restore in X, Y, Z order, for example `XY` |
 | `restore_position` | Starting position by axis, only for the axes in `restore_axis` |
-| `z_hop` | The `z_hop` of `[AFC]` |
+| `z_hop` | The `z_hop` of `[AFC]`, reduced when the lift would pass the Z axis maximum |
 
 `restore_position` is in gcode coordinates, read before the tool changed. It is not the toolhead
 position given to the pickup and dropoff templates. The moves run after the gcode state and the
 offsets of the new tool are back, so the nozzle of the new tool ends up at the same gcode position.
 
-AFC's own toolchange workflow returns the toolhead itself, and `AFC_CALIBRATE_TOOL_Z` passes an
-empty `RESTORE_AXIS`. A macro that calls the commands inside such a workflow should do the same,
-or the toolhead moves twice.
+AFC's own toolchange workflow returns the toolhead itself, and `AFC_CALIBRATE_TOOL_Z` and the
+Snapmaker bowden calibration pass an empty `RESTORE_AXIS`. A macro that calls the commands inside
+such a workflow should do the same, or the toolhead moves twice.
 
 ## Extruder activation
 

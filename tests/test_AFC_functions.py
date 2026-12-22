@@ -5870,8 +5870,8 @@ class TestCalibrateAFC:
 
     def _assert_select_unselect_tool_called(self, func, lane):
         expected = [
-            call(f"AFC_SELECT_TOOL TOOL={lane.extruder_obj.name}"),
-            call("AFC_UNSELECT_TOOL")
+            call(f"AFC_SELECT_TOOL TOOL={lane.extruder_obj.name} RESTORE_AXIS="),
+            call("AFC_UNSELECT_TOOL RESTORE_AXIS=")
         ]
         assert func.afc.gcode.run_script_from_command.call_args_list == expected
 
@@ -6419,9 +6419,9 @@ class TestCalibrateAFC:
             "Printer needs to be homed before calibrating PTFE length to toolhead",
             gcmd=gcmd)
         expected_calls = [
-            call(f"AFC_SELECT_TOOL TOOL={lane.extruder_obj.name}"),
+            call(f"AFC_SELECT_TOOL TOOL={lane.extruder_obj.name} RESTORE_AXIS="),
             call("AFC_PARK_PRE_LOAD"),
-            call("AFC_UNSELECT_TOOL")
+            call("AFC_UNSELECT_TOOL RESTORE_AXIS=")
         ]
         assert func.afc.gcode.run_script_from_command.call_args_list == expected_calls
         self._assert_info_contains(func, "Starting AFC distance Calibrations")

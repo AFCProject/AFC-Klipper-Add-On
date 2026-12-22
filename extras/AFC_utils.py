@@ -151,6 +151,26 @@ AFC_LOG MSG="Pickup {tool.name}: done"
 # Built-in template text of an ATC unit by option name
 ATC_DEFAULT_TEMPLATES = {"pickup_gcode": ATC_PICKUP_GCODE, "dropoff_gcode": ATC_DROPOFF_GCODE}
 
+# Axes that RESTORE_AXIS can restore, in the order they are passed to restore_gcode
+RESTORE_AXES = "XYZ"
+
+
+def parse_restore_axes(value: str) -> str:
+    """
+    Normalizes a list of axes to restore after a tool change.
+
+    :param value: Axes in any case and order, empty to restore nothing
+    :return str: Upper case axes in X, Y, Z order without repeats
+    """
+    axes = value.upper()
+    invalid = sorted(set(axes) - set(RESTORE_AXES))
+    if invalid:
+        error_str = (f"'{axes}' is invalid, use any of {RESTORE_AXES} and not "
+                     f"{''.join(invalid)}")
+        raise ValueError(error_str)
+    return "".join(axis for axis in RESTORE_AXES if axis in axes)
+
+
 # Default restore_gcode, moves back to the saved position on the axes in `restore_axis`. Z lifts
 # by `z_hop` for the XY travel when XY and Z are both restored.
 DEFAULT_RESTORE_GCODE = r"""

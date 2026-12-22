@@ -143,13 +143,14 @@ class AfcAtc(AfcToolchanger):
         elif len(tools) == 1:
             self.detected_tool = tools[0]
 
-    def _native_swap(self, lane: Optional[AFCLane], gcmd: AFCGcmd) -> bool:
+    def _native_swap(self, lane: Optional[AFCLane], gcmd: AFCGcmd, restore_axes: str) -> bool:
         """
         Refuses a pickup while the pin sees a tool that AFC does not know, since the pin can't
         tell which tool it is and the dropoff would be skipped.
 
         :param lane: Lane whose tool to pick up, None to only dock the active tool
         :param gcmd: command context the templates are run through
+        :param restore_axes: Axes in the `restore_position` of the templates
         :return bool: True if the swap finished, False if an error was reported
         """
         if (lane is not None
@@ -160,7 +161,7 @@ class AfcAtc(AfcToolchanger):
                          "Dock it by hand before changing tools.")
             self.afc.error.AFC_error(error_str, pause=self.function.in_print(), gcmd=gcmd)
             return False
-        return super()._native_swap(lane, gcmd)
+        return super()._native_swap(lane, gcmd, restore_axes)
 
     def _verify_detected(self, expected: Optional[AFCExtruder]) -> None:
         """

@@ -794,7 +794,7 @@ class TestAfcAtcNativeSwap:
     def test_pickup_with_an_unknown_tool_mounted_is_refused(self):
         unit, ext, lane = self._setup()
         gcmd = _build_gcmd()
-        assert unit._native_swap(lane, gcmd) is False
+        assert unit._native_swap(lane, gcmd, "XYZ") is False
         unit.afc.error.AFC_error.assert_called_once_with(
             "my_tc: a tool is mounted but AFC does not know which one. "
             "Dock it by hand before changing tools.", pause=False, gcmd=gcmd)
@@ -804,12 +804,12 @@ class TestAfcAtcNativeSwap:
     def test_the_refusal_pauses_a_print(self):
         unit, ext, lane = self._setup()
         unit.function.in_print.return_value = True
-        unit._native_swap(lane, _build_gcmd())
+        unit._native_swap(lane, _build_gcmd(), "XYZ")
         assert unit.afc.error.AFC_error.call_args.kwargs["pause"] is True
 
     def test_pickup_goes_ahead_when_no_tool_is_mounted(self):
         unit, ext, lane = self._setup(tool_mounted=False)
-        assert unit._native_swap(lane, _build_gcmd()) is True
+        assert unit._native_swap(lane, _build_gcmd(), "XYZ") is True
         unit.afc.error.AFC_error.assert_not_called()
         assert unit.active_tool is ext
 
@@ -818,18 +818,18 @@ class TestAfcAtcNativeSwap:
         other = _make_native_tool(unit, "e1", "extruder1", 1)
         other.fan_name = None
         lane.extruder_obj = other
-        assert unit._native_swap(lane, _build_gcmd()) is True
+        assert unit._native_swap(lane, _build_gcmd(), "XYZ") is True
         unit.afc.error.AFC_error.assert_not_called()
         assert unit.active_tool is other
 
     def test_pickup_goes_ahead_without_a_detection_pin(self):
         unit, ext, lane = self._setup(pin=None)
         assert unit.tool_mounted is True
-        assert unit._native_swap(lane, _build_gcmd()) is True
+        assert unit._native_swap(lane, _build_gcmd(), "XYZ") is True
         unit.afc.error.AFC_error.assert_not_called()
         assert unit.active_tool is ext
 
     def test_unselect_is_never_refused(self):
         unit, ext, lane = self._setup()
-        assert unit._native_swap(None, _build_gcmd()) is True
+        assert unit._native_swap(None, _build_gcmd(), "XYZ") is True
         unit.afc.error.AFC_error.assert_not_called()

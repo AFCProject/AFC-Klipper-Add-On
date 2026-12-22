@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from extras.gcode_move import GCodeMove
 
 try: from extras.AFC_utils import (ERROR_STR, DETECT_UNAVAILABLE, DETECT_PRESENT, natural_sort_key,
-                                   DEFAULT_RESTORE_GCODE)
+                                   DEFAULT_RESTORE_GCODE, RESTORE_AXES, parse_restore_axes)
 except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
 
 try: from extras.AFC_z_probe import Z_PROBES
@@ -55,9 +55,6 @@ RENAMED_PRESSURE_ADVANCE_CMD = f"_AFC_RENAMED_{PRESSURE_ADVANCE_CMD}_"
 
 # Tool number used to order a lane without an extruder after every tool
 NO_TOOL_NUMBER = 9999
-
-# Axes that RESTORE_AXIS can restore, in the order they are passed to restore_gcode
-RESTORE_AXES = "XYZ"
 
 
 def sort_lanes_by_tool(lanes: Dict[str, AFCLane]) -> Dict[str, AFCLane]:
@@ -418,12 +415,14 @@ class AfcToolchanger(afcUnit):
         cur_lane.set_afc_prep_done()
         return True
 
-    def _increase_unselect(self):
+    def _increase_unselect(self) -> None:
         """
         Helper function to lookup current selected extruder and increase tool unselected count
         """
         current_extruder = self.afc.function.get_current_extruder_obj()
-        if current_extruder:
+        # The stats only exist once moonraker has connected
+        if (current_extruder
+            and current_extruder.estats._stats_ready):
             current_extruder.estats.tool_unselected.increase_count()
 
     def move_to_hub(self, lane: AFCLane, dist: float,
@@ -487,20 +486,20 @@ class AfcToolchanger(afcUnit):
             error_str = "Printer is not homed"
             raise gcmd.error(error_str)
 
-    def _restore_axes(self, gcmd: GCodeCommand) -> str:
+    def _restore_axes(self, gcmd: GCodeCommand, tool: Optional[AFCExtruder]) -> str:
         """
         Reads `RESTORE_AXIS`, the axes to move back to the starting position after the command.
 
         :param gcmd: command to read `RESTORE_AXIS` from
+        :param tool: Tool whose `t_command_restore_axis` is the default, None for all axes
         :return str: Upper case axes in X, Y, Z order, empty to restore nothing
         """
-        value = gcmd.get("RESTORE_AXIS", RESTORE_AXES).upper()
-        invalid = sorted(set(value) - set(RESTORE_AXES))
-        if invalid:
-            error_str = (f"RESTORE_AXIS '{value}' is invalid, use any of {RESTORE_AXES} "
-                         f"and not {''.join(invalid)}")
+        default = tool.t_command_restore_axis if tool is not None else RESTORE_AXES
+        try:
+            return parse_restore_axes(gcmd.get("RESTORE_AXIS", default))
+        except ValueError as e:
+            error_str = f"RESTORE_AXIS {e}"
             raise gcmd.error(error_str)
-        return "".join(axis for axis in RESTORE_AXES if axis in value)
 
     def _start_gcode_position(self, axes: str) -> Dict[str, float]:
         """
@@ -526,18 +525,36 @@ class AfcToolchanger(afcUnit):
         """
         if not axes:
             return
+        z_hop = self.afc.z_hop
+        if "Z" in axes:
+            z_hop = self._limit_z_hop(position["Z"], tool)
         context = {**self.gcode_macro.create_template_context(),
                    'tool': tool.get_tool_status() if tool is not None else None,
                    'toolchanger': self.get_status(),
                    'restore_axis': axes,
                    'restore_position': position,
-                   'z_hop': self.afc.z_hop}
+                   'z_hop': z_hop}
         self.afc.run_script(self.restore_gcode.render(context), gcmd=gcmd)
+
+    def _limit_z_hop(self, z: float, tool: Optional[AFCExtruder]) -> float:
+        """
+        `z_hop` of `[AFC]`, reduced so the lift stays below the Z axis maximum.
+
+        :param z: Gcode Z position that is lifted from
+        :param tool: Tool mounted while moving, None if none is
+        :return float: Lift distance, never negative
+        """
+        status = self.gcode_move.get_status()
+        offset = status['position'][2] - status['gcode_position'][2]
+        if tool is not None:
+            offset += tool.gcode_z_offset
+        max_z = self.afc.toolhead.get_status(0)['axis_maximum'][2]
+        z_hop: float = max(0.0, min(self.afc.z_hop, max_z - 1 - z - offset))
+        return z_hop
 
     cmd_AFC_SELECT_TOOL_help = "Select specified tool"
     cmd_AFC_SELECT_TOOL_options = {
-        "TOOL": {"type": "string", "default": "extruder"},
-        "RESTORE_AXIS": {"type": "string", "default": RESTORE_AXES}
+        "TOOL": {"type": "string", "default": "extruder"}
     }
     def cmd_AFC_SELECT_TOOL(self, gcmd: GCodeCommand) -> None:
         """
@@ -549,7 +566,8 @@ class AfcToolchanger(afcUnit):
         `AFC_SELECT_TOOL TOOL=<extruder_name> RESTORE_AXIS=<axes>`
 
         `RESTORE_AXIS` is the axes to move back to the starting position once the tool is
-        mounted, using `restore_gcode`. It defaults to `XYZ`, empty restores nothing.
+        mounted, using `restore_gcode`. It defaults to the tool's `t_command_restore_axis`, empty
+        restores nothing. Nothing is moved when the tool is already mounted.
 
         Example
         -----
@@ -558,14 +576,19 @@ class AfcToolchanger(afcUnit):
         ```
         """
         tool_key = gcmd.get("TOOL")
-        axes = self._restore_axes(gcmd)
         tool = self._find_tool(tool_key)
+        axes = self._restore_axes(gcmd, tool)
 
         if tool:
             if tool.tc_lane is not None:
-                self._ensure_homed(gcmd)
+                # A custom swap macro always runs, so only the native swap can be a no-op
+                if (tool is self.active_tool
+                    and not tool.custom_tool_swap):
+                    axes = ""
+                else:
+                    self._ensure_homed(gcmd)
                 start = self._start_gcode_position(axes)
-                if not self.tool_swap(tool.tc_lane, gcmd=gcmd):
+                if not self.tool_swap(tool.tc_lane, gcmd=gcmd, restore_axes=axes):
                     error_str = f"Tool change to {tool_key} failed"
                     raise gcmd.error(error_str)
                 self._restore_position(axes, start, tool, gcmd)
@@ -575,9 +598,8 @@ class AfcToolchanger(afcUnit):
             self.logger.error(f"Key:{tool_key} invalid for TOOL")
 
     cmd_AFC_UNSELECT_TOOL_help = "Unselects and docks current tool on shuttle"
-    cmd_AFC_UNSELECT_TOOL_options = {
-        "RESTORE_AXIS": {"type": "string", "default": RESTORE_AXES}
-    }
+    # No options to prompt for, an empty dict still makes the UI macro forward parameters
+    cmd_AFC_UNSELECT_TOOL_options: Dict[str, Dict[str, str]] = {}
     def cmd_AFC_UNSELECT_TOOL(self, gcmd: GCodeCommand) -> None:
         """
         Unselects the current tool and docks it, using the tool's dropoff_gcode or custom_unselect.
@@ -589,7 +611,8 @@ class AfcToolchanger(afcUnit):
         `AFC_UNSELECT_TOOL RESTORE_AXIS=<axes>`
 
         `RESTORE_AXIS` is the axes to move back to the starting position once the tool is
-        docked, using `restore_gcode`. It defaults to `XYZ`, empty restores nothing.
+        docked, using `restore_gcode`. It defaults to the tool's `t_command_restore_axis`, empty
+        restores nothing. Nothing is moved when no tool is mounted.
 
         Example
         -----
@@ -597,11 +620,16 @@ class AfcToolchanger(afcUnit):
         AFC_UNSELECT_TOOL RESTORE_AXIS=XY
         ```
         """
-        axes = self._restore_axes(gcmd)
-        self._ensure_homed(gcmd)
+        current_extruder = self.afc.function.get_current_extruder_obj()
+        axes = self._restore_axes(gcmd, self.active_tool or current_extruder)
+        custom_unselect = current_extruder.custom_unselect if current_extruder else None
+        if (self.active_tool is None
+            and not custom_unselect):
+            axes = ""
+        else:
+            self._ensure_homed(gcmd)
         start = self._start_gcode_position(axes)
         self._increase_unselect()
-        current_extruder = self.afc.function.get_current_extruder_obj()
         self.afc.current_state = State.TOOL_DOCK
         if current_extruder:
             current_extruder.status = State.TOOL_DOCK
@@ -609,7 +637,7 @@ class AfcToolchanger(afcUnit):
             and current_extruder.custom_unselect):
             self.logger.info(f"Running custom unselect: {current_extruder.custom_unselect}")
             self._run_custom_macro(f"{current_extruder.custom_unselect}", None, None, gcmd)
-        elif not self._native_swap(None, gcmd):
+        elif not self._native_swap(None, gcmd, axes):
             if self.afc.current_state == State.TOOL_DOCK:
                 self.afc.current_state = State.IDLE
             if current_extruder:
@@ -639,7 +667,8 @@ class AfcToolchanger(afcUnit):
         self._restore_position(axes, start, None, gcmd)
 
 
-    def tool_swap(self, lane: AFCLane, set_start_time: bool=True, *, gcmd: AFCGcmd) -> bool:
+    def tool_swap(self, lane: AFCLane, set_start_time: bool=True, *, gcmd: AFCGcmd,
+                  restore_axes: Optional[str]=None) -> bool:
         """
         Perform a tool swap operation for the specified lane.
 
@@ -649,8 +678,12 @@ class AfcToolchanger(afcUnit):
         :param lane: The lane object whose extruder/toolhead should be activated.
         :param set_start_time: Set true to set a starting time for afcDeltaTime.
         :param gcmd: command context to run the select/swap macros through, if any
+        :param restore_axes: Axes in the `restore_position` of the templates, None for the
+            `t_command_restore_axis` of the lane's tool
         :return bool: True if the swap finished, False if an error was reported
         """
+        if restore_axes is None:
+            restore_axes = lane.extruder_obj.t_command_restore_axis
         if set_start_time:
             self.afc.afcDeltaTime.set_start_time()
 
@@ -669,7 +702,7 @@ class AfcToolchanger(afcUnit):
             self._custom_swap(lane, gcmd)
             success = True
         else:
-            success = self._native_swap(lane, gcmd)
+            success = self._native_swap(lane, gcmd, restore_axes)
         lane.extruder_obj.next_pickup = False
 
         if current_extruder:
@@ -686,7 +719,8 @@ class AfcToolchanger(afcUnit):
 
         self.afc.toolhead.wait_moves()
         self.afc.afcDeltaTime.log_with_time("Tool swap done", debug=False)
-        if self.afc.afc_stats.average_tool_swap_time:
+        if (self.afc.afc_stats is not None
+            and self.afc.afc_stats.average_tool_swap_time):
             self.afc.afc_stats.average_tool_swap_time.average_time(self.afc.afcDeltaTime.delta_time)
         lane.extruder_obj.status = self.afc.current_state = State.IDLE
         # Update the base position and homing position after the tool swap.
@@ -694,7 +728,8 @@ class AfcToolchanger(afcUnit):
         self.afc.homing_position = list(self.afc.gcode_move.homing_position)
 
         self.afc.function.log_toolhead_pos("After toolswap: ")
-        lane.extruder_obj.estats.tool_selected.increase_count()
+        if lane.extruder_obj.estats._stats_ready:
+            lane.extruder_obj.estats.tool_selected.increase_count()
         return True
 
     def _custom_swap(self, lane: AFCLane, gcmd: AFCGcmd) -> None:
@@ -757,7 +792,7 @@ class AfcToolchanger(afcUnit):
         self._set_transform_tool(tool)
         self._transfer_fan(tool, gcmd)
 
-    def _native_swap(self, lane: Optional[AFCLane], gcmd: AFCGcmd) -> bool:
+    def _native_swap(self, lane: Optional[AFCLane], gcmd: AFCGcmd, restore_axes: str) -> bool:
         """
         Dock the active tool with its dropoff_gcode and pick up the lane's tool with its
         pickup_gcode. The klipper extruder is activated before the pickup, or after it and the
@@ -767,6 +802,7 @@ class AfcToolchanger(afcUnit):
 
         :param lane: Lane whose tool to pick up, None to only dock the active tool
         :param gcmd: command context the templates are run through
+        :param restore_axes: Axes in the `restore_position` of the templates
         :return bool: True if the swap finished, False if an error was reported
         """
         new_tool = lane.extruder_obj if lane is not None else None
@@ -782,7 +818,7 @@ class AfcToolchanger(afcUnit):
             'dropoff_tool': old_tool.name if old_tool is not None else None,
             'pickup_tool': new_tool.name if new_tool is not None else None,
             'start_position': start,
-            'restore_position': start,
+            'restore_position': {axis: start[axis] for axis in restore_axes},
         }
         state_saved = False
         self.swapping = True
