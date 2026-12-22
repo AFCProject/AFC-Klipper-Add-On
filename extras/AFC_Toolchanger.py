@@ -14,7 +14,7 @@ from __future__ import annotations
 import traceback
 from configparser import Error as error
 
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union, cast
 
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
@@ -50,6 +50,7 @@ AFCToolchangerUnit = Union["AfcToolchanger", "AfcKtc"]
 
 # Klipper command that fails when the active extruder has no stepper
 PRESSURE_ADVANCE_CMD = "SET_PRESSURE_ADVANCE"
+RENAMED_PRESSURE_ADVANCE_CMD = f"_AFC_RENAMED_{PRESSURE_ADVANCE_CMD}_"
 
 # Tool number used to order a lane without an extruder after every tool
 NO_TOOL_NUMBER = 9999
@@ -129,8 +130,6 @@ class AfcToolchanger(afcUnit):
     activate_after_pickup = True
     # Stepper that pressure advance is applied to, set by `_wrap_pressure_advance`
     pressure_advance_stepper: ExtruderStepper
-    # Klipper handler of a SET_PRESSURE_ADVANCE without EXTRUDER, set by `_wrap_pressure_advance`
-    default_pressure_advance: Callable[[GCodeCommand], None]
 
     def __init__(self, config: ConfigWrapper) -> None:
         """
@@ -257,33 +256,46 @@ class AfcToolchanger(afcUnit):
 
     def _wrap_pressure_advance(self, stepper: ExtruderStepper) -> None:
         """
-        Wraps klipper's handler for a `SET_PRESSURE_ADVANCE` without `EXTRUDER`. That handler
-        fails when the active extruder is a tool without a stepper, which is the case for every
-        tool that does not own the motor. Nothing is wrapped when klipper has no such handler.
+        Renames klipper's `SET_PRESSURE_ADVANCE` and registers `cmd_SET_PRESSURE_ADVANCE` in its
+        place. Klipper's handler for a command without `EXTRUDER` fails when the active extruder
+        is a tool without a stepper, which is the case for every tool that does not own the
+        motor. Nothing is renamed when klipper has no such command.
 
         :param stepper: Stepper that pressure advance is applied to when the active extruder has
                         none, normally the one shared motor of the unit
         """
-        mux = getattr(self.afc.gcode, "mux_commands", {}).get(PRESSURE_ADVANCE_CMD)
-        if (mux is None
-            or mux[1].get(None) is None):
+        if PRESSURE_ADVANCE_CMD not in getattr(self.afc.gcode, "mux_commands", {}):
             return
         self.pressure_advance_stepper = stepper
-        self.default_pressure_advance = mux[1][None]
-        mux[1][None] = self._handle_default_pressure_advance
+        self.afc.function._rename(PRESSURE_ADVANCE_CMD, RENAMED_PRESSURE_ADVANCE_CMD,
+                                  self.cmd_SET_PRESSURE_ADVANCE,
+                                  self.cmd_SET_PRESSURE_ADVANCE_help)
 
-    def _handle_default_pressure_advance(self, gcmd: GCodeCommand) -> None:
+    cmd_SET_PRESSURE_ADVANCE_help = ("Set pressure advance, on the unit's stepper when the "
+                                     "active extruder has none")
+
+    def cmd_SET_PRESSURE_ADVANCE(self, gcmd: GCodeCommand) -> None:
         """
         Applies a `SET_PRESSURE_ADVANCE` without `EXTRUDER` to the unit's stepper when the active
-        extruder has none. Otherwise klipper's own handler runs.
+        extruder has none. Otherwise klipper's own command runs under its renamed name.
 
-        :param gcmd: Command with the pressure advance parameters
+        Usage
+        -------
+        `SET_PRESSURE_ADVANCE ADVANCE=<value> SMOOTH_TIME=<value> EXTRUDER=<name>`
+
+        Example
+        -------
+        ```
+        SET_PRESSURE_ADVANCE ADVANCE=0.02
+        ```
         """
         extruder = self.printer.lookup_object("toolhead").get_extruder()
-        if getattr(extruder, "extruder_stepper", None) is None:
+        if (gcmd.get("EXTRUDER", None) is None
+            and getattr(extruder, "extruder_stepper", None) is None):
             self.pressure_advance_stepper.cmd_SET_PRESSURE_ADVANCE(gcmd)
             return
-        self.default_pressure_advance(gcmd)
+        script = f"{RENAMED_PRESSURE_ADVANCE_CMD} {gcmd.get_raw_command_parameters()}"
+        self.afc.run_script(script, gcmd)
 
     def mounted_tool_name(self) -> Optional[str]:
         """

@@ -19,3 +19,22 @@ ASSERT TEST="{ printer['AFC_Toolchanger Tools'].has_detection == True }"
 # is already mounted at startup reports no pin change, so it starts out detected.
 ASSERT TEST="{ 'filament_switch_sensor Tools_tool_detect' in printer }"
 ASSERT TEST="{ printer['filament_switch_sensor Tools_tool_detect'].filament_detected == True }"
+
+# A bare SET_PRESSURE_ADVANCE fails in klipper when the active extruder has no stepper. The
+# unit renames the command and applies it to the shared motor, which belongs to `extruder`.
+ASSERT TEST="{ printer['extruder'].pressure_advance == 0.0 }"
+
+# Active tool without a stepper, the motor takes the value
+ACTIVATE_EXTRUDER EXTRUDER=extruder1
+SET_PRESSURE_ADVANCE ADVANCE=0.03
+ASSERT TEST="{ printer['extruder'].pressure_advance == 0.03 }"
+
+# Active tool with the stepper, klipper's own command runs through the renamed one
+ACTIVATE_EXTRUDER EXTRUDER=extruder
+SET_PRESSURE_ADVANCE ADVANCE=0.04
+ASSERT TEST="{ printer['extruder'].pressure_advance == 0.04 }"
+
+# A named extruder always goes to klipper's command, whichever tool is active
+ACTIVATE_EXTRUDER EXTRUDER=extruder1
+SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.05
+ASSERT TEST="{ printer['extruder'].pressure_advance == 0.05 }"
