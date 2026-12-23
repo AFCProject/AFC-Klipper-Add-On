@@ -163,16 +163,13 @@ class AfcAtc(AfcToolchanger):
             return False
         return super()._native_swap(lane, gcmd, restore_axes)
 
-    def _verify_detected(self, expected: Optional[AFCExtruder]) -> None:
+    def _check_detected(self, expected: Optional[AFCExtruder]) -> None:
         """
-        Waits for moves to finish and checks that the detection pin agrees that a tool is
-        mounted, or that none is. The pin can't tell which tool is mounted.
+        Raises if the detection pin disagrees that a tool is mounted, or that none is. The pin
+        can't tell which tool is mounted.
 
         :param expected: Tool that should be mounted, None if no tool should be
         """
-        self.afc.toolhead.wait_moves()
-        # Wait some more to allow the pin to update
-        self.reactor.pause(self.reactor.monotonic() + 0.2)
         if self.tool_mounted is (expected is not None):
             return
         if expected is None:

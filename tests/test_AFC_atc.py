@@ -391,7 +391,48 @@ class TestAfcAtcUpdateDetectedTool:
         assert unit.detected_tool is None
 
 
+class TestAfcAtcCheckDetected:
+    def _setup(self):
+        return _make_atc(values={"detection_pin": PIN})
+
+    def test_a_tool_expected_and_mounted_does_not_raise(self):
+        unit = self._setup()
+        unit.tool_mounted = True
+        unit._check_detected(_make_native_tool(unit))
+
+    def test_no_tool_expected_and_none_mounted_does_not_raise(self):
+        unit = self._setup()
+        unit.tool_mounted = False
+        unit._check_detected(None)
+
+    def test_a_tool_expected_but_none_mounted_raises(self):
+        unit = self._setup()
+        unit.tool_mounted = False
+        expected = _make_native_tool(unit, "e1", "extruder1", 1)
+        with pytest.raises(Exception) as exc:
+            unit._check_detected(expected)
+        assert str(exc.value) == ("Expected tool e1 mounted but the detection pin sees "
+                                  "no tool mounted")
+
+    def test_no_tool_expected_but_one_mounted_raises(self):
+        unit = self._setup()
+        unit.tool_mounted = True
+        with pytest.raises(Exception) as exc:
+            unit._check_detected(None)
+        assert str(exc.value) == ("Expected no tool mounted but the detection pin sees "
+                                  "a tool mounted")
+
+    def test_which_tool_is_mounted_is_not_checked(self):
+        unit = self._setup()
+        unit.tool_mounted = True
+        unit.active_tool = _make_native_tool(unit, "e0", "extruder", 0)
+        unit._check_detected(_make_native_tool(unit, "e1", "extruder1", 1))
+
+
 class TestAfcAtcVerifyDetected:
+    """`_verify_detected` itself is inherited unchanged from `AfcToolchanger`, see
+    test_AFC_Toolchanger.py's TestVerifyDetected for its wait/pause/logging/flag coverage.
+    These tests only cover that it is wired to this unit's own `_check_detected` override."""
     def _setup(self):
         unit = _make_atc(values={"detection_pin": PIN})
         unit.reactor.pause = MagicMock()
@@ -400,23 +441,21 @@ class TestAfcAtcVerifyDetected:
     def test_waits_for_moves_and_the_pin_before_checking(self):
         unit = self._setup()
         ext = _make_native_tool(unit)
+        unit.tool_mounted = True
         order = []
         unit.afc.toolhead.wait_moves.side_effect = lambda: order.append("wait_moves")
         unit.reactor.pause.side_effect = lambda until: order.append(("pause", until))
         unit._verify_detected(ext)
         assert order == ["wait_moves", ("pause", 100.2)]
 
-    def test_a_tool_expected_and_mounted_does_not_raise(self):
+    def test_marks_toolhead_detect_ran(self):
         unit = self._setup()
         unit.tool_mounted = True
+        unit.toolhead_detect_ran = False
         unit._verify_detected(_make_native_tool(unit))
+        assert unit.toolhead_detect_ran is True
 
-    def test_no_tool_expected_and_none_mounted_does_not_raise(self):
-        unit = self._setup()
-        unit.tool_mounted = False
-        unit._verify_detected(None)
-
-    def test_a_tool_expected_but_none_mounted_raises(self):
+    def test_mismatch_from_the_pin_check_propagates(self):
         unit = self._setup()
         unit.tool_mounted = False
         expected = _make_native_tool(unit, "e1", "extruder1", 1)
@@ -424,20 +463,6 @@ class TestAfcAtcVerifyDetected:
             unit._verify_detected(expected)
         assert str(exc.value) == ("Expected tool e1 mounted but the detection pin sees "
                                   "no tool mounted")
-
-    def test_no_tool_expected_but_one_mounted_raises(self):
-        unit = self._setup()
-        unit.tool_mounted = True
-        with pytest.raises(Exception) as exc:
-            unit._verify_detected(None)
-        assert str(exc.value) == ("Expected no tool mounted but the detection pin sees "
-                                  "a tool mounted")
-
-    def test_which_tool_is_mounted_is_not_checked(self):
-        unit = self._setup()
-        unit.tool_mounted = True
-        unit.active_tool = _make_native_tool(unit, "e0", "extruder", 0)
-        unit._verify_detected(_make_native_tool(unit, "e1", "extruder1", 1))
 
 
 class TestAfcAtcSetActiveTool:

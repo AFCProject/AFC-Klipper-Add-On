@@ -2047,41 +2047,85 @@ class TestRunTemplate:
 # _verify_detected
 
 class TestVerifyDetected:
+    """Covers the behavior shared across detection backends: waiting, the sensor-settle pause,
+    the `toolhead_detect_ran` flag, and pass/fail logging. The actual pin comparison is a
+    separate method, `_check_detected`, overridden per backend, see TestCheckDetected for its
+    branch coverage."""
     def test_waits_for_moves_and_sensors_before_checking(self):
         tool = _make_native_toolchanger()
-        ext = _make_native_tool(tool)
-        tool.detected_tool = ext
         tool.reactor.pause = MagicMock()
+        tool._check_detected = MagicMock()
         order = []
         tool.afc.toolhead.wait_moves.side_effect = lambda: order.append("wait_moves")
         tool.reactor.pause.side_effect = lambda until: order.append(("pause", until))
 
-        tool._verify_detected(ext)
+        tool._verify_detected(None)
 
         assert order == ["wait_moves", ("pause", 100.2)]
 
+    def test_passing_check_logs_the_tool_name(self):
+        tool = _make_native_toolchanger()
+        ext = _make_native_tool(tool)
+        tool._check_detected = MagicMock()
+        tool._verify_detected(ext)
+        assert tool.logger.messages == [("debug", "Verified tool e0 is mounted")]
+
+    def test_passing_check_with_no_tool_logs_that_none_is_mounted(self):
+        tool = _make_native_toolchanger()
+        tool._check_detected = MagicMock()
+        tool._verify_detected(None)
+        assert tool.logger.messages == [("debug", "Verified no tool is mounted")]
+
+    def test_sets_toolhead_detect_ran(self):
+        tool = _make_native_toolchanger()
+        tool._check_detected = MagicMock()
+        tool.toolhead_detect_ran = False
+        tool._verify_detected(_make_native_tool(tool))
+        assert tool.toolhead_detect_ran is True
+
+    def test_a_failing_check_still_marks_detection_as_ran(self):
+        """The flag is set before `_check_detected` runs, since a failing check still means a
+        template's own `AFC_VERIFY_TOOL_DETECTED` call should not be duplicated by a backstop."""
+        tool = _make_native_toolchanger()
+        tool._check_detected = MagicMock(side_effect=tool.printer.command_error("boom"))
+        tool.toolhead_detect_ran = False
+        with pytest.raises(Exception):
+            tool._verify_detected(_make_native_tool(tool))
+        assert tool.toolhead_detect_ran is True
+
+    def test_a_failing_check_does_not_log(self):
+        tool = _make_native_toolchanger()
+        tool._check_detected = MagicMock(side_effect=tool.printer.command_error("boom"))
+        with pytest.raises(Exception):
+            tool._verify_detected(_make_native_tool(tool))
+        assert tool.logger.messages == []
+
+    def test_runs_the_check_even_when_toolhead_detect_ran_is_already_true(self):
+        """An explicit `AFC_VERIFY_TOOL_DETECTED` must never be skipped, only the native
+        swap's own backstop call sites consult `toolhead_detect_ran` to skip themselves."""
+        tool = _make_native_toolchanger()
+        tool._check_detected = MagicMock()
+        tool.toolhead_detect_ran = True
+
+        tool._verify_detected(_make_native_tool(tool))
+
+        tool._check_detected.assert_called_once()
+        tool.afc.toolhead.wait_moves.assert_called_once()
+
+
+class TestCheckDetected:
     def test_matching_tool_does_not_raise(self):
         tool = _make_native_toolchanger()
         ext = _make_native_tool(tool)
         tool.detected_tool = ext
-        tool._verify_detected(ext)
-        assert tool.logger.messages == [("debug", "Verified tool e0 is mounted")]
-
-    def test_matching_tool_sets_toolhead_detect_ran(self):
-        tool = _make_native_toolchanger()
-        ext = _make_native_tool(tool)
-        tool.detected_tool = ext
-        tool.toolhead_detect_ran = False
-        tool._verify_detected(ext)
-        assert tool.toolhead_detect_ran is True
+        tool._check_detected(ext)
 
     def test_no_tool_expected_and_none_detected_does_not_raise(self):
         tool = _make_native_toolchanger()
         _make_native_tool(tool, "e0", "extruder", 0, detect_state=DETECT_ABSENT)
         _make_native_tool(tool, "e1", "extruder1", 1, detect_state=DETECT_ABSENT)
         tool.detected_tool = None
-        tool._verify_detected(None)
-        assert tool.logger.messages == [("debug", "Verified no tool is mounted")]
+        tool._check_detected(None)
 
     def test_no_tool_expected_with_conflicting_pins_raises(self):
         tool = _make_native_toolchanger()
@@ -2090,9 +2134,8 @@ class TestVerifyDetected:
         _make_native_tool(tool, "e2", "extruder2", 2, detect_state=DETECT_ABSENT)
         tool.detected_tool = None
         with pytest.raises(Exception) as exc_info:
-            tool._verify_detected(None)
+            tool._check_detected(None)
         assert str(exc_info.value) == "Expected tool None but detected e0, e1"
-        assert tool.logger.messages == []
 
     def test_tool_expected_with_conflicting_pins_raises(self):
         tool = _make_native_toolchanger()
@@ -2100,60 +2143,32 @@ class TestVerifyDetected:
         _make_native_tool(tool, "e1", "extruder1", 1, detect_state=DETECT_PRESENT)
         tool.detected_tool = None
         with pytest.raises(Exception) as exc_info:
-            tool._verify_detected(expected)
+            tool._check_detected(expected)
         assert str(exc_info.value) == "Expected tool e0 but detected None"
-        assert tool.logger.messages == []
 
     def test_other_tool_detected_raises(self):
         tool = _make_native_toolchanger()
         expected = _make_native_tool(tool, "e1", "extruder1", 1)
         tool.detected_tool = _make_native_tool(tool, "e0", "extruder", 0)
         with pytest.raises(Exception) as exc_info:
-            tool._verify_detected(expected)
+            tool._check_detected(expected)
         assert str(exc_info.value) == "Expected tool e1 but detected e0"
-        assert tool.logger.messages == []
 
     def test_nothing_detected_raises(self):
         tool = _make_native_toolchanger()
         expected = _make_native_tool(tool, "e1", "extruder1", 1)
         tool.detected_tool = None
         with pytest.raises(Exception) as exc_info:
-            tool._verify_detected(expected)
+            tool._check_detected(expected)
         assert str(exc_info.value) == "Expected tool e1 but detected None"
-        assert tool.logger.messages == []
 
     def test_tool_detected_when_none_expected_raises(self):
         tool = _make_native_toolchanger()
         tool.detected_tool = _make_native_tool(tool, "e0", "extruder", 0,
                                                detect_state=DETECT_PRESENT)
         with pytest.raises(Exception) as exc_info:
-            tool._verify_detected(None)
+            tool._check_detected(None)
         assert str(exc_info.value) == "Expected tool None but detected e0"
-        assert tool.logger.messages == []
-
-    def test_a_failing_check_still_marks_detection_as_ran(self):
-        """The flag is set before the mismatch check runs, since a failing check still means a
-        template's own `AFC_VERIFY_TOOL_DETECTED` call should not be duplicated by a backstop."""
-        tool = _make_native_toolchanger()
-        expected = _make_native_tool(tool, "e1", "extruder1", 1)
-        tool.detected_tool = None
-        with pytest.raises(Exception):
-            tool._verify_detected(expected)
-        assert tool.toolhead_detect_ran is True
-
-    def test_runs_the_check_even_when_toolhead_detect_ran_is_already_true(self):
-        """An explicit `AFC_VERIFY_TOOL_DETECTED` must never be skipped, only the native
-        swap's own backstop call sites consult `toolhead_detect_ran` to skip themselves."""
-        tool = _make_native_toolchanger()
-        expected = _make_native_tool(tool, "e1", "extruder1", 1)
-        tool.detected_tool = None
-        tool.toolhead_detect_ran = True
-
-        with pytest.raises(Exception) as exc_info:
-            tool._verify_detected(expected)
-
-        assert str(exc_info.value) == "Expected tool e1 but detected None"
-        tool.afc.toolhead.wait_moves.assert_called_once()
 
 
 # cmd_AFC_VERIFY_TOOL_DETECTED

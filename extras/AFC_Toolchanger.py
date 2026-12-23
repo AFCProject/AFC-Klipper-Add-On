@@ -928,7 +928,7 @@ class AfcToolchanger(afcUnit):
 
     def _verify_detected(self, expected: Optional[AFCExtruder]) -> None:
         """
-        Waits for moves to finish and checks that the detection pins see the expected tool.
+        Waits for moves to finish, then checks that detection agrees with the expected tool.
         Always runs the check, so an explicit `AFC_VERIFY_TOOL_DETECTED` is never skipped.
         Marks `toolhead_detect_ran`, so a native swap's own backstop call can skip itself when a
         dropoff/pickup_gcode template already called this for the current phase.
@@ -939,6 +939,18 @@ class AfcToolchanger(afcUnit):
         self.afc.toolhead.wait_moves()
         # Wait some more to allow tool sensors to update
         self.reactor.pause(self.reactor.monotonic() + 0.2)
+        self._check_detected(expected)
+        if expected is None:
+            self.logger.debug("Verified no tool is mounted")
+        else:
+            self.logger.debug(f"Verified tool {expected.name} is mounted")
+
+    def _check_detected(self, expected: Optional[AFCExtruder]) -> None:
+        """
+        Raises if the detection pins of this unit's tools disagree with the expected tool.
+
+        :param expected: Tool that should be mounted, None if no tool should be
+        """
         if expected is None:
             mounted = [tool.name for tool in self._unit_tools()
                        if tool.detect_state == DETECT_PRESENT]
@@ -949,10 +961,6 @@ class AfcToolchanger(afcUnit):
             detected_name = self.detected_tool.name if self.detected_tool is not None else "None"
             error_str = f"Expected tool {expected.name} but detected {detected_name}"
             raise self.printer.command_error(error_str)
-        if expected is None:
-            self.logger.debug("Verified no tool is mounted")
-        else:
-            self.logger.debug(f"Verified tool {expected.name} is mounted")
 
     def _register_fan_commands(self) -> None:
         """
