@@ -789,6 +789,13 @@ class TestAfcAtcNativeSwap:
         if active:
             unit.active_tool = ext
         unit.afc.gcode.run_script_from_command.reset_mock()
+        # Real numbers for the position restore that a successful pickup runs
+        unit.afc.z_hop = 0.0
+        unit.afc.toolhead.get_status.return_value = {"axis_maximum": [350.0, 350.0, 300.0, 0.0]}
+        unit.gcode_move.get_status.return_value = {"gcode_position": [0.0, 0.0, 0.0, 0.0],
+                                                   "position": [0.0, 0.0, 0.0, 0.0],
+                                                   "homing_origin": [0.0, 0.0, 0.0, 0.0]}
+        unit.restore_gcode = MagicMock()
         return unit, ext, lane
 
     def test_pickup_with_an_unknown_tool_mounted_is_refused(self):

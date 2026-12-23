@@ -107,6 +107,11 @@ set. A failed change does not run it. Selecting the mounted tool, or unselecting
 mounted, neither homes nor moves, unless the tool has a `custom_tool_swap` or `custom_unselect`
 macro.
 
+`restore_gcode` only runs for AFC's own native swap, not for a `custom_tool_swap` macro. A
+`custom_tool_swap` macro is responsible for restoring the toolhead position itself: `RESTORE_AXIS`
+and `t_command_restore_axis` are not applied on its behalf. `custom_unselect` is unaffected, its
+restore still runs the same way as a native dock.
+
 AFC's own toolchange workflow, such as `T0`, always returns all of XYZ itself. There
 `t_command_restore_axis` of the tool being picked up only selects the axes in the
 `restore_position` of the templates.
