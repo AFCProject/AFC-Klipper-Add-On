@@ -2258,6 +2258,16 @@ class TestNativeSwapRestorePosition:
     def test_no_axes_gives_an_empty_restore_position(self):
         assert self._context("")["restore_position"] == {}
 
+    def test_restore_gcode_only_gets_the_restored_axes(self):
+        """The final restore move must use the same filtered mapping as the pickup template's
+        own `restore_position`, not the unfiltered `start_position`, so a custom `restore_gcode`
+        that checks `'X' in restore_position` sees only the axes that were actually requested."""
+        tool = _make_native_toolchanger()
+        new = _make_native_tool(tool, "e1", "extruder1", 1)
+        assert tool._native_swap(_make_lane_for(new), _build_gcmd(), "Z") is True
+        restore_context = tool.restore_gcode.render.call_args.args[0]
+        assert restore_context["restore_position"] == {"Z": pytest.approx(5.2)}
+
 
 class TestToolSwapRestoreAxes:
     def _axes_passed(self, **kwargs):

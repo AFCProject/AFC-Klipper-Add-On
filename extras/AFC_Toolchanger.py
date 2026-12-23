@@ -862,7 +862,7 @@ class AfcToolchanger(afcUnit):
                     self._verify_detected(new_tool)
 
             if new_tool is not None:
-                self._restore_position(restore_axes, start, new_tool, gcmd)
+                self._restore_position(restore_axes, context['restore_position'], new_tool, gcmd)
                 if (lane is not None
                     and self.activate_after_pickup):
                     lane.activate_toolhead_extruder()
