@@ -183,6 +183,7 @@ class TestAFCDockPathSessionInit:
         session = AFCDockPathSession(tool, "pickup", START)
         assert (session.tool, session.kind, session.step) == (tool, "pickup", 1.0)
         assert (session.trail, session.points, session.marks) == ([START], [], [])
+        assert session.tool_seen is False
 
 
 class TestAFCDockPathSessionOption:
@@ -476,6 +477,8 @@ class TestShowSelection:
         assert title == "AFC dock path calibration"
         assert text == [
             "Pick a path to calibrate. The toolhead moves in front of the dock right away.",
+            "It starts from params_safe_y, lined up with the park X of the tool. Z is the park Z, "
+            "or the height of the first point if the path is already set.",
             "A dropoff needs the tool mounted, a pickup needs an empty toolhead."]
         start = "AFC_CALIBRATE_DOCK_PATH EXTRUDER="
         assert list(buttons.items()) == [
@@ -487,50 +490,91 @@ class TestShowSelection:
             ("Cancel", ("RESPOND TYPE=command MSG=action:prompt_end", "warning"))]
 
 
+class TestNoteDetectChange:
+    def _check_changes(self, unit, cal, report):
+        """`report` makes the pin callback run with what the pin sees."""
+        cal.cmd_AFC_CALIBRATE_DOCK_PATH(_build_gcmd({"EXTRUDER": "extruder", "PATH": "pickup"}))
+        for seen, text in ((True, "a tool"), (False, "no tool")):
+            report(seen)
+            assert cal.session.tool_seen is seen
+            assert _dialog(unit)[1][1] == f"Detection pin sees {text}"
+            unit.logger.messages.clear()
+            unit.note_detect_change(2.0)
+            assert unit.logger.messages == []
+
+    def test_a_change_of_the_atc_pin_shows_the_dialog_once(self):
+        unit, _, cal = _make(start=False)
+        self._check_changes(unit, cal, lambda seen: unit._handle_detect(1.0, not seen))
+
+    def test_a_change_of_a_tool_pin_shows_the_dialog_once(self):
+        unit, exts, cal = _make_native(DETECT_ABSENT, DETECT_ABSENT)
+
+        def report(seen):
+            exts[0].detect_state = DETECT_PRESENT if seen else DETECT_ABSENT
+            unit.note_detect_change(1.0)
+
+        self._check_changes(unit, cal, report)
+
+    def test_nothing_is_shown_without_a_calibration(self):
+        unit, _, cal = _make(start=False)
+        unit.tool_mounted = True
+        cal.note_detect_change()
+        assert unit.logger.messages == []
+
+
+class TestLogPosition:
+    def test_logs_the_last_jogged_position_from_park(self):
+        unit, _, cal = _make("dropoff")
+        cal.session.trail.append([101.5, 12.0, 288.0])
+        cal._log_position(cal.session)
+        assert unit.logger.messages == [
+            ("info", "extruder dropoff path position from park: X1.5 Y2 Z-12")]
+
+
 class TestShowSession:
-    HINT = ("Set X and Z here in front of the dock, then jog Y to where the head enters the dock "
+    HINT = ("Line up with the dock in X and Z first. Then jog Y to where the head enters the dock "
             "and record the first point.")
 
     def test_a_new_calibration_with_a_pin(self):
         unit, _, cal = _make()
-        cal._show_session(cal.session, _build_gcmd())
+        cal._show_session(cal.session)
         title, text, buttons = _dialog(unit)
         assert title == "extruder pickup path"
-        assert text == ["From park: X0 Y110 Z0, step 1 mm", "Detection pin sees no tool",
+        assert text == ["Jog step: 1 mm", "Detection pin sees no tool",
                         self.HINT]
         jog, record = "AFC_DOCK_PATH_JOG", "AFC_DOCK_PATH_RECORD"
         assert list(buttons.items()) == [
             ("0.1", (f"{jog} STEP=0.1", "secondary")), ("0.5", (f"{jog} STEP=0.5", "secondary")),
             ("1", (f"{jog} STEP=1", "primary")), ("5", (f"{jog} STEP=5", "secondary")),
             ("25", (f"{jog} STEP=25", "secondary")),
-            ("X-", (f"{jog} X=-1", "info")), ("X+", (f"{jog} X=1", "info")),
-            ("Y-", (f"{jog} Y=-1", "info")), ("Y+", (f"{jog} Y=1", "info")),
-            ("Z-", (f"{jog} Z=-1", "info")), ("Z+", (f"{jog} Z=1", "info")),
+            ("Y+", (f"{jog} Y=1", "info")), ("X-", (f"{jog} X=-1", "info")),
+            ("Undo jog", ("AFC_DOCK_PATH_BACK", "warning")), ("X+", (f"{jog} X=1", "info")),
+            ("Y-", (f"{jog} Y=-1", "info")), ("Z+", (f"{jog} Z=1", "info")),
+            ("Z-", (f"{jog} Z=-1", "info")),
             ("Record", (record, "primary")), ("Record slow", (f"{record} F=0.5", "primary")),
             ("Record + verify", (f"{record} VERIFY=1", "primary")),
             ("Record slow + verify", (f"{record} F=0.5 VERIFY=1", "primary")),
-            ("Undo jog", ("AFC_DOCK_PATH_BACK", "warning")),
             ("Remove last point", ("AFC_DOCK_PATH_REMOVE", "warning")),
             ("Cancel", ("AFC_DOCK_PATH_CANCEL", "error"))]
 
     def test_a_mounted_tool_is_shown(self):
         unit, _, cal = _make("dropoff")
-        cal._show_session(cal.session, _build_gcmd())
+        cal._show_session(cal.session)
         assert _dialog(unit)[1][1] == "Detection pin sees a tool"
 
     def test_without_a_pin_nothing_can_be_verified(self):
         unit, _, cal = _make(pin=None)
-        cal._show_session(cal.session, _build_gcmd())
+        cal._show_session(cal.session)
         _, text, buttons = _dialog(unit)
-        assert text == ["From park: X0 Y110 Z0, step 1 mm", self.HINT]
+        assert text == ["Jog step: 1 mm", self.HINT]
         assert [label for label in buttons if "verify" in label] == []
 
     def test_points_a_notice_and_the_ways_to_finish(self):
         unit, _, cal = _make()
         cal.session.points = [{"x": 0, "y": 2, "z": -12}]
-        cal._show_session(cal.session, _build_gcmd(), "careful")
+        cal._show_session(cal.session, "careful")
         _, text, buttons = _dialog(unit)
-        assert text == ["WARNING: careful", "From park: X0 Y110 Z0, step 1 mm",
+        assert text == ["WARNING: careful", "Jog step: 1 mm",
                         "Detection pin sees no tool", "1: {'y': 2, 'z': -12}"]
         assert list(buttons.items())[-4:] == [
             ("Save for all tools", ("AFC_DOCK_PATH_APPLY SAVE=all", "primary")),
@@ -542,22 +586,23 @@ class TestShowSession:
         unit, exts, cal = _make()
         exts[0].own_params.add("params_pickup_path")
         cal.session.points = [{"x": 0, "y": 2, "z": -12}]
-        cal._show_session(cal.session, _build_gcmd())
+        cal._show_session(cal.session)
         assert list(_dialog(unit)[2])[-3:] == ["Save for extruder", "Try unsaved", "Cancel"]
 
 
 class TestSessionText:
-    def test_position_pin_and_points(self):
+    def test_step_pin_and_points(self):
         _, _, cal = _make("dropoff")
         cal.session.step = 0.5
+        cal.session.tool_seen = True
         cal.session.points = [{"x": 0, "y": 2, "z": 3.5}, {"x": 0, "y": 0, "z": -12, "f": 0.5}]
         assert cal._session_text(cal.session) == [
-            "From park: X0 Y110 Z0, step 0.5 mm", "Detection pin sees a tool",
+            "Jog step: 0.5 mm", "Detection pin sees a tool",
             "1: {'y': 2, 'z': 3.5}", "2: {'y': 0, 'z': -12, 'f': 0.5}"]
 
     def test_without_points_or_a_pin_it_explains_the_first_point(self):
         _, _, cal = _make(pin=None)
-        assert cal._session_text(cal.session) == ["From park: X0 Y110 Z0, step 1 mm",
+        assert cal._session_text(cal.session) == ["Jog step: 1 mm",
                                                   TestShowSession.HINT]
 
 
@@ -565,12 +610,16 @@ class TestJogButtons:
     def test_the_chosen_step_is_highlighted_and_used_by_the_jogs(self):
         _, _, cal = _make()
         cal.session.step = 5.0
-        steps, *axes = cal._jog_buttons(cal.session)[:4]
+        steps, *cross = cal._jog_buttons(cal.session)[:5]
         assert [(label, style) for label, _, style in steps] == [
             ("0.1", "secondary"), ("0.5", "secondary"), ("1", "secondary"), ("5", "primary"),
             ("25", "secondary")]
-        assert [command for row in axes for _, command, _ in row] == [
-            f"AFC_DOCK_PATH_JOG {axis}={sign}5" for axis in "XYZ" for sign in ("-", "")]
+        assert [[(label, command) for label, command, _ in row] for row in cross] == [
+            [("Y+", "AFC_DOCK_PATH_JOG Y=5")],
+            [("X-", "AFC_DOCK_PATH_JOG X=-5"), ("Undo jog", "AFC_DOCK_PATH_BACK"),
+             ("X+", "AFC_DOCK_PATH_JOG X=5")],
+            [("Y-", "AFC_DOCK_PATH_JOG Y=-5")],
+            [("Z+", "AFC_DOCK_PATH_JOG Z=5"), ("Z-", "AFC_DOCK_PATH_JOG Z=-5")]]
 
     @pytest.mark.parametrize("pin, labels", [
         (PIN, ["Record", "Record slow", "Record + verify", "Record slow + verify"]),
@@ -578,7 +627,7 @@ class TestJogButtons:
     def test_verify_is_only_offered_with_a_pin(self, pin, labels):
         _, _, cal = _make(pin=pin)
         rows = cal._jog_buttons(cal.session)
-        assert [label for row in rows[4:-1] for label, _, _ in row] == labels
+        assert [label for row in rows[5:-1] for label, _, _ in row] == labels
 
 
 class TestFinishButtons:
@@ -657,7 +706,9 @@ class TestCmdAFCDockPathJog:
         assert unit.transform.next_transform.moves == [([100.0, 115.0, 302.0, 7.0], 10.0)]
         assert cal.session.trail == [START, [100.0, 115.0, 302.0]]
         assert cal.session.step == 1.0
-        assert _dialog(unit)[1][0] == "From park: X0 Y105 Z2, step 1 mm"
+        # No dialog is shown, a new one would flicker on every jog
+        assert unit.logger.messages == [
+            ("info", "extruder pickup path position from park: X0 Y105 Z2")]
 
     def test_a_step_alone_does_not_move(self):
         unit, _, cal = _make()
@@ -666,6 +717,12 @@ class TestCmdAFCDockPathJog:
         assert cal.session.trail == [START]
         assert unit.transform.next_transform.moves == []
         assert _dialog(unit)[2]["X-"] == ("AFC_DOCK_PATH_JOG X=-0.5", "info")
+        assert _logs(unit) == []
+
+    def test_the_step_it_already_has_shows_no_dialog(self):
+        unit, _, cal = _make()
+        _jog(cal, STEP=1.0)
+        assert unit.logger.messages == []
 
     @pytest.mark.parametrize("params", [{"X": 50.1}, {"Y": -50.1}, {"STEP": 0}, {"STEP": 51}])
     def test_values_out_of_range_change_nothing(self, params):
@@ -688,12 +745,15 @@ class TestCmdAFCDockPathBack:
         _jog(cal, Y=-5)
         _jog(cal, Z=2)
         unit.transform.next_transform.moves.clear()
+        unit.logger.messages.clear()
         cal.cmd_AFC_DOCK_PATH_BACK(_build_gcmd())
         cal.cmd_AFC_DOCK_PATH_BACK(_build_gcmd())
         assert unit.transform.next_transform.moves == [([100.0, 115.0, 300.0, 7.0], 10.0),
                                                        ([100.0, 120.0, 300.0, 7.0], 10.0)]
         assert cal.session.trail == [START]
-        assert _dialog(unit)[1][0] == "From park: X0 Y110 Z0, step 1 mm"
+        assert unit.logger.messages == [
+            ("info", "extruder pickup path position from park: X0 Y105 Z0"),
+            ("info", "extruder pickup path position from park: X0 Y110 Z0")]
 
     def test_nothing_to_undo_raises(self):
         _, _, cal = _make()
@@ -716,6 +776,7 @@ class TestCmdAFCDockPathRecord:
     def test_a_plain_point(self):
         unit, _, cal = _make()
         _jog(cal, Y=-50)
+        unit.logger.messages.clear()
         _record(cal)
         assert cal.session.points == [{"x": 0, "y": 60, "z": 0}]
         assert cal.session.marks == [1]

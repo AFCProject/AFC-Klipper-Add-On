@@ -90,6 +90,8 @@ class AFCDockPathSession:
         self.tool = tool
         self.kind = kind
         self.step = DEFAULT_STEP
+        # What the detection pin saw when the dialog was last shown
+        self.tool_seen = False
         # Every position the toolhead was jogged to, so a jog can be undone the way it came
         self.trail: List[List[float]] = [start]
         self.points: List[Dict[str, float]] = []
@@ -358,42 +360,61 @@ class AFCDockPathCalibration:
             groups.append([(f"{tool.name} dropoff", f"{command}{DROPOFF}", "primary"),
                            (f"{tool.name} pickup", f"{command}{PICKUP}", "secondary")])
         text = ("Pick a path to calibrate. The toolhead moves in front of the dock right away.\n"
+                "It starts from params_safe_y, lined up with the park X of the tool. Z is the "
+                "park Z, or the height of the first point if the path is already set.\n"
                 "A dropoff needs the tool mounted, a pickup needs an empty toolhead.")
         AFCprompt(gcmd, self.logger).create_custom_p("AFC dock path calibration", text, None,
                                                      True, groups,
                                                      [("Back", "AFC_CALIBRATION", "info")])
 
-    def _show_session(self, session: AFCDockPathSession, gcmd: GCodeCommand,
-                      notice: Optional[str] = None) -> None:
+    def note_detect_change(self) -> None:
+        """
+        Shows the dialog of a running calibration again when a detection pin now sees something
+        else than the dialog says.
+        """
+        if (self.session is not None
+            and self._tool_seen() != self.session.tool_seen):
+            self._show_session(self.session)
+
+    def _log_position(self, session: AFCDockPathSession) -> None:
+        """
+        Logs the position after a jog. Showing it in the dialog would make the dialog flicker,
+        since a dialog can only be replaced as a whole.
+
+        :param session: Running calibration
+        """
+        offset = session.from_park(session.trail[-1])
+        self.logger.info(f"{session.tool.name} {session.kind} path position from park: "
+                         f"X{offset['x']} Y{offset['y']} Z{offset['z']}")
+
+    def _show_session(self, session: AFCDockPathSession, notice: Optional[str] = None) -> None:
         """
         Shows the dialog to jog, record points and finish the running calibration.
 
         :param session: Running calibration
-        :param gcmd: command context of the dialog
         :param notice: Extra line at the top of the dialog
         """
+        session.tool_seen = self._tool_seen()
         lines = [f"WARNING: {notice}"] if notice else []
         lines.extend(self._session_text(session))
-        AFCprompt(gcmd, self.logger).create_custom_p(f"{session.tool.name} {session.kind} path",
+        AFCprompt(None, self.logger).create_custom_p(f"{session.tool.name} {session.kind} path",
                                                      "\n".join(lines), None, False,
                                                      self._jog_buttons(session),
                                                      self._finish_buttons(session))
 
     def _session_text(self, session: AFCDockPathSession) -> List[str]:
         """
-        Text of the dialog: position, detection pin and recorded points.
+        Text of the dialog: jog step, detection pin and recorded points.
 
         :param session: Running calibration
         :return List[str]: Lines of text
         """
-        offset = session.from_park(session.trail[-1])
-        lines = [f"From park: X{offset['x']} Y{offset['y']} Z{offset['z']}, "
-                 f"step {session.step:g} mm"]
+        lines = [f"Jog step: {session.step:g} mm"]
         if self.unit.has_detection:
-            state = "a tool" if self._tool_seen() else "no tool"
+            state = "a tool" if session.tool_seen else "no tool"
             lines.append(f"Detection pin sees {state}")
         if not session.points:
-            lines.append("Set X and Z here in front of the dock, then jog Y to where the head "
+            lines.append("Line up with the dock in X and Z first. Then jog Y to where the head "
                          "enters the dock and record the first point.")
         lines.extend(f"{number}: {point}" for number, point in enumerate(session.path(), 1))
         return lines
@@ -411,17 +432,22 @@ class AFCDockPathCalibration:
         groups = [[(f"{size:g}", f"{jog} STEP={size:g}",
                     "primary" if size == session.step else "secondary")
                    for size in STEP_SIZES]]
-        for axis in "XYZ":
-            groups.append([(f"{axis}-", f"{jog} {axis}=-{session.step:g}", "info"),
-                           (f"{axis}+", f"{jog} {axis}={session.step:g}", "info")])
+        # Rows form a cross, with Y+ at the top
+        step = f"{session.step:g}"
+        groups.append([("Y+", f"{jog} Y={step}", "info")])
+        groups.append([("X-", f"{jog} X=-{step}", "info"),
+                       ("Undo jog", "AFC_DOCK_PATH_BACK", "warning"),
+                       ("X+", f"{jog} X={step}", "info")])
+        groups.append([("Y-", f"{jog} Y=-{step}", "info")])
+        groups.append([("Z+", f"{jog} Z={step}", "info"),
+                       ("Z-", f"{jog} Z=-{step}", "info")])
         groups.append([("Record", record, "primary"),
                        ("Record slow", f"{record} F={SLOW_FACTOR}", "primary")])
         if self.unit.has_detection:
             groups.append([("Record + verify", f"{record} VERIFY=1", "primary"),
                            ("Record slow + verify", f"{record} F={SLOW_FACTOR} VERIFY=1",
                             "primary")])
-        groups.append([("Undo jog", "AFC_DOCK_PATH_BACK", "warning"),
-                       ("Remove last point", "AFC_DOCK_PATH_REMOVE", "warning")])
+        groups.append([("Remove last point", "AFC_DOCK_PATH_REMOVE", "warning")])
         return groups
 
     def _finish_buttons(self, session: AFCDockPathSession) -> List[PromptButton]:
@@ -465,7 +491,7 @@ class AFCDockPathCalibration:
         ```
         """
         if self.session is not None:
-            self._show_session(self.session, gcmd)
+            self._show_session(self.session)
             return
         tool_key = gcmd.get("EXTRUDER", "")
         kind = gcmd.get("PATH", "").lower()
@@ -487,13 +513,13 @@ class AFCDockPathCalibration:
         self.session = session
         self.logger.info(f"{tool.name} {kind} path calibration started, current path: "
                          f"{tool.params.get(session.option)}")
-        self._show_session(session, gcmd)
+        self._show_session(session)
 
     cmd_AFC_DOCK_PATH_JOG_help = "Jog the toolhead during a dock path calibration"
     def cmd_AFC_DOCK_PATH_JOG(self, gcmd: GCodeCommand) -> None:
         """
         Moves the toolhead by a distance during a dock path calibration. One command is one
-        straight move and can move at most 50 mm per axis.
+        straight move and can move at most 50 mm per axis. The new position is logged.
 
         `X`, `Y`, `Z` - distance to move in mm
 
@@ -516,8 +542,10 @@ class AFCDockPathCalibration:
             target = [start + dist for start, dist in zip(session.trail[-1], jog)]
             self._move(target, JOG_SPEED)
             session.trail.append(target)
-        session.step = step
-        self._show_session(session, gcmd)
+            self._log_position(session)
+        if step != session.step:
+            session.step = step
+            self._show_session(session)
 
     cmd_AFC_DOCK_PATH_BACK_help = "Undo the last jog of a dock path calibration"
     def cmd_AFC_DOCK_PATH_BACK(self, gcmd: GCodeCommand) -> None:
@@ -544,7 +572,7 @@ class AFCDockPathCalibration:
             raise gcmd.error(error_str)
         self._move(session.trail[-2], JOG_SPEED)
         session.trail.pop()
-        self._show_session(session, gcmd)
+        self._log_position(session)
 
     cmd_AFC_DOCK_PATH_RECORD_help = "Record the toolhead position as a point of the dock path"
     def cmd_AFC_DOCK_PATH_RECORD(self, gcmd: GCodeCommand) -> None:
@@ -589,7 +617,7 @@ class AFCDockPathCalibration:
                          f"{point}")
         if warning is not None:
             self.logger.warning(warning)
-        self._show_session(session, gcmd, warning)
+        self._show_session(session, warning)
 
     cmd_AFC_DOCK_PATH_REMOVE_help = "Remove the last recorded point of the dock path"
     def cmd_AFC_DOCK_PATH_REMOVE(self, gcmd: GCodeCommand) -> None:
@@ -612,7 +640,7 @@ class AFCDockPathCalibration:
             raise gcmd.error(error_str)
         session.points.pop()
         session.marks.pop()
-        self._show_session(session, gcmd)
+        self._show_session(session)
 
     cmd_AFC_DOCK_PATH_APPLY_help = "Finish a dock path calibration and use the recorded path"
     def cmd_AFC_DOCK_PATH_APPLY(self, gcmd: GCodeCommand) -> None:

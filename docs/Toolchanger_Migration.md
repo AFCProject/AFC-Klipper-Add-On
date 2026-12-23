@@ -171,7 +171,7 @@ before you start.
 2. Run `AFC_CALIBRATE_DOCK_PATH`, or press `Dock Path Calibration` in the `AFC_CALIBRATION` menu,
    and pick a tool and a path. The toolhead moves to `params_safe_y`, then to the park X, then to
    the park Z. If a path is already set, Z is the height of its first point.
-3. Set X and Z in front of the dock, then jog Y to where the head enters the dock and press
+3. Line up with the dock in X and Z first, then jog Y to where the head enters the dock and press
    `Record`. A tool change moves to this point at `params_fast_speed`.
 4. Jog on and record a point at every corner. A tool change moves in a straight line between
    points. A warning is shown when that line differs from the way you jogged.
@@ -180,6 +180,7 @@ before you start.
 
 | Button | Does |
 | --- | --- |
+| `X-`, `X+`, `Y-`, `Y+`, `Z-`, `Z+` | Jogs that axis by the selected step |
 | `Record slow` | Records the point with `f` 0.5, for moves that latch or release the tool |
 | `Record + verify` | Records the point with `verify`. The detection pin must already read as expected |
 | `Undo jog` | Moves back the way the toolhead came, up to the last recorded point |
@@ -188,10 +189,12 @@ before you start.
 | `Save for <tool>` | Writes the path to the `[AFC_extruder]` of this tool |
 | `Cancel` | Drops the points and leaves the toolhead where it is |
 
-Jogs run at 10 mm/s. Tool changes are refused while a calibration is running. If the dialog was
-closed, run `AFC_CALIBRATE_DOCK_PATH` again to get it back. From the console,
-`AFC_DOCK_PATH_JOG X=<mm> Y=<mm> Z=<mm>` moves by any distance up to 50 mm, and
-`AFC_DOCK_PATH_RECORD F=<factor>` records a point with another speed factor.
+Jogs run at 10 mm/s and log the new position in the console. The dialog does not refresh on a jog,
+only when the detection pin changes, and when you change the step or the points. Tool changes are
+refused while a calibration is running. If the dialog was closed, run `AFC_CALIBRATE_DOCK_PATH`
+again to get it back. From the console, `AFC_DOCK_PATH_JOG X=<mm> Y=<mm> Z=<mm>` moves by any
+distance up to 50 mm, and `AFC_DOCK_PATH_RECORD F=<factor>` records a point with another speed
+factor.
 
 After saving, run `AFC_SELECT_TOOL` and `AFC_UNSELECT_TOOL` with a low `params_fast_speed` and
 `params_path_speed` before you use the path at full speed.

@@ -388,6 +388,7 @@ class AfcToolchanger(afcUnit):
         """
         self._update_detected_tool()
         self._adopt_detected_tool()
+        self.dock_path.note_detect_change()
 
     def get_status(self, eventtime: Optional[float] = None) -> Dict[str, Any]:
         """
