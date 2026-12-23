@@ -139,6 +139,13 @@ class afcUnit:
         self.assisted_unload    = config.getboolean("assisted_unload", self.afc.assisted_unload)
         # When True AFC will unload lane and then pause when runout is triggered and spool to swap to is not set(infinite spool). Setting value here overrides values set in AFC.cfg file
         self.unload_on_runout   = config.getboolean("unload_on_runout", self.afc.unload_on_runout)
+        # When True, the print uses up the tail of an empty spool before changing lanes or pausing, without unloading the empty one. Setting value here overrides values set in AFC.cfg file
+        self.finish_tail_on_runout = config.getboolean("finish_tail_on_runout", self.afc.finish_tail_on_runout)
+        # Filament in mm left in the path when a spool runs out. Ends the tail when there is no toolhead sensor. 0 uses dist_hub plus the hub's afc_bowden_length, or dist_hub for a direct hub. Setting value here overrides values set in AFC.cfg file
+        self.tail_size          = config.getfloat("tail_size", self.afc.tail_size, minval=0)
+
+        # When True and a tool change comes while the tail of an empty spool is still in the path, AFC purges the rest of it. Set False to pull the tail out by hand instead. Setting value here overrides values set in AFC.cfg file
+        self.purge_tail         = config.getboolean("purge_tail", self.afc.purge_tail)
 
         # TD-1 variables
         self.td1_when_loaded    = config.getboolean("capture_td1_when_loaded", self.afc.td1_when_loaded)
