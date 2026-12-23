@@ -1175,7 +1175,9 @@ class AFCLane:
 
 
         # Position will be restored after new lane loaded so that nozzle does not sit
-        # on print while lane is unloading
+        # on print while lane is unloading. This only defers AFC's own saved-position
+        # restore, a toolchanger swap to a different tool still restores position right
+        # after pickup, that part of the move is needed for the swap itself.
         self.afc.CHANGE_TOOL(change_lane, restore_pos=False, gcmd=gcmd)
 
         # Only continue if a error did not happen

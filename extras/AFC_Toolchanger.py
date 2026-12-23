@@ -846,7 +846,8 @@ class AfcToolchanger(afcUnit):
             if old_tool is not None:
                 self.toolhead_detect_ran = False
                 self._run_template(old_tool.dropoff_gcode, old_tool, context, gcmd)
-                if self.has_detection:
+                if (self.has_detection
+                    and not self.toolhead_detect_ran):
                     self._verify_detected(None)
             self._set_active_tool(new_tool)
             if (lane is not None
@@ -856,7 +857,8 @@ class AfcToolchanger(afcUnit):
             if new_tool is not None:
                 self.toolhead_detect_ran = False
                 self._run_template(new_tool.pickup_gcode, new_tool, context, gcmd)
-                if self.has_detection:
+                if (self.has_detection
+                    and not self.toolhead_detect_ran):
                     self._verify_detected(new_tool)
 
             if new_tool is not None:
@@ -926,14 +928,13 @@ class AfcToolchanger(afcUnit):
 
     def _verify_detected(self, expected: Optional[AFCExtruder]) -> None:
         """
-        Waits for moves to finish and checks that the detection pins see the expected tool. A
-        no-op if `AFC_VERIFY_TOOL_DETECTED` already ran for the current dropoff/pickup_gcode, so
-        a native swap's own backstop check never duplicates a template's explicit call.
+        Waits for moves to finish and checks that the detection pins see the expected tool.
+        Always runs the check, so an explicit `AFC_VERIFY_TOOL_DETECTED` is never skipped.
+        Marks `toolhead_detect_ran`, so a native swap's own backstop call can skip itself when a
+        dropoff/pickup_gcode template already called this for the current phase.
 
         :param expected: Tool that should be mounted, None if no tool should be
         """
-        if self.toolhead_detect_ran:
-            return
         self.toolhead_detect_ran = True
         self.afc.toolhead.wait_moves()
         # Wait some more to allow tool sensors to update

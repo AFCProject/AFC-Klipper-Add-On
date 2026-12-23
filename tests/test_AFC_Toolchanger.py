@@ -2141,18 +2141,19 @@ class TestVerifyDetected:
             tool._verify_detected(expected)
         assert tool.toolhead_detect_ran is True
 
-    def test_already_ran_skips_the_check_entirely(self):
-        """Proves the guard actually short-circuits: a mismatch that would otherwise raise
-        is never reached once `toolhead_detect_ran` is already True."""
+    def test_runs_the_check_even_when_toolhead_detect_ran_is_already_true(self):
+        """An explicit `AFC_VERIFY_TOOL_DETECTED` must never be skipped, only the native
+        swap's own backstop call sites consult `toolhead_detect_ran` to skip themselves."""
         tool = _make_native_toolchanger()
         expected = _make_native_tool(tool, "e1", "extruder1", 1)
         tool.detected_tool = None
         tool.toolhead_detect_ran = True
 
-        tool._verify_detected(expected)
+        with pytest.raises(Exception) as exc_info:
+            tool._verify_detected(expected)
 
-        tool.afc.toolhead.wait_moves.assert_not_called()
-        assert tool.logger.messages == []
+        assert str(exc_info.value) == "Expected tool e1 but detected None"
+        tool.afc.toolhead.wait_moves.assert_called_once()
 
 
 # cmd_AFC_VERIFY_TOOL_DETECTED

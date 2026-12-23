@@ -82,9 +82,10 @@ as during `AFC_CALIBRATE_TOOL_Z`, so guard moves with for example
   toolchange. It first moves to the saved Z plus `z_hop`, then to the saved X and Y, then down to
   the saved Z. Remove the moves to `restore_position` from `pickup_gcode` if you only use that
   workflow, but keep the move to your safe Y and end the `ROUNDED_G0` chain with `D=0`, so the
-  toolhead is clear of the docks when AFC takes over. A direct `AFC_SELECT_TOOL` or
-  `AFC_UNSELECT_TOOL` restores the gcode state with `MOVE=0`, then returns the toolhead with
-  `restore_gcode`, see below.
+  toolhead is clear of the docks when AFC takes over. A direct `AFC_UNSELECT_TOOL` restores the
+  gcode state with `MOVE=0`, then returns the toolhead with `restore_gcode`. A direct
+  `AFC_SELECT_TOOL` returns the toolhead with `restore_gcode` first, then restores the gcode
+  state, see below.
 - `tool.params_*` values and `tool.detect_state` use the same names and values as KTC.
 - Replace `VERIFY_TOOL_DETECTED T={tool.tool_number}` with
   `AFC_VERIFY_TOOL_DETECTED EXTRUDER={tool.extruder}`.
@@ -127,9 +128,16 @@ and Z are restored, moves X and Y, then lowers Z. It has the values below on top
 | `restore_position` | Starting position by axis, only for the axes in `restore_axis` |
 | `z_hop` | The `z_hop` of `[AFC]`, reduced when the lift would pass the Z axis maximum |
 
-`restore_position` is in gcode coordinates, read before the tool changed. It is not the toolhead
-position given to the pickup and dropoff templates. The moves run after the gcode state and the
-offsets of the new tool are back, so the nozzle of the new tool ends up at the same gcode position.
+For `AFC_UNSELECT_TOOL`, `restore_position` is in gcode coordinates, read before the tool
+changed. It is not the toolhead position given to the pickup and dropoff templates. The moves
+run after the gcode state and the tool's offsets are restored, so the toolhead ends up at the
+same gcode position as before the unselect.
+
+For `AFC_SELECT_TOOL`, `restore_position` is in toolhead coordinates for the tool being picked
+up: the gcode position plus the homing origin plus that tool's gcode offsets. For example, a
+saved gcode X of 50 with a homing origin of 0 and a new tool X offset of 1.2 gives a
+`restore_position.X` of 51.2. The moves run before the gcode state and the new tool's offsets
+are restored, in the same toolhead coordinates as the pickup and dropoff templates.
 
 AFC's own toolchange workflow returns the toolhead itself, and `AFC_CALIBRATE_TOOL_Z` and the
 Snapmaker bowden calibration pass an empty `RESTORE_AXIS`. A macro that calls the commands inside
