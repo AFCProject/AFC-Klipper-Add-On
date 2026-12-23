@@ -113,9 +113,12 @@ macro.
 and `t_command_restore_axis` are not applied on its behalf. `custom_unselect` is unaffected, its
 restore still runs the same way as a native dock.
 
-AFC's own toolchange workflow, such as `T0`, always returns all of XYZ itself. There
-`t_command_restore_axis` of the tool being picked up only selects the axes in the
-`restore_position` of the templates.
+AFC's own toolchange workflow, such as `T0`, always returns all of XYZ itself through its own
+saved position, separately from `restore_gcode`. The native pickup still runs its own
+`restore_gcode` right after mounting the tool, using the `t_command_restore_axis` of the tool
+being picked up for both the physical move and the `restore_position` of the templates.
+`CHANGE_TOOL(restore_pos=False)`, used during infinite spool runout, only skips AFC's own saved
+position restore. It does not stop this native restore.
 
 `restore_gcode` is a template on `[AFC_Toolchanger]`. The default lifts Z by `z_hop` when X or Y
 and Z are restored, moves X and Y, then lowers Z. It has the values below on top of the usual
