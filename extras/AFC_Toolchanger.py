@@ -184,6 +184,9 @@ class AfcToolchanger(afcUnit):
         self.fan_tool: Optional[AFCExtruder] = None
         self.pending_fan_speed: Optional[float] = None
         self.swapping: bool = False
+        # Set by _verify_detected, so a dropoff/pickup_gcode template's own
+        # AFC_VERIFY_TOOL_DETECTED call suppresses a redundant backstop call from _native_swap.
+        self.toolhead_detect_ran: bool = False
         self._read_z_probe_config(config)
 
     def _read_z_probe_config(self, config: ConfigWrapper) -> None:
@@ -645,7 +648,15 @@ class AfcToolchanger(afcUnit):
             error_str = "Unselecting the tool failed"
             raise gcmd.error(error_str)
 
-        self._restore_position(axes, start, docked_tool, gcmd)
+        try:
+            self._restore_position(axes, start, docked_tool, gcmd)
+        except self.printer.command_error:
+            # The dock itself already succeeded, so only the transient TOOL_DOCK status is
+            # cleared here. The original restore error is re-raised unchanged.
+            self.afc.current_state = State.IDLE
+            if current_extruder:
+                current_extruder.status = State.IDLE
+            raise
 
         # Need to wait for moves to finish before calling activate again to prevent race condition
         self.afc.toolhead.wait_moves()
@@ -801,6 +812,9 @@ class AfcToolchanger(afcUnit):
         so macros work in toolhead coordinates. The position is not moved back here, AFC
         restores it after the toolchange.
 
+        Detection is verified once after each template, unless the template already called
+        `AFC_VERIFY_TOOL_DETECTED` itself, in which case the backstop check here is skipped.
+
         :param lane: Lane whose tool to pick up, None to only dock the active tool
         :param gcmd: command context the templates are run through
         :param restore_axes: Axes in the `restore_position` of the templates
@@ -830,14 +844,20 @@ class AfcToolchanger(afcUnit):
             self._set_transform_tool(None)
             self.afc.run_script("SET_GCODE_OFFSET X=0.0 Y=0.0 Z=0.0", gcmd=gcmd)
             if old_tool is not None:
+                self.toolhead_detect_ran = False
                 self._run_template(old_tool.dropoff_gcode, old_tool, context, gcmd)
+                if self.has_detection:
+                    self._verify_detected(None)
             self._set_active_tool(new_tool)
             if (lane is not None
                 and not self.activate_after_pickup):
                 lane.activate_toolhead_extruder()
             self._transfer_fan(new_tool, gcmd)
             if new_tool is not None:
+                self.toolhead_detect_ran = False
                 self._run_template(new_tool.pickup_gcode, new_tool, context, gcmd)
+                if self.has_detection:
+                    self._verify_detected(new_tool)
 
             if new_tool is not None:
                 self._restore_position(restore_axes, start, new_tool, gcmd)
@@ -906,10 +926,15 @@ class AfcToolchanger(afcUnit):
 
     def _verify_detected(self, expected: Optional[AFCExtruder]) -> None:
         """
-        Waits for moves to finish and checks that the detection pins see the expected tool.
+        Waits for moves to finish and checks that the detection pins see the expected tool. A
+        no-op if `AFC_VERIFY_TOOL_DETECTED` already ran for the current dropoff/pickup_gcode, so
+        a native swap's own backstop check never duplicates a template's explicit call.
 
         :param expected: Tool that should be mounted, None if no tool should be
         """
+        if self.toolhead_detect_ran:
+            return
+        self.toolhead_detect_ran = True
         self.afc.toolhead.wait_moves()
         # Wait some more to allow tool sensors to update
         self.reactor.pause(self.reactor.monotonic() + 0.2)
@@ -923,6 +948,10 @@ class AfcToolchanger(afcUnit):
             detected_name = self.detected_tool.name if self.detected_tool is not None else "None"
             error_str = f"Expected tool {expected.name} but detected {detected_name}"
             raise self.printer.command_error(error_str)
+        if expected is None:
+            self.logger.debug("Verified no tool is mounted")
+        else:
+            self.logger.debug(f"Verified tool {expected.name} is mounted")
 
     def _register_fan_commands(self) -> None:
         """
@@ -1095,10 +1124,6 @@ class AfcToolchanger(afcUnit):
                 error_str = f"Key:{tool_key} invalid for EXTRUDER"
                 raise gcmd.error(error_str)
         self._verify_detected(tool)
-        if tool is None:
-            self.logger.debug("Verified no tool is mounted")
-        else:
-            self.logger.debug(f"Verified tool {tool.name} is mounted")
 
     cmd_AFC_CALIBRATE_TOOL_Z_help = "Measure the Z offset of every tool with the z probe"
     cmd_AFC_CALIBRATE_TOOL_Z_options = {

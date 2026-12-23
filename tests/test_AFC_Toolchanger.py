@@ -2065,6 +2065,15 @@ class TestVerifyDetected:
         ext = _make_native_tool(tool)
         tool.detected_tool = ext
         tool._verify_detected(ext)
+        assert tool.logger.messages == [("debug", "Verified tool e0 is mounted")]
+
+    def test_matching_tool_sets_toolhead_detect_ran(self):
+        tool = _make_native_toolchanger()
+        ext = _make_native_tool(tool)
+        tool.detected_tool = ext
+        tool.toolhead_detect_ran = False
+        tool._verify_detected(ext)
+        assert tool.toolhead_detect_ran is True
 
     def test_no_tool_expected_and_none_detected_does_not_raise(self):
         tool = _make_native_toolchanger()
@@ -2072,6 +2081,7 @@ class TestVerifyDetected:
         _make_native_tool(tool, "e1", "extruder1", 1, detect_state=DETECT_ABSENT)
         tool.detected_tool = None
         tool._verify_detected(None)
+        assert tool.logger.messages == [("debug", "Verified no tool is mounted")]
 
     def test_no_tool_expected_with_conflicting_pins_raises(self):
         tool = _make_native_toolchanger()
@@ -2082,6 +2092,7 @@ class TestVerifyDetected:
         with pytest.raises(Exception) as exc_info:
             tool._verify_detected(None)
         assert str(exc_info.value) == "Expected tool None but detected e0, e1"
+        assert tool.logger.messages == []
 
     def test_tool_expected_with_conflicting_pins_raises(self):
         tool = _make_native_toolchanger()
@@ -2091,6 +2102,7 @@ class TestVerifyDetected:
         with pytest.raises(Exception) as exc_info:
             tool._verify_detected(expected)
         assert str(exc_info.value) == "Expected tool e0 but detected None"
+        assert tool.logger.messages == []
 
     def test_other_tool_detected_raises(self):
         tool = _make_native_toolchanger()
@@ -2099,6 +2111,7 @@ class TestVerifyDetected:
         with pytest.raises(Exception) as exc_info:
             tool._verify_detected(expected)
         assert str(exc_info.value) == "Expected tool e1 but detected e0"
+        assert tool.logger.messages == []
 
     def test_nothing_detected_raises(self):
         tool = _make_native_toolchanger()
@@ -2107,6 +2120,7 @@ class TestVerifyDetected:
         with pytest.raises(Exception) as exc_info:
             tool._verify_detected(expected)
         assert str(exc_info.value) == "Expected tool e1 but detected None"
+        assert tool.logger.messages == []
 
     def test_tool_detected_when_none_expected_raises(self):
         tool = _make_native_toolchanger()
@@ -2115,6 +2129,30 @@ class TestVerifyDetected:
         with pytest.raises(Exception) as exc_info:
             tool._verify_detected(None)
         assert str(exc_info.value) == "Expected tool None but detected e0"
+        assert tool.logger.messages == []
+
+    def test_a_failing_check_still_marks_detection_as_ran(self):
+        """The flag is set before the mismatch check runs, since a failing check still means a
+        template's own `AFC_VERIFY_TOOL_DETECTED` call should not be duplicated by a backstop."""
+        tool = _make_native_toolchanger()
+        expected = _make_native_tool(tool, "e1", "extruder1", 1)
+        tool.detected_tool = None
+        with pytest.raises(Exception):
+            tool._verify_detected(expected)
+        assert tool.toolhead_detect_ran is True
+
+    def test_already_ran_skips_the_check_entirely(self):
+        """Proves the guard actually short-circuits: a mismatch that would otherwise raise
+        is never reached once `toolhead_detect_ran` is already True."""
+        tool = _make_native_toolchanger()
+        expected = _make_native_tool(tool, "e1", "extruder1", 1)
+        tool.detected_tool = None
+        tool.toolhead_detect_ran = True
+
+        tool._verify_detected(expected)
+
+        tool.afc.toolhead.wait_moves.assert_not_called()
+        assert tool.logger.messages == []
 
 
 # cmd_AFC_VERIFY_TOOL_DETECTED
@@ -2177,21 +2215,15 @@ class TestCmdAFCVerifyToolDetected:
         with pytest.raises(Exception, match="Expected tool e1 but detected None"):
             tool.cmd_AFC_VERIFY_TOOL_DETECTED(_build_gcmd())
 
-    def test_passing_check_for_a_tool_logs_its_name(self):
+    def test_passing_check_calls_verify_detected_without_logging_itself(self):
+        """Logging on a passing check now happens inside `_verify_detected` itself, see
+        `TestVerifyDetected`, so this method does not log anything on its own."""
         tool = _make_native_toolchanger()
         tool.has_detection = True
         tool._verify_detected = MagicMock()
         _make_native_tool(tool, "e1", "extruder1", 1)
         tool.cmd_AFC_VERIFY_TOOL_DETECTED(_build_gcmd({"EXTRUDER": "e1"}))
-        assert tool.logger.messages == [("debug", "Verified tool e1 is mounted")]
-
-    def test_passing_check_for_no_tool_logs_that_none_is_mounted(self):
-        tool = _make_native_toolchanger()
-        tool.has_detection = True
-        tool._verify_detected = MagicMock()
-        tool.active_tool = _make_native_tool(tool, "e0", "extruder", 0)
-        tool.cmd_AFC_VERIFY_TOOL_DETECTED(_build_gcmd({"EXTRUDER": "none"}))
-        assert tool.logger.messages == [("debug", "Verified no tool is mounted")]
+        assert tool.logger.messages == []
 
     def test_failing_check_logs_nothing(self):
         tool = _make_native_toolchanger()
@@ -2478,21 +2510,87 @@ class TestNativeSwap:
         assert tool._native_swap(None, _build_gcmd(), "XYZ") is True
         tool.afc.gcode.run_script_from_command.assert_not_called()
 
-    def test_pickup_does_not_verify_detection(self):
-        """Detection is verified by AFC_VERIFY_TOOL_DETECTED calls inside the tools' own
-        pickup/dropoff_gcode templates, not by `_native_swap` itself."""
+    def test_without_detection_no_backstop_check_runs(self):
+        """Covers the `self.has_detection` falsy half of the backstop's condition,
+        independent of `toolhead_detect_ran`."""
         tool, old, new, lane = self._setup()
-        tool.has_detection = True
         tool._verify_detected = MagicMock()
         tool._native_swap(lane, _build_gcmd(), "XYZ")
         tool._verify_detected.assert_not_called()
 
-    def test_unselect_does_not_verify_detection(self):
+    def test_swap_runs_a_backstop_check_after_dropoff_and_after_pickup(self):
+        """A template that never calls `AFC_VERIFY_TOOL_DETECTED` itself still gets a
+        backstop check from `_native_swap`, covering the `toolhead_detect_ran` falsy half
+        of the backstop's condition, independent of `self.has_detection`."""
+        tool, old, new, lane = self._setup()
+        tool.has_detection = True
+        tool._verify_detected = MagicMock()
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is True
+        tool._verify_detected.assert_has_calls([call(None), call(new)])
+
+    def test_unselect_runs_a_backstop_check_after_dropoff(self):
         tool, old, new, lane = self._setup()
         tool.has_detection = True
         tool._verify_detected = MagicMock()
         assert tool._native_swap(None, _build_gcmd(), "XYZ") is True
-        tool._verify_detected.assert_not_called()
+        tool._verify_detected.assert_called_once_with(None)
+
+    def test_first_pickup_without_an_old_tool_only_checks_after_pickup(self):
+        tool, old, new, lane = self._setup()
+        tool.active_tool = None
+        tool.transform.tool = None
+        tool.has_detection = True
+        tool._verify_detected = MagicMock()
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is True
+        tool._verify_detected.assert_called_once_with(new)
+
+    def test_dropoff_template_running_its_own_check_skips_the_backstop(self):
+        """Proves the skip is real: without it, `old` still showing DETECT_PRESENT below
+        would make the dropoff backstop raise, since the dropoff template never actually
+        reports the tool as unmounted in this test. `detected_tool` is set to `new` so the
+        unrelated pickup backstop still passes normally."""
+        tool, old, new, lane = self._setup()
+        tool.has_detection = True
+        tool.detected_tool = new
+        old.detect_state = DETECT_PRESENT
+
+        def _dropoff_checks_itself(ctx):
+            tool.toolhead_detect_ran = True
+            return "dropoff_gcode:e0"
+
+        old.dropoff_gcode.render.side_effect = _dropoff_checks_itself
+
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is True
+
+    def test_pickup_template_running_its_own_check_skips_the_backstop(self):
+        tool, old, new, lane = self._setup()
+        tool.has_detection = True
+        tool.detected_tool = old
+
+        def _pickup_checks_itself(ctx):
+            tool.toolhead_detect_ran = True
+            return "pickup_gcode:e1"
+
+        new.pickup_gcode.render.side_effect = _pickup_checks_itself
+
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is True
+
+    def test_pickup_backstop_still_runs_after_the_dropoff_template_checked_itself(self):
+        """Each phase resets `toolhead_detect_ran` independently: the dropoff template
+        checking itself must not suppress the pickup backstop too."""
+        tool, old, new, lane = self._setup()
+        tool.has_detection = True
+        tool.detected_tool = old
+
+        def _dropoff_checks_itself(ctx):
+            tool.toolhead_detect_ran = True
+            return "dropoff_gcode:e0"
+
+        old.dropoff_gcode.render.side_effect = _dropoff_checks_itself
+
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is False
+        tool.afc.error.AFC_error.assert_called_once()
+        assert "Expected tool e1 but detected e0" in tool.afc.error.AFC_error.call_args.args[0]
 
     def test_failed_pickup_returns_false_and_reports_error(self):
         tool, old, new, lane = self._setup()
@@ -4013,6 +4111,61 @@ class TestCmdAFCUnselectToolRestore:
         with pytest.raises(Exception, match="invalid"):
             tool.cmd_AFC_UNSELECT_TOOL(gcmd)
         tool._native_swap.assert_not_called()
+
+    def test_a_failed_restore_after_a_successful_dock_still_idles(self):
+        """The dock itself already succeeded by the time restore runs, so a restore
+        failure must still clear the transient TOOL_DOCK status instead of leaving it
+        stuck, while re-raising the original restore error unchanged."""
+        tool, gcmd = self._setup({})
+        extruder = tool.afc.function.get_current_extruder_obj.return_value
+        restore_error = tool.printer.command_error("restore failed")
+        tool.afc.run_script.side_effect = restore_error
+
+        with pytest.raises(Exception) as excinfo:
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+
+        assert excinfo.value is restore_error
+        assert tool.afc.current_state == State.IDLE
+        assert extruder.status == State.IDLE
+
+    def test_a_failed_restore_after_a_successful_dock_skips_the_rest_of_the_finish(self):
+        tool, gcmd = self._setup({})
+        tool.afc.run_script.side_effect = tool.printer.command_error("restore failed")
+
+        with pytest.raises(Exception):
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+
+        tool.afc.toolhead.wait_moves.assert_not_called()
+        tool.afc.function.handle_activate_extruder.assert_not_called()
+        tool.afc.spool.set_active_spool.assert_not_called()
+
+    def test_a_failed_restore_without_a_current_extruder_still_idles(self):
+        """Covers the `if current_extruder:` falsy branch inside the restore-failure
+        cleanup specifically, independent of the truthy case above."""
+        tool, gcmd = self._setup({})
+        tool.afc.function.get_current_extruder_obj.return_value = None
+        restore_error = tool.printer.command_error("restore failed")
+        tool.afc.run_script.side_effect = restore_error
+
+        with pytest.raises(Exception) as excinfo:
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+
+        assert excinfo.value is restore_error
+        assert tool.afc.current_state == State.IDLE
+
+    def test_a_failed_restore_after_a_successful_custom_unselect_still_idles(self):
+        tool, gcmd = self._setup({}, custom="MY_UNSELECT")
+        tool._run_custom_macro = MagicMock()
+        extruder = tool.afc.function.get_current_extruder_obj.return_value
+        restore_error = tool.printer.command_error("restore failed")
+        tool.afc.run_script.side_effect = restore_error
+
+        with pytest.raises(Exception) as excinfo:
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+
+        assert excinfo.value is restore_error
+        assert tool.afc.current_state == State.IDLE
+        assert extruder.status == State.IDLE
 
 
 class TestAfcToolchangerWrapPressureAdvance:
