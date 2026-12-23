@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from extras.AFC_atc import AfcAtc
+from extras.AFC_dock_path import AFCDockPathCalibration
 from extras.AFC_Toolchanger import AfcToolchanger
 from extras.AFC_utils import DETECT_PRESENT, VirtualFilamentSensor
 from tests.test_AFC_Toolchanger import (_build_gcmd, _make_config_for_init,
@@ -44,6 +45,12 @@ class TestAfcAtcInit:
     def test_is_a_toolchanger_unit(self):
         unit = AfcAtc(_make_config_for_init())
         assert isinstance(unit, AfcToolchanger)
+
+    def test_the_dock_path_calibration_belongs_to_the_unit(self):
+        unit = AfcAtc(_make_config_for_init())
+        assert isinstance(unit.dock_path, AFCDockPathCalibration)
+        assert unit.dock_path.unit is unit
+        assert unit.dock_path.session is None
 
     def test_motor_extruder_defaults_to_extruder(self):
         unit = AfcAtc(_make_config_for_init())
@@ -391,6 +398,15 @@ class TestAfcAtcUpdateDetectedTool:
         assert unit.detected_tool is None
 
 
+class TestAfcAtcSeesTool:
+    @pytest.mark.parametrize("mounted", [True, False])
+    def test_the_unit_pin_answers_for_every_tool(self, mounted):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit.tool_mounted = mounted
+        assert unit._sees_tool(MagicMock(detect_state=DETECT_PRESENT)) is mounted
+        assert unit._sees_tool(MagicMock(detect_state="absent")) is mounted
+
+
 class TestAfcAtcVerifyDetected:
     def _setup(self):
         unit = _make_atc(values={"detection_pin": PIN})
@@ -675,7 +691,7 @@ class TestAfcAtcCmdAFCSetActiveTool:
         with pytest.raises(Exception):
             unit.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
         gcmd.error.assert_called_once_with(
-            "No tool is mounted, the detection pin of my_tc sees none")
+            "e1 is not mounted, the detection pin does not see it")
         assert unit.active_tool is None
         unit.afc.save_vars.assert_not_called()
 
@@ -829,7 +845,28 @@ class TestAfcAtcNativeSwap:
         unit.afc.error.AFC_error.assert_not_called()
         assert unit.active_tool is ext
 
-    def test_unselect_is_never_refused(self):
+    @pytest.mark.parametrize("printing", [True, False])
+    def test_a_swap_is_refused_during_a_dock_path_calibration(self, printing):
+        unit, ext, lane = self._setup(active=True)
+        unit.function.in_print.return_value = printing
+        unit.dock_path.session = MagicMock()
+        gcmd = _build_gcmd()
+        assert unit._native_swap(None, gcmd) is False
+        unit.afc.error.AFC_error.assert_called_once_with(
+            "my_tc: a dock path calibration is running. Apply it or run AFC_DOCK_PATH_CANCEL "
+            "before changing tools.", pause=printing, gcmd=gcmd)
+        assert unit.afc.gcode.run_script_from_command.call_count == 0
+        assert unit.active_tool is ext
+
+    def test_a_pickup_during_a_calibration_names_the_calibration(self):
+        unit, ext, lane = self._setup(tool_mounted=True)
+        unit.dock_path.session = MagicMock()
+        assert unit._native_swap(lane, _build_gcmd()) is False
+        assert unit.afc.error.AFC_error.call_args.args[0] == (
+            "my_tc: a dock path calibration is running. Apply it or run AFC_DOCK_PATH_CANCEL "
+            "before changing tools.")
+
+    def test_unselect_without_a_calibration_is_never_refused(self):
         unit, ext, lane = self._setup()
         assert unit._native_swap(None, _build_gcmd()) is True
         unit.afc.error.AFC_error.assert_not_called()

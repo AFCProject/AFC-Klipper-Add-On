@@ -36,6 +36,16 @@ except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".f
 try: from extras.AFC_z_probe import Z_PROBES
 except: raise error(ERROR_STR.format(import_lib="AFC_z_probe", trace=traceback.format_exc()))
 
+try: from extras.AFC_dock_path import AFCDockPathCalibration
+except:
+    err_str = ERROR_STR.format(import_lib="AFC_dock_path", trace=traceback.format_exc())
+    raise error(err_str)
+
+try: from extras.AFC_respond import AFCprompt
+except:
+    err_str = ERROR_STR.format(import_lib="AFC_respond", trace=traceback.format_exc())
+    raise error(err_str)
+
 try: from extras.AFC_unit import afcUnit
 except: raise error(ERROR_STR.format(import_lib="AFC_unit", trace=traceback.format_exc()))
 
@@ -162,10 +172,16 @@ class AfcToolchanger(afcUnit):
                                          self.cmd_AFC_VERIFY_TOOL_DETECTED_help,
                                          self.cmd_AFC_VERIFY_TOOL_DETECTED_options)
 
-        self.functions.register_commands(self.afc.show_macros, "AFC_CALIBRATE_TOOL_Z",
+        # False keeps the command from adding a macro button to the web gui
+        self.functions.register_commands(False, "AFC_CALIBRATE_TOOL_Z",
                                          self.cmd_AFC_CALIBRATE_TOOL_Z,
-                                         self.cmd_AFC_CALIBRATE_TOOL_Z_help,
-                                         self.cmd_AFC_CALIBRATE_TOOL_Z_options)
+                                         self.cmd_AFC_CALIBRATE_TOOL_Z_help)
+
+        self.functions.register_commands(self.afc.show_macros, "AFC_SET_ACTIVE_TOOL",
+                                         self.cmd_AFC_SET_ACTIVE_TOOL,
+                                         self.cmd_AFC_SET_ACTIVE_TOOL_help,
+                                         self.cmd_AFC_SET_ACTIVE_TOOL_options)
+        self.dock_path = AFCDockPathCalibration(self)
 
         self.gcode_macro: PrinterGCodeMacro = self.printer.load_object(config, 'gcode_macro')
         self.gcode_move: GCodeMove = self.printer.load_object(config, 'gcode_move')
@@ -692,12 +708,18 @@ class AfcToolchanger(afcUnit):
         pickup_gcode. The klipper extruder is activated before the pickup, or after it and the
         sensor check when `activate_after_pickup` is set. Gcode offsets are zeroed while docking
         so macros work in toolhead coordinates. The position is not moved back here, AFC
-        restores it after the toolchange.
+        restores it after the toolchange. A swap is refused while a dock path calibration has the
+        toolhead in a dock.
 
         :param lane: Lane whose tool to pick up, None to only dock the active tool
         :param gcmd: command context the templates are run through
         :return bool: True if the swap finished, False if an error was reported
         """
+        if self.dock_path.session is not None:
+            error_str = (f"{self.name}: a dock path calibration is running. Apply it or run "
+                         "AFC_DOCK_PATH_CANCEL before changing tools.")
+            self.afc.error.AFC_error(error_str, pause=self.function.in_print(), gcmd=gcmd)
+            return False
         new_tool = lane.extruder_obj if lane is not None else None
         old_tool = self.active_tool
         if new_tool is old_tool:
@@ -797,6 +819,15 @@ class AfcToolchanger(afcUnit):
                    'toolchanger': self.get_status(),
                    **extra_context}
         self.afc.run_script(template.render(context), gcmd=gcmd)
+
+    def _sees_tool(self, tool: AFCExtruder) -> bool:
+        """
+        Checks the detection pin of a tool.
+
+        :param tool: Tool to look for
+        :return bool: True if the pin sees the tool mounted
+        """
+        return tool.detect_state == DETECT_PRESENT
 
     def _verify_detected(self, expected: Optional[AFCExtruder]) -> None:
         """
@@ -994,11 +1025,66 @@ class AfcToolchanger(afcUnit):
         else:
             self.logger.debug(f"Verified tool {tool.name} is mounted")
 
-    cmd_AFC_CALIBRATE_TOOL_Z_help = "Measure the Z offset of every tool with the z probe"
-    cmd_AFC_CALIBRATE_TOOL_Z_options = {
-        "TEMP": {"type": "float", "default": 150},
-        "SAVE": {"type": "int", "default": 1}
+    cmd_AFC_SET_ACTIVE_TOOL_help = "Tell AFC which tool is mounted on the toolhead"
+    cmd_AFC_SET_ACTIVE_TOOL_options = {
+        "EXTRUDER": {"type": "string", "default": ""}
     }
+    def cmd_AFC_SET_ACTIVE_TOOL(self, gcmd: GCodeCommand) -> None:
+        """
+        Sets the active tool without moving. Use it when AFC lost track of the mounted tool, for
+        example after a tool was swapped by hand. With detection pins it must match what they
+        see. During a print the print must be paused first.
+
+        `EXTRUDER` - extruder of the mounted tool, `none` when no tool is mounted
+
+        Usage
+        -----
+        `AFC_SET_ACTIVE_TOOL EXTRUDER=<extruder_name or none>`
+
+        Example
+        -----
+        ```
+        AFC_SET_ACTIVE_TOOL EXTRUDER=extruder1
+        ```
+        """
+        tool_key = gcmd.get("EXTRUDER", "")
+        no_tool = tool_key.lower() == "none"
+        tool = None
+        if not no_tool:
+            tool = self._find_tool(tool_key)
+        if self.swapping:
+            error_str = "Can't set the active tool during a tool change"
+            raise gcmd.error(error_str)
+        if (self.function.in_print()
+            and not self.function.is_paused()):
+            error_str = "Pause the print before setting the active tool"
+            raise gcmd.error(error_str)
+        if (not no_tool
+            and (tool is None
+                 or tool.tc_unit_obj is not self)):
+            error_str = f"Key:{tool_key} invalid for EXTRUDER"
+            raise gcmd.error(error_str)
+        if (self.has_detection
+            and no_tool
+            and any(self._sees_tool(other) for other in self._unit_tools())):
+            error_str = f"A tool is mounted, the detection pin of {self.name} sees one"
+            raise gcmd.error(error_str)
+        if (self.has_detection
+            and tool is not None
+            and not self._sees_tool(tool)):
+            error_str = f"{tool.name} is not mounted, the detection pin does not see it"
+            raise gcmd.error(error_str)
+        if tool is None:
+            self._adopt_tool(None)
+            self.logger.info(f"{self.name} no tool is mounted")
+            self.afc.save_vars()
+            return
+        self._adopt_tool(tool)
+        self.afc.run_script(f"ACTIVATE_EXTRUDER EXTRUDER={tool.th_extruder_name}", gcmd=gcmd)
+        self.logger.info(f"{self.name} tool {tool.name} set as mounted")
+        self.afc.save_vars()
+
+    cmd_AFC_CALIBRATE_TOOL_Z_help = "Measure the Z offset of every tool with the z probe"
     def cmd_AFC_CALIBRATE_TOOL_Z(self, gcmd: GCodeCommand) -> None:
         """
         Touches the bed with every tool of the unit and sets each `gcode_z_offset` relative to
@@ -1011,9 +1097,12 @@ class AfcToolchanger(afcUnit):
 
         `SAVE` - 1 to also write the offsets to the config, 0 to only apply them, defaults to 1
 
+        `PROMPT` - 1 to ask for confirmation in a dialog before anything heats or moves,
+        defaults to 0
+
         Usage
         -----
-        `AFC_CALIBRATE_TOOL_Z TEMP=<temperature> SAVE=<1 or 0>`
+        `AFC_CALIBRATE_TOOL_Z TEMP=<temperature> SAVE=<1 or 0> PROMPT=<1 or 0>`
 
         Example
         -----
@@ -1036,6 +1125,11 @@ class AfcToolchanger(afcUnit):
             raise gcmd.error(error_str)
         temp = gcmd.get_float("TEMP", 0) or self.z_probe_temp
         save = bool(gcmd.get_int("SAVE", 1))
+        if gcmd.get_int("PROMPT", 0):
+            self._confirm_tool_z(tools, temp, gcmd)
+            return
+        # Closes the confirmation dialog in case it is open
+        AFCprompt(gcmd, self.logger).p_end()
 
         results: List[float] = []
         try:
@@ -1051,6 +1145,25 @@ class AfcToolchanger(afcUnit):
         if self.z_probe_dock_after:
             self.logger.info(f"{self.name} docking {tools[-1].name}")
             self.afc.run_script("AFC_UNSELECT_TOOL", gcmd)
+
+    def _confirm_tool_z(self, tools: List[AFCExtruder], temp: float, gcmd: AFCGcmd) -> None:
+        """
+        Shows a dialog that tells what the tool Z calibration will do and starts it.
+
+        :param tools: Tools that will be measured, the reference tool first
+        :param temp: Nozzle temperature to touch at
+        :param gcmd: command context of the dialog
+        """
+        names = ", ".join(tool.name for tool in tools)
+        text = (f"This picks up {names} in turn, heats each to {temp:g}C and touches the bed at "
+                f"X{self.z_probe_x:g} Y{self.z_probe_y:g}.\n"
+                f"The Z offsets are set relative to {tools[0].name}.\n"
+                "Make sure the bed is clear and the nozzles are clean before starting.")
+        start = f"AFC_CALIBRATE_TOOL_Z TEMP={temp:g}"
+        buttons = [("Start and save", f"{start} SAVE=1", "primary"),
+                   ("Start without saving", f"{start} SAVE=0", "secondary")]
+        AFCprompt(gcmd, self.logger).create_custom_p("Tool Z calibration", text, buttons, True,
+                                                     None, [("Back", "AFC_CALIBRATION", "info")])
 
     def _probe_tool_z(self, tool: AFCExtruder, temp: float, first: bool,
                       next_tool: Optional[AFCExtruder], gcmd: AFCGcmd) -> float:

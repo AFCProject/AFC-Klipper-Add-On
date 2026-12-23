@@ -457,7 +457,7 @@ class AFCExtruder:
 
     def _load_tool_config(self, config: ConfigWrapper) -> None:
         """
-        Reads native toolchanger settings (offsets, gcode templates, params and detection pin).
+        Reads the native toolchanger offsets, gcode templates, params and detection pin.
         Options not set here fall back to the values in the `[AFC_Toolchanger]` section.
 
         :param config: Config wrapper for this `[AFC_extruder]` section
@@ -475,8 +475,13 @@ class AFCExtruder:
         self.params: Dict[str, Any] = {}
         if tc_config is not None:
             self.params.update(self._get_params(tc_config))
-        self.params.update(self._get_params(config))
+        own_params = self._get_params(config)
+        self.params.update(own_params)
+        # Params set in this section, the others follow the toolchanger section
+        self.own_params = set(own_params)
 
+        # Text of each gcode template by option name, a loaded template does not keep it
+        self.gcode_text: Dict[str, str] = {}
         self.pickup_gcode: TemplateWrapper = self._tool_template(config, tc_config, "pickup_gcode")
         self.dropoff_gcode: TemplateWrapper = self._tool_template(config, tc_config,
                                                                   "dropoff_gcode")
@@ -524,6 +529,7 @@ class AFCExtruder:
             and tc_config.get("backend", "ktc").lower() == "atc"):
             default = ATC_DEFAULT_TEMPLATES.get(option, "")
         gcode_macro: PrinterGCodeMacro = self.printer.load_object(config, "gcode_macro")
+        self.gcode_text[option] = config.get(option, default)
         template: TemplateWrapper = gcode_macro.load_template(config, option, default)
         return template
 

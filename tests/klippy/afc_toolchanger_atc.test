@@ -38,3 +38,31 @@ ASSERT TEST="{ printer['extruder'].pressure_advance == 0.04 }"
 ACTIVATE_EXTRUDER EXTRUDER=extruder1
 SET_PRESSURE_ADVANCE EXTRUDER=extruder ADVANCE=0.05
 ASSERT TEST="{ printer['extruder'].pressure_advance == 0.05 }"
+
+# Dock path calibration. It starts at the safe Y, the park X and the height of the first point
+# of the current path, 3.5 above the park position.
+G28
+AFC_SET_ACTIVE_TOOL EXTRUDER=extruder
+# The calibrations are in the menu, they add no macro button to the web gui
+ASSERT TEST="{ 'gcode_macro AFC_CALIBRATION' in printer }"
+ASSERT TEST="{ 'gcode_macro AFC_CALIBRATE_DOCK_PATH' not in printer }"
+ASSERT TEST="{ 'gcode_macro AFC_CALIBRATE_TOOL_Z' not in printer }"
+AFC_CALIBRATION
+AFC_CALIBRATE_DOCK_PATH
+AFC_CALIBRATE_DOCK_PATH EXTRUDER=extruder PATH=dropoff
+ASSERT TEST="{ printer.toolhead.position.x == 100.0 }"
+ASSERT TEST="{ printer.toolhead.position.y == 50.0 }"
+ASSERT TEST="{ printer.toolhead.position.z == 33.5 }"
+
+AFC_DOCK_PATH_JOG Y=-36
+AFC_DOCK_PATH_RECORD
+AFC_DOCK_PATH_JOG Z=-3.5
+ASSERT TEST="{ printer.toolhead.position.y == 14.0 }"
+ASSERT TEST="{ printer.toolhead.position.z == 30.0 }"
+AFC_DOCK_PATH_BACK
+ASSERT TEST="{ printer.toolhead.position.z == 33.5 }"
+AFC_DOCK_PATH_REMOVE
+AFC_DOCK_PATH_BACK
+ASSERT TEST="{ printer.toolhead.position.y == 50.0 }"
+AFC_DOCK_PATH_CANCEL
+ASSERT TEST="{ printer['AFC_Toolchanger Tools'].tool == 'extruder' }"

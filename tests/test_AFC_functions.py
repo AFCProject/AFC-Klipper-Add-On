@@ -32,10 +32,12 @@ from extras.AFC_button import (
 )
 BUTTON_CALIBRATION_AGREEMENT_TOLERANCE = 2.0 * BUTTON_CALIBRATION_RANGE
 from extras.AFC_respond import AFCprompt
+from extras.AFC_Toolchanger import load_config_prefix
 from extras.AFC_unit import afcUnit
 
 from tests.test_AFC import _make_afc
 from tests.test_AFC_lane import _make_afc_lane
+from tests.test_AFC_Toolchanger import _make_config_for_init
 
 from copy import deepcopy
 
@@ -100,6 +102,59 @@ class TestRoundFloats:
         assert round_floats(True) is True
         assert round_floats("abc") == "abc"
         assert round_floats(None) is None
+
+
+# ConfigRewrite
+
+class TestConfigRewrite:
+    SECTION = "AFC_Toolchanger Tools"
+    KEY = "params_pickup_path"
+
+    def _rewrite(self, tmp_path, text, value="[1]", msg=""):
+        func = _make_real_func()
+        func.afc.cfgloc = str(tmp_path)
+        func.auto_var_file = str(tmp_path / "AFC_auto_vars.cfg")
+        config = tmp_path / "AFC_Hardware.cfg"
+        config.write_text(text)
+        func.ConfigRewrite(self.SECTION, self.KEY, value, msg)
+        return func, config.read_text()
+
+    def test_every_line_of_the_old_value_is_replaced(self, tmp_path):
+        func, text = self._rewrite(
+            tmp_path, "[AFC_Toolchanger Tools]\nparams_pickup_path: [{'z': 1},\n    {'z': 2},\n"
+                      "\t{'z': 3}]\nbackend: atc\n", msg="done")
+        assert text == ("[AFC_Toolchanger Tools]\nparams_pickup_path: [1] \nbackend: atc\n")
+        assert func.logger.messages == [
+            ("info", "done\n<span class=info--text>Saved params_pickup_path:[1] in "
+                     "AFC_Toolchanger Tools section to configuration file</span>")]
+
+    @pytest.mark.parametrize("kept", ["\n", "    # note\n", "    ; note\n", "# note\n"])
+    def test_blank_lines_and_comments_in_the_old_value_are_kept(self, tmp_path, kept):
+        _, text = self._rewrite(
+            tmp_path, f"[AFC_Toolchanger Tools]\nparams_pickup_path: [1,\n{kept}    2]\n"
+                      "backend: atc\n")
+        assert text == f"[AFC_Toolchanger Tools]\nparams_pickup_path: [1] \n{kept}backend: atc\n"
+
+    def test_indented_lines_of_the_next_option_are_kept(self, tmp_path):
+        after = "pickup_gcode:\n    G28\n[other]\nparams_pickup_path: 5\n    6\n"
+        _, text = self._rewrite(
+            tmp_path, f"[AFC_Toolchanger Tools]\nparams_pickup_path: 1\n{after}")
+        assert text == f"[AFC_Toolchanger Tools]\nparams_pickup_path: [1] \n{after}"
+
+    def test_the_comment_of_a_single_line_value_is_kept(self, tmp_path):
+        _, text = self._rewrite(
+            tmp_path, "[AFC_Toolchanger Tools]\nparams_pickup_path: [12345] # path\n")
+        assert text == "[AFC_Toolchanger Tools]\nparams_pickup_path: [1]     # path\n"
+
+    def test_a_missing_option_goes_to_the_auto_vars_file(self, tmp_path):
+        original = "[AFC_Toolchanger Tools]\nbackend: atc\n"
+        func, text = self._rewrite(tmp_path, original)
+        assert text == original
+        saved = (tmp_path / "AFC_auto_vars.cfg").read_text()
+        assert "[AFC_Toolchanger Tools]\nparams_pickup_path : [1]\n" in saved
+        assert func.logger.messages == [
+            ("info", "\n<span class=info--text>Key params_pickup_path not found in section "
+                     "AFC_Toolchanger Tools added to AFC_auto_vars.cfg file</span>")]
 
 
 # ── log_toolhead_pos ──────────────────────────────────────────────────────────
@@ -1379,10 +1434,14 @@ class TestCmdAfcCalibration:
         func, _ = _make_calibration_func()
         skipped_unit = MagicMock()
         skipped_unit.lanes = {}
+        skipped_unit.native_swap = False
+        skipped_unit.z_probe = None
         visible_lane = MagicMock()
         visible_lane.extruder_obj.is_standalone.return_value = False
         visible_unit = MagicMock()
         visible_unit.lanes = {"lane1": visible_lane}
+        visible_unit.native_swap = False
+        visible_unit.z_probe = None
         # One skipped unit (odd count) ahead of one visible unit: the visible unit lands on
         # "primary" (visible_count == 0), so Toolhead Calibration must continue the cascade as
         # "secondary".
@@ -1407,6 +1466,70 @@ class TestCmdAfcCalibration:
              "MSG=action:prompt_end|warning"),
             ("raw", "// action:prompt_show"),
         ]
+
+
+    @staticmethod
+    def _menu_buttons(func):
+        func.cmd_AFC_CALIBRATION(_make_gcmd())
+        prefix = "// action:prompt_button "
+        return [message[len(prefix):] for _, message in func.logger.messages
+                if message.startswith(prefix)]
+
+    @pytest.mark.parametrize("backend", ["native", "atc"])
+    def test_dock_path_entry_shown_when_afc_changes_the_tools(self, backend) -> None:
+        func, _ = _make_calibration_func()
+        config = _make_config_for_init(values={"backend": backend})
+        func.afc.units = {"other": MagicMock(lanes={}, native_swap=False, z_probe=None),
+                          "Tools": load_config_prefix(config)}
+        func.printer._objects["AFC_button lane7"] = _make_adc_button("lane7")
+
+        assert self._menu_buttons(func) == [
+            "Toolhead Calibration|AFC_TOOLHEAD_CALIBRATION|primary",
+            "Dock Path Calibration|AFC_CALIBRATE_DOCK_PATH|secondary",
+            "Button Calibration|AFC_BUTTON_CALIBRATION|primary"]
+
+    def test_dock_path_entry_style_continues_after_an_odd_number_of_units(self) -> None:
+        func, _ = _make_calibration_func()
+        lane = MagicMock()
+        lane.extruder_obj.is_standalone.return_value = False
+        func.afc.units = {"Tools": MagicMock(lanes={"lane1": lane}, native_swap=True,
+                                             z_probe=None)}
+
+        assert self._menu_buttons(func) == [
+            "Tools|UNIT_CALIBRATION UNIT=Tools|primary",
+            "Toolhead Calibration|AFC_TOOLHEAD_CALIBRATION|secondary",
+            "Dock Path Calibration|AFC_CALIBRATE_DOCK_PATH|primary"]
+
+    def test_tool_z_entry_shown_with_a_z_probe_and_asks_for_confirmation(self) -> None:
+        func, _ = _make_calibration_func()
+        config = _make_config_for_init(values={"backend": "atc", "z_probe": "tap",
+                                               "z_probe_x": 175, "z_probe_y": 160})
+        func.afc.units = {"other": MagicMock(lanes={}, native_swap=False, z_probe=None),
+                          "Tools": load_config_prefix(config)}
+        func.printer._objects["AFC_button lane7"] = _make_adc_button("lane7")
+
+        assert self._menu_buttons(func) == [
+            "Toolhead Calibration|AFC_TOOLHEAD_CALIBRATION|primary",
+            "Dock Path Calibration|AFC_CALIBRATE_DOCK_PATH|secondary",
+            "Tool Z Calibration|AFC_CALIBRATE_TOOL_Z PROMPT=1|primary",
+            "Button Calibration|AFC_BUTTON_CALIBRATION|secondary"]
+
+    def test_tool_z_entry_style_continues_after_an_odd_number_of_entries(self) -> None:
+        func, _ = _make_calibration_func()
+        func.afc.units = {"Tools": MagicMock(lanes={}, native_swap=False)}
+
+        assert self._menu_buttons(func) == [
+            "Toolhead Calibration|AFC_TOOLHEAD_CALIBRATION|primary",
+            "Tool Z Calibration|AFC_CALIBRATE_TOOL_Z PROMPT=1|secondary"]
+
+    def test_dock_path_entry_hidden_for_ktc_and_other_units(self) -> None:
+        func, _ = _make_calibration_func()
+        ktc = load_config_prefix(_make_config_for_init(values={"backend": "ktc"}))
+        box = afcUnit(_make_config_for_init(name="AFC_BoxTurtle Turtle_1"))
+        func.afc.units = {"Tools": ktc, "Turtle_1": box}
+
+        assert self._menu_buttons(func) == [
+            "Toolhead Calibration|AFC_TOOLHEAD_CALIBRATION|primary"]
 
 
 class TestGetAdcButtons:

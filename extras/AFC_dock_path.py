@@ -1,0 +1,729 @@
+# AFCProject Automated Filament Changer
+#
+# Copyright (C) 2026 AFCProject
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+
+# Interactive calibration of `params_pickup_path` and `params_dropoff_path` of a unit that
+# changes tools itself. The user jogs the toolhead through the dock from a dialog and records the
+# points of the path.
+
+from __future__ import annotations
+
+import traceback
+from configparser import Error as error
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+
+if TYPE_CHECKING:
+    from gcode import GCodeCommand
+    from extras.AFC_Toolchanger import AfcToolchanger
+    from extras.AFC_extruder import AFCExtruder
+    from extras.AFC_utils import AFCGcmd
+
+try: from extras.AFC_utils import ERROR_STR
+except:
+    err_str = f"Error when trying to import AFC_utils.ERROR_STR\n{traceback.format_exc()}"
+    raise error(err_str)
+
+try: from extras.AFC_respond import AFCprompt
+except:
+    err_str = ERROR_STR.format(import_lib="AFC_respond", trace=traceback.format_exc())
+    raise error(err_str)
+
+# Label, gcode command and style
+PromptButton = Tuple[str, str, str]
+
+PICKUP = "pickup"
+DROPOFF = "dropoff"
+
+SAVE_ALL = "all"
+SAVE_TOOL = "tool"
+SAVE_NONE = "none"
+
+STEP_SIZES = (0.1, 0.5, 1.0, 5.0, 25.0)  # mm
+DEFAULT_STEP = 1.0  # mm
+MAX_JOG = 50.0  # mm
+JOG_SPEED = 10.0  # mm/s
+SLOW_FACTOR = 0.5
+APPROACH_LIFT = 1.0  # mm
+POSITION_TOLERANCE = 0.001  # mm
+
+# Params the built-in dock moves need besides the path itself
+REQUIRED_PARAMS = ("params_park_x", "params_park_y", "params_park_z", "params_safe_y",
+                   "params_fast_speed", "params_path_speed")
+
+
+def _same_position(first: List[float], second: List[float]) -> bool:
+    """
+    Compares two positions within `POSITION_TOLERANCE`.
+
+    :param first: X, Y and Z position
+    :param second: X, Y and Z position
+    :return bool: True if every axis matches
+    """
+    return all(abs(a - b) <= POSITION_TOLERANCE for a, b in zip(first, second))
+
+
+def _tidy(value: float) -> float:
+    """
+    Rounds a coordinate for the config, whole numbers are returned as int.
+
+    :param value: Coordinate in mm
+    :return float: Rounded coordinate
+    """
+    rounded = round(value, 3)
+    return int(rounded) if rounded == int(rounded) else rounded
+
+
+class AFCDockPathSession:
+    """
+    State of one running calibration.
+    """
+    def __init__(self, tool: AFCExtruder, kind: str, start: List[float]) -> None:
+        """
+        Starts without points, with the toolhead in front of the dock.
+
+        :param tool: Tool whose dock is used
+        :param kind: `PICKUP` or `DROPOFF`
+        :param start: Toolhead X, Y and Z in front of the dock
+        """
+        self.tool = tool
+        self.kind = kind
+        self.step = DEFAULT_STEP
+        # Every position the toolhead was jogged to, so a jog can be undone the way it came
+        self.trail: List[List[float]] = [start]
+        self.points: List[Dict[str, float]] = []
+        # Index in `trail` of every recorded point
+        self.marks: List[int] = []
+
+    @property
+    def option(self) -> str:
+        """
+        Config option this calibration sets.
+
+        :return str: Option name
+        """
+        return f"params_{self.kind}_path"
+
+    @property
+    def expected_tool(self) -> Optional[AFCExtruder]:
+        """
+        Tool that is mounted once the path is done.
+
+        :return Optional[AFCExtruder]: The tool after a pickup, None after a dropoff
+        """
+        return self.tool if self.kind == PICKUP else None
+
+    @property
+    def at_recorded_point(self) -> bool:
+        """
+        Checks if the toolhead has not been jogged since the last recorded point.
+
+        :return bool: True if the current position is the last recorded point
+        """
+        return (bool(self.marks)
+                and self.marks[-1] == len(self.trail) - 1)
+
+    def from_park(self, position: List[float]) -> Dict[str, float]:
+        """
+        Converts a toolhead position to a path point.
+
+        :param position: X, Y and Z position
+        :return Dict[str, float]: Position relative to the park position of the tool
+        """
+        return {axis: _tidy(position[i] - float(self.tool.params[f"params_park_{axis}"]))
+                for i, axis in enumerate("xyz")}
+
+    def path(self) -> List[Dict[str, float]]:
+        """
+        Recorded points as they are written to the config. `x` is left out when the path never
+        leaves the park X.
+
+        :return List[Dict[str, float]]: Points of the path
+        """
+        if any(point["x"] for point in self.points):
+            return [dict(point) for point in self.points]
+        return [{key: value for key, value in point.items() if key != "x"}
+                for point in self.points]
+
+    def replay_warning(self) -> Optional[str]:
+        """
+        Checks if a tool change reaches the current position along another line than it was
+        jogged. The first point is approached along Y, later points in a straight line.
+
+        :return Optional[str]: Warning for the user, None if the lines match
+        """
+        target = self.trail[-1]
+        if not self.marks:
+            start_y = self.trail[0][1]
+            for x, y, z in self.trail:
+                if (abs(y - start_y) > POSITION_TOLERANCE
+                    and not _same_position([x, z], [target[0], target[2]])):
+                    return ("X or Z was jogged after Y. A tool change goes to the X and Z of the "
+                            "first point in front of the dock and then moves in along Y.")
+            return None
+        jogs = self.trail[self.marks[-1]:]
+        moved = [axis for axis in range(3)
+                 if abs(target[axis] - jogs[0][axis]) > POSITION_TOLERANCE]
+        if (len(jogs) > 2
+            and len(moved) > 1):
+            return ("Several axes were jogged since the last point. A tool change moves "
+                    "diagonally to this point, record a point at every corner to avoid that.")
+        return None
+
+
+class AFCDockPathCalibration:
+    """
+    Gcode commands and dialog that record a pickup or dropoff path of a toolchanger unit.
+    """
+    def __init__(self, unit: AfcToolchanger) -> None:
+        """
+        Registers the commands, no calibration is running yet.
+
+        :param unit: Toolchanger unit whose tools are calibrated
+        """
+        self.unit = unit
+        self.afc = unit.afc
+        self.logger = unit.logger
+        self.session: Optional[AFCDockPathSession] = None
+
+        register = unit.functions.register_commands
+        # False keeps the commands from adding macro buttons to the web gui
+        register(False, "AFC_CALIBRATE_DOCK_PATH", self.cmd_AFC_CALIBRATE_DOCK_PATH,
+                 self.cmd_AFC_CALIBRATE_DOCK_PATH_help)
+        register(False, "AFC_DOCK_PATH_JOG", self.cmd_AFC_DOCK_PATH_JOG,
+                 self.cmd_AFC_DOCK_PATH_JOG_help)
+        register(False, "AFC_DOCK_PATH_BACK", self.cmd_AFC_DOCK_PATH_BACK,
+                 self.cmd_AFC_DOCK_PATH_BACK_help)
+        register(False, "AFC_DOCK_PATH_RECORD", self.cmd_AFC_DOCK_PATH_RECORD,
+                 self.cmd_AFC_DOCK_PATH_RECORD_help)
+        register(False, "AFC_DOCK_PATH_REMOVE", self.cmd_AFC_DOCK_PATH_REMOVE,
+                 self.cmd_AFC_DOCK_PATH_REMOVE_help)
+        register(False, "AFC_DOCK_PATH_APPLY", self.cmd_AFC_DOCK_PATH_APPLY,
+                 self.cmd_AFC_DOCK_PATH_APPLY_help)
+        register(False, "AFC_DOCK_PATH_CANCEL", self.cmd_AFC_DOCK_PATH_CANCEL,
+                 self.cmd_AFC_DOCK_PATH_CANCEL_help)
+
+    def _position(self) -> List[float]:
+        """
+        Toolhead position in the coordinates dock gcode moves in, without tool offsets.
+
+        :return List[float]: X, Y and Z position
+        """
+        return list(self.unit.transform.next_transform.get_position()[:3])
+
+    def _is_at(self, position: List[float]) -> bool:
+        """
+        Checks that the toolhead is homed and at a position.
+
+        :param position: X, Y and Z position
+        :return bool: True if the toolhead is there
+        """
+        return (self.unit.function.is_homed(for_move=True)
+                and _same_position(self._position(), position))
+
+    def _move(self, target: List[float], speed: float) -> None:
+        """
+        Moves in the coordinates dock gcode moves in and waits for the move to finish.
+
+        :param target: X, Y and Z position
+        :param speed: Speed in mm/s
+        """
+        transform = self.unit.transform.next_transform
+        position = list(transform.get_position())
+        position[:3] = target
+        transform.move(position, speed)
+        self.unit.gcode_move.reset_last_position()
+        self.afc.toolhead.wait_moves()
+
+    def _require_session(self, gcmd: GCodeCommand) -> AFCDockPathSession:
+        """
+        Running calibration, raises when there is none.
+
+        :param gcmd: command the error is raised through
+        :return AFCDockPathSession: The running calibration
+        """
+        if self.session is None:
+            error_str = ("No dock path calibration is running, start one with "
+                         "AFC_CALIBRATE_DOCK_PATH")
+            raise gcmd.error(error_str)
+        return self.session
+
+    def _require_position(self, gcmd: GCodeCommand) -> AFCDockPathSession:
+        """
+        Running calibration, raises when the toolhead was homed or moved by something else.
+        Jogging from an unknown place could run the toolhead into the dock.
+
+        :param gcmd: command the error is raised through
+        :return AFCDockPathSession: The running calibration
+        """
+        session = self._require_session(gcmd)
+        if not self._is_at(session.trail[-1]):
+            error_str = ("The toolhead was moved or lost its position during the dock path "
+                         "calibration. Apply the recorded points or run AFC_DOCK_PATH_CANCEL.")
+            raise gcmd.error(error_str)
+        return session
+
+    def _check_tool(self, tool: AFCExtruder, kind: str, gcmd: GCodeCommand) -> None:
+        """
+        Raises when the path of a tool can't be calibrated right now.
+
+        :param tool: Tool to calibrate
+        :param kind: `PICKUP` or `DROPOFF`
+        :param gcmd: command the error is raised through
+        """
+        unit = self.unit
+        error_str = None
+        missing = [option for option in REQUIRED_PARAMS if tool.params.get(option) is None]
+        if unit.function.in_print():
+            error_str = "Can't calibrate a dock path during a print"
+        elif unit.swapping:
+            error_str = "Can't calibrate a dock path during a tool change"
+        elif not unit.function.is_homed(for_move=True):
+            error_str = "Home the printer before calibrating a dock path"
+        elif not tool.uses_native_swap():
+            error_str = f"{tool.name} uses custom_tool_swap, it has no dock path"
+        elif missing:
+            error_str = f"Set {', '.join(missing)} for {tool.name} before calibrating its path"
+        elif f"params_{kind}_path" not in tool.gcode_text[f"{kind}_gcode"]:
+            error_str = (f"The {kind}_gcode of {tool.name} does not use params_{kind}_path, a "
+                         "recorded path would do nothing")
+        elif (kind == DROPOFF
+              and unit.active_tool is not tool):
+            error_str = (f"{tool.name} is not mounted. Mount it and run AFC_SET_ACTIVE_TOOL "
+                         f"EXTRUDER={tool.th_extruder_name} before calibrating its dropoff")
+        elif (kind == PICKUP
+              and (unit.active_tool is not None
+                   or (unit.has_detection
+                       and self._tool_seen()))):
+            error_str = "A tool is mounted. Dock it before calibrating a pickup"
+        if error_str is not None:
+            raise gcmd.error(error_str)
+
+    def _tool_seen(self) -> bool:
+        """
+        Checks if a detection pin sees any tool of the unit on the toolhead.
+
+        :return bool: True if a tool is seen
+        """
+        return any(self.unit._sees_tool(tool) for tool in self.unit._unit_tools())
+
+    def _approach(self, tool: AFCExtruder, kind: str) -> List[float]:
+        """
+        Moves in front of the dock in the axis order of a tool change, and stops at
+        `params_safe_y`. Z is the height of the first point when a path is already set.
+
+        :param tool: Tool whose dock to approach
+        :param kind: `PICKUP` or `DROPOFF`
+        :return List[float]: X, Y and Z position in front of the dock
+        """
+        params = tool.params
+        path = params.get(f"params_{kind}_path")
+        first_z = float(path[0].get("z", 0)) if path else 0.0
+        speed = float(params["params_path_speed"]) / 60.0
+        max_z = self.afc.toolhead.get_status(self.unit.reactor.monotonic())["axis_maximum"][2]
+
+        position = self._position()
+        position[2] = max(position[2], min(position[2] + APPROACH_LIFT, max_z))
+        self._move(position, speed)
+        for axis, value in ((1, float(params["params_safe_y"])),
+                            (0, float(params["params_park_x"])),
+                            (2, float(params["params_park_z"]) + first_z)):
+            position[axis] = value
+            self._move(position, speed)
+        return position
+
+    def _sync_active_tool(self, mounted: Optional[AFCExtruder], gcmd: AFCGcmd) -> None:
+        """
+        Makes the tool left on the toolhead by the calibration the active one.
+
+        :param mounted: Tool now mounted, None if it is docked
+        :param gcmd: command context the extruder is activated through
+        """
+        if self.unit.active_tool is not mounted:
+            self.unit._adopt_tool(mounted)
+        if mounted is not None:
+            self.afc.run_script(f"ACTIVATE_EXTRUDER EXTRUDER={mounted.th_extruder_name}", gcmd)
+        self.afc.save_vars()
+
+    def _show_selection(self, gcmd: GCodeCommand) -> None:
+        """
+        Shows a dialog to pick the tool and path to calibrate.
+
+        :param gcmd: command context of the dialog
+        """
+        groups: List[List[PromptButton]] = []
+        for tool in sorted(self.unit._unit_tools(), key=lambda tool: tool.tool_number):
+            command = f"AFC_CALIBRATE_DOCK_PATH EXTRUDER={tool.th_extruder_name} PATH="
+            groups.append([(f"{tool.name} dropoff", f"{command}{DROPOFF}", "primary"),
+                           (f"{tool.name} pickup", f"{command}{PICKUP}", "secondary")])
+        text = ("Pick a path to calibrate. The toolhead moves in front of the dock right away.\n"
+                "A dropoff needs the tool mounted, a pickup needs an empty toolhead.")
+        AFCprompt(gcmd, self.logger).create_custom_p("AFC dock path calibration", text, None,
+                                                     True, groups,
+                                                     [("Back", "AFC_CALIBRATION", "info")])
+
+    def _show_session(self, session: AFCDockPathSession, gcmd: GCodeCommand,
+                      notice: Optional[str] = None) -> None:
+        """
+        Shows the dialog to jog, record points and finish the running calibration.
+
+        :param session: Running calibration
+        :param gcmd: command context of the dialog
+        :param notice: Extra line at the top of the dialog
+        """
+        lines = [f"WARNING: {notice}"] if notice else []
+        lines.extend(self._session_text(session))
+        AFCprompt(gcmd, self.logger).create_custom_p(f"{session.tool.name} {session.kind} path",
+                                                     "\n".join(lines), None, False,
+                                                     self._jog_buttons(session),
+                                                     self._finish_buttons(session))
+
+    def _session_text(self, session: AFCDockPathSession) -> List[str]:
+        """
+        Text of the dialog: position, detection pin and recorded points.
+
+        :param session: Running calibration
+        :return List[str]: Lines of text
+        """
+        offset = session.from_park(session.trail[-1])
+        lines = [f"From park: X{offset['x']} Y{offset['y']} Z{offset['z']}, "
+                 f"step {session.step:g} mm"]
+        if self.unit.has_detection:
+            state = "a tool" if self._tool_seen() else "no tool"
+            lines.append(f"Detection pin sees {state}")
+        if not session.points:
+            lines.append("Set X and Z here in front of the dock, then jog Y to where the head "
+                         "enters the dock and record the first point.")
+        lines.extend(f"{number}: {point}" for number, point in enumerate(session.path(), 1))
+        return lines
+
+    def _jog_buttons(self, session: AFCDockPathSession) -> List[List[PromptButton]]:
+        """
+        Buttons to set the step, jog, and record or undo points. The ones that check the
+        detection pin are left out without one.
+
+        :param session: Running calibration
+        :return List[List[PromptButton]]: Rows of buttons
+        """
+        jog = "AFC_DOCK_PATH_JOG"
+        record = "AFC_DOCK_PATH_RECORD"
+        groups = [[(f"{size:g}", f"{jog} STEP={size:g}",
+                    "primary" if size == session.step else "secondary")
+                   for size in STEP_SIZES]]
+        for axis in "XYZ":
+            groups.append([(f"{axis}-", f"{jog} {axis}=-{session.step:g}", "info"),
+                           (f"{axis}+", f"{jog} {axis}={session.step:g}", "info")])
+        groups.append([("Record", record, "primary"),
+                       ("Record slow", f"{record} F={SLOW_FACTOR}", "primary")])
+        if self.unit.has_detection:
+            groups.append([("Record + verify", f"{record} VERIFY=1", "primary"),
+                           ("Record slow + verify", f"{record} F={SLOW_FACTOR} VERIFY=1",
+                            "primary")])
+        groups.append([("Undo jog", "AFC_DOCK_PATH_BACK", "warning"),
+                       ("Remove last point", "AFC_DOCK_PATH_REMOVE", "warning")])
+        return groups
+
+    def _finish_buttons(self, session: AFCDockPathSession) -> List[PromptButton]:
+        """
+        Buttons to save, try or cancel the calibration. Only `Cancel` is there without points.
+
+        :param session: Running calibration
+        :return List[PromptButton]: Footer buttons
+        """
+        footer = []
+        if session.points:
+            if session.option not in session.tool.own_params:
+                footer.append(("Save for all tools", f"AFC_DOCK_PATH_APPLY SAVE={SAVE_ALL}",
+                               "primary"))
+            footer.append((f"Save for {session.tool.name}",
+                           f"AFC_DOCK_PATH_APPLY SAVE={SAVE_TOOL}", "primary"))
+            footer.append(("Try unsaved", f"AFC_DOCK_PATH_APPLY SAVE={SAVE_NONE}", "secondary"))
+        footer.append(("Cancel", "AFC_DOCK_PATH_CANCEL", "error"))
+        return footer
+
+    cmd_AFC_CALIBRATE_DOCK_PATH_help = "Record the pickup or dropoff path of a tool by jogging"
+    def cmd_AFC_CALIBRATE_DOCK_PATH(self, gcmd: GCodeCommand) -> None:
+        """
+        Moves in front of the dock of a tool and opens a dialog to jog through the dock and
+        record `params_pickup_path` or `params_dropoff_path`. Without `EXTRUDER` or `PATH` a
+        dialog asks for them. While a calibration is running its dialog is shown again. The
+        printer must be homed and the park position, safe Y and speeds of the tool set.
+
+        `EXTRUDER` - extruder of the tool to calibrate
+
+        `PATH` - `pickup` or `dropoff`
+
+        Usage
+        -------
+        `AFC_CALIBRATE_DOCK_PATH EXTRUDER=<extruder_name> PATH=<pickup or dropoff>`
+
+        Example
+        -------
+        ```
+        AFC_CALIBRATE_DOCK_PATH EXTRUDER=extruder1 PATH=dropoff
+        ```
+        """
+        if self.session is not None:
+            self._show_session(self.session, gcmd)
+            return
+        tool_key = gcmd.get("EXTRUDER", "")
+        kind = gcmd.get("PATH", "").lower()
+        if (not tool_key
+            or not kind):
+            self._show_selection(gcmd)
+            return
+        if kind not in (PICKUP, DROPOFF):
+            error_str = f"PATH must be {PICKUP} or {DROPOFF}, not '{kind}'"
+            raise gcmd.error(error_str)
+        tool = self.unit._find_tool(tool_key)
+        if (tool is None
+            or tool.tc_unit_obj is not self.unit):
+            error_str = f"Key:{tool_key} invalid for EXTRUDER"
+            raise gcmd.error(error_str)
+        self._check_tool(tool, kind, gcmd)
+
+        session = AFCDockPathSession(tool, kind, self._approach(tool, kind))
+        self.session = session
+        self.logger.info(f"{tool.name} {kind} path calibration started, current path: "
+                         f"{tool.params.get(session.option)}")
+        self._show_session(session, gcmd)
+
+    cmd_AFC_DOCK_PATH_JOG_help = "Jog the toolhead during a dock path calibration"
+    def cmd_AFC_DOCK_PATH_JOG(self, gcmd: GCodeCommand) -> None:
+        """
+        Moves the toolhead by a distance during a dock path calibration. One command is one
+        straight move and can move at most 50 mm per axis.
+
+        `X`, `Y`, `Z` - distance to move in mm
+
+        `STEP` - distance the jog buttons of the dialog move
+
+        Usage
+        -------
+        `AFC_DOCK_PATH_JOG X=<mm> Y=<mm> Z=<mm> STEP=<mm>`
+
+        Example
+        -------
+        ```
+        AFC_DOCK_PATH_JOG Z=-0.5
+        ```
+        """
+        session = self._require_position(gcmd)
+        step = gcmd.get_float("STEP", session.step, above=0.0, maxval=MAX_JOG)
+        jog = [gcmd.get_float(axis, 0.0, minval=-MAX_JOG, maxval=MAX_JOG) for axis in "XYZ"]
+        if any(jog):
+            target = [start + dist for start, dist in zip(session.trail[-1], jog)]
+            self._move(target, JOG_SPEED)
+            session.trail.append(target)
+        session.step = step
+        self._show_session(session, gcmd)
+
+    cmd_AFC_DOCK_PATH_BACK_help = "Undo the last jog of a dock path calibration"
+    def cmd_AFC_DOCK_PATH_BACK(self, gcmd: GCodeCommand) -> None:
+        """
+        Moves back to where the toolhead was before the last jog. Repeat it to leave the dock
+        the way the toolhead came in. It stops at a recorded point until that is removed.
+
+        Usage
+        -------
+        `AFC_DOCK_PATH_BACK`
+
+        Example
+        -------
+        ```
+        AFC_DOCK_PATH_BACK
+        ```
+        """
+        session = self._require_position(gcmd)
+        if len(session.trail) == 1:
+            error_str = "There is no jog to undo"
+            raise gcmd.error(error_str)
+        if session.at_recorded_point:
+            error_str = "The toolhead is at a recorded point, remove the point to go back further"
+            raise gcmd.error(error_str)
+        self._move(session.trail[-2], JOG_SPEED)
+        session.trail.pop()
+        self._show_session(session, gcmd)
+
+    cmd_AFC_DOCK_PATH_RECORD_help = "Record the toolhead position as a point of the dock path"
+    def cmd_AFC_DOCK_PATH_RECORD(self, gcmd: GCodeCommand) -> None:
+        """
+        Adds the current position to the path. A warning is shown when a tool change would reach
+        the point along another line than it was jogged.
+
+        `F` - factor of `params_path_speed` for the move to this point, defaults to 1
+
+        `VERIFY` - 1 to check the detection pin at this point. The pin must already read as
+        expected, a tool mounted for a pickup and none for a dropoff.
+
+        Usage
+        -------
+        `AFC_DOCK_PATH_RECORD F=<factor> VERIFY=<1 or 0>`
+
+        Example
+        -------
+        ```
+        AFC_DOCK_PATH_RECORD F=0.5 VERIFY=1
+        ```
+        """
+        session = self._require_position(gcmd)
+        factor = gcmd.get_float("F", 1.0, above=0.0)
+        verify = bool(gcmd.get_int("VERIFY", 0))
+        if session.at_recorded_point:
+            error_str = "This position is already recorded, jog to the next point first"
+            raise gcmd.error(error_str)
+        if (verify
+            and self.unit.has_detection):
+            self.unit._verify_detected(session.expected_tool)
+
+        point = session.from_park(session.trail[-1])
+        if factor != 1.0:
+            point["f"] = factor
+        if verify:
+            point["verify"] = 1
+        warning = session.replay_warning()
+        session.points.append(point)
+        session.marks.append(len(session.trail) - 1)
+        self.logger.info(f"{session.tool.name} {session.kind} path point {len(session.points)}: "
+                         f"{point}")
+        if warning is not None:
+            self.logger.warning(warning)
+        self._show_session(session, gcmd, warning)
+
+    cmd_AFC_DOCK_PATH_REMOVE_help = "Remove the last recorded point of the dock path"
+    def cmd_AFC_DOCK_PATH_REMOVE(self, gcmd: GCodeCommand) -> None:
+        """
+        Removes the last recorded point without moving.
+
+        Usage
+        -------
+        `AFC_DOCK_PATH_REMOVE`
+
+        Example
+        -------
+        ```
+        AFC_DOCK_PATH_REMOVE
+        ```
+        """
+        session = self._require_session(gcmd)
+        if not session.points:
+            error_str = "There is no recorded point to remove"
+            raise gcmd.error(error_str)
+        session.points.pop()
+        session.marks.pop()
+        self._show_session(session, gcmd)
+
+    cmd_AFC_DOCK_PATH_APPLY_help = "Finish a dock path calibration and use the recorded path"
+    def cmd_AFC_DOCK_PATH_APPLY(self, gcmd: GCodeCommand) -> None:
+        """
+        Uses the recorded path right away and ends the calibration. The detection pin must see a
+        tool after a pickup and none after a dropoff. From the last point the toolhead moves out
+        to `params_safe_y`, as a tool change does.
+
+        `SAVE` - `all` writes the path to the toolchanger unit for every tool, `tool` writes it to
+        the calibrated tool only, `none` uses it for the calibrated tool until the next restart.
+        Defaults to `none`.
+
+        Usage
+        -------
+        `AFC_DOCK_PATH_APPLY SAVE=<all, tool or none>`
+
+        Example
+        -------
+        ```
+        AFC_DOCK_PATH_APPLY SAVE=all
+        ```
+        """
+        session = self._require_session(gcmd)
+        tool = session.tool
+        option = session.option
+        save = gcmd.get("SAVE", SAVE_NONE).lower()
+        if save not in (SAVE_ALL, SAVE_TOOL, SAVE_NONE):
+            error_str = f"SAVE must be {SAVE_ALL}, {SAVE_TOOL} or {SAVE_NONE}, not '{save}'"
+            raise gcmd.error(error_str)
+        if not session.points:
+            error_str = "Record at least one point before applying the path"
+            raise gcmd.error(error_str)
+        if (save == SAVE_ALL
+            and option in tool.own_params):
+            error_str = f"{tool.name} has its own {option}, use SAVE={SAVE_TOOL}"
+            raise gcmd.error(error_str)
+        if self.unit.has_detection:
+            self.unit._verify_detected(session.expected_tool)
+
+        self._store_path(session, save)
+        self.session = None
+        AFCprompt(gcmd, self.logger).p_end()
+        self._sync_active_tool(session.expected_tool, gcmd)
+        self._leave_dock(session)
+
+    def _store_path(self, session: AFCDockPathSession, save: str) -> None:
+        """
+        Sets the recorded path on the tools it is for and writes it to the config.
+
+        :param session: Calibration whose path to use
+        :param save: `SAVE_ALL`, `SAVE_TOOL` or `SAVE_NONE`
+        """
+        tool = session.tool
+        option = session.option
+        path = session.path()
+        message = f"{tool.name} {option}: New: {path} Old: {tool.params.get(option)}"
+        tools = [tool]
+        section = tool.fullname
+        if save == SAVE_ALL:
+            section = " ".join(self.unit.full_name)
+            tools = [other for other in self.unit._unit_tools()
+                     if option not in other.own_params]
+        for other in tools:
+            other.params[option] = path
+        if save == SAVE_NONE:
+            self.logger.info(f"{message} (not saved)")
+            return
+        self.afc.function.ConfigRewrite(section, option, str(path), message)
+        if save == SAVE_TOOL:
+            tool.own_params.add(option)
+
+    def _leave_dock(self, session: AFCDockPathSession) -> None:
+        """
+        Moves from the last recorded point to `params_safe_y`. Stays put with a warning when the
+        toolhead is anywhere else, since the way out is unknown there.
+
+        :param session: Calibration that ended
+        """
+        if not self._is_at(session.trail[session.marks[-1]]):
+            self.logger.warning("The toolhead is not at the last recorded point and was left "
+                                "where it is. Moves after that point are not part of the path.")
+            return
+        params = session.tool.params
+        position = self._position()
+        position[1] = float(params["params_safe_y"])
+        self._move(position, float(params["params_path_speed"]) / 60.0)
+
+    cmd_AFC_DOCK_PATH_CANCEL_help = "Stop a dock path calibration without using its points"
+    def cmd_AFC_DOCK_PATH_CANCEL(self, gcmd: GCodeCommand) -> None:
+        """
+        Ends the calibration and drops the recorded points. The toolhead does not move, undo the
+        jogs first to leave the dock.
+
+        Usage
+        -------
+        `AFC_DOCK_PATH_CANCEL`
+
+        Example
+        -------
+        ```
+        AFC_DOCK_PATH_CANCEL
+        ```
+        """
+        session = self._require_session(gcmd)
+        self.session = None
+        AFCprompt(gcmd, self.logger).p_end()
+        message = (f"{session.tool.name} {session.kind} path calibration cancelled, the toolhead "
+                   "was left where it is")
+        if self.unit.has_detection:
+            seen = self.unit._sees_tool(session.tool)
+            self._sync_active_tool(session.tool if seen else None, gcmd)
+        else:
+            message += ". Run AFC_SET_ACTIVE_TOOL if the mounted tool changed"
+        self.logger.info(message)

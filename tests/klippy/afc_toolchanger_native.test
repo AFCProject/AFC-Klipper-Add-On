@@ -14,3 +14,34 @@ AFC_CLEAR_MESSAGE
 
 ASSERT TEST="{ printer['AFC_Toolchanger Tools'].lanes == ['extruder', 'extruder1'] }"
 ASSERT TEST="{ printer['AFC_Toolchanger Tools'].has_detection == False }"
+
+# Dock path calibration of a dropoff and a pickup, without detection pins
+G28
+AFC_SET_ACTIVE_TOOL EXTRUDER=extruder
+# The calibrations are in the menu, they add no macro button to the web gui
+ASSERT TEST="{ 'gcode_macro AFC_CALIBRATION' in printer }"
+ASSERT TEST="{ 'gcode_macro AFC_CALIBRATE_DOCK_PATH' not in printer }"
+ASSERT TEST="{ 'gcode_macro AFC_CALIBRATE_TOOL_Z' not in printer }"
+AFC_CALIBRATION
+AFC_CALIBRATE_DOCK_PATH
+AFC_CALIBRATE_DOCK_PATH EXTRUDER=extruder PATH=dropoff
+ASSERT TEST="{ printer.toolhead.position.y == 50.0 }"
+AFC_DOCK_PATH_JOG Y=-36
+AFC_DOCK_PATH_RECORD
+AFC_DOCK_PATH_JOG Z=-12
+AFC_DOCK_PATH_RECORD F=0.5
+AFC_DOCK_PATH_APPLY SAVE=none
+ASSERT TEST="{ printer.toolhead.position.y == 50.0 }"
+ASSERT TEST="{ printer.toolhead.position.z == 18.0 }"
+ASSERT TEST="{ printer['AFC_Toolchanger Tools'].tool is none }"
+
+AFC_CALIBRATE_DOCK_PATH EXTRUDER=extruder PATH=pickup
+AFC_DOCK_PATH_JOG Z=-10
+AFC_DOCK_PATH_JOG Y=-38
+AFC_DOCK_PATH_RECORD
+AFC_DOCK_PATH_JOG Z=16
+AFC_DOCK_PATH_RECORD
+AFC_DOCK_PATH_APPLY SAVE=none
+ASSERT TEST="{ printer.toolhead.position.y == 50.0 }"
+ASSERT TEST="{ printer.toolhead.position.z == 36.0 }"
+ASSERT TEST="{ printer['AFC_Toolchanger Tools'].tool == 'extruder' }"

@@ -322,7 +322,16 @@ class afcFunction:
             fp.write(self.auto_save_top_comment)
             config.write(fp)
 
-    def ConfigRewrite(self, rawsection, rawkey, rawvalue, msg=""):
+    def ConfigRewrite(self, rawsection: str, rawkey: str, rawvalue: Any, msg: str="") -> None:
+        """
+        Replaces the value of an option in the config files, with all its lines when the old
+        value spans several. An option that is not found is written to `AFC_auto_vars.cfg`.
+
+        :param rawsection: Config section the option is in
+        :param rawkey: Option to set
+        :param rawvalue: New value
+        :param msg: Text logged in front of the result
+        """
         taskdone = False
         sectionfound = False
         # Creating regex pattern based off rawsection
@@ -332,7 +341,16 @@ class afcFunction:
             if os.path.isfile(file_path) and filename.endswith(".cfg"):
                 with open(file_path, 'r') as f:
                     dataout = ''
+                    in_old_value = False
                     for line in f:
+                        if in_old_value:
+                            text = line.strip()
+                            if (text
+                                and not text.startswith(("#", ";"))):
+                                # Indented lines continue the value that was replaced
+                                if line[0].isspace(): continue
+                                in_old_value = False
+
                         # If previous section found and line starts with bracket, means that this line is another section
                         # need to set section found to false in order to not update wrong sections if raw key is not
                         # found
@@ -354,6 +372,7 @@ class afcFunction:
                             line = "{} {}\n".format(line, comments)
                             sectionfound = False
                             taskdone = True
+                            in_old_value = True
                         dataout += line
                 if taskdone:
                     f=open(file_path, 'w')
@@ -1598,7 +1617,9 @@ class afcFunction:
         """
         Open a prompt to start AFC calibration by selecting a unit to calibrate.
 
-        Creates buttons for each unit and allows calibrating all lanes across all units.
+        Creates buttons for each unit and allows calibrating all lanes across all units. The dock
+        path calibration is only offered with a toolchanger unit that changes tools itself, set
+        with `backend: atc` or `backend: native`. The tool Z calibration needs its `z_probe` set.
 
         Usage
         -------
@@ -1639,6 +1660,14 @@ class afcFunction:
         buttons.append(("Toolhead Calibration", "AFC_TOOLHEAD_CALIBRATION",
                        "primary" if visible_count % 2 == 0 else "secondary"))
         visible_count += 1
+        if any(unit.native_swap for unit in self.afc.units.values()):
+            buttons.append(("Dock Path Calibration", "AFC_CALIBRATE_DOCK_PATH",
+                           "primary" if visible_count % 2 == 0 else "secondary"))
+            visible_count += 1
+        if any(unit.z_probe is not None for unit in self.afc.units.values()):
+            buttons.append(("Tool Z Calibration", "AFC_CALIBRATE_TOOL_Z PROMPT=1",
+                           "primary" if visible_count % 2 == 0 else "secondary"))
+            visible_count += 1
         if self._get_adc_buttons():
             buttons.append(("Button Calibration", "AFC_BUTTON_CALIBRATION",
                            "primary" if visible_count % 2 == 0 else "secondary"))
