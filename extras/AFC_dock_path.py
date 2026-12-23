@@ -404,7 +404,7 @@ class AFCDockPathCalibration:
 
     def _session_text(self, session: AFCDockPathSession) -> List[str]:
         """
-        Text of the dialog: jog step, detection pin and recorded points.
+        Text of the dialog: jog step, detection pin, what the record buttons do and the points.
 
         :param session: Running calibration
         :return List[str]: Lines of text
@@ -416,6 +416,12 @@ class AFCDockPathCalibration:
         if not session.points:
             lines.append("Line up with the dock in X and Z first. Then jog Y to where the head "
                          "enters the dock and record the first point.")
+        lines.append(f"Record slow: tool changes move to this point at {SLOW_FACTOR:g} times "
+                     "params_path_speed. Use it where the tool latches or releases.")
+        if self.unit.has_detection:
+            expected = "mounted" if session.kind == PICKUP else "released"
+            lines.append("Record + verify: tool changes check here that the tool is "
+                         f"{expected}, and stop with an error if it is not.")
         lines.extend(f"{number}: {point}" for number, point in enumerate(session.path(), 1))
         return lines
 

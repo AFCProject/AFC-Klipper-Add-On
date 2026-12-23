@@ -181,8 +181,8 @@ before you start.
 | Button | Does |
 | --- | --- |
 | `X-`, `X+`, `Y-`, `Y+`, `Z-`, `Z+` | Jogs that axis by the selected step |
-| `Record slow` | Records the point with `f` 0.5, for moves that latch or release the tool |
-| `Record + verify` | Records the point with `verify`. The detection pin must already read as expected |
+| `Record slow` | Records the point with `f` 0.5. Tool changes move to it at half of `params_path_speed`, use it where the tool latches or releases |
+| `Record + verify` | Records the point with `verify`. Tool changes check there that the tool is mounted for a pickup or released for a dropoff, and stop with an error if not. The pin must already read as expected when you record it |
 | `Undo jog` | Moves back the way the toolhead came, up to the last recorded point |
 | `Remove last point` | Drops the last point without moving, `Undo jog` can then go back further |
 | `Save for all tools` | Writes the path to `[AFC_Toolchanger]`. Not offered if the tool has its own path |

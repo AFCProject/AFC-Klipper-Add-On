@@ -37,6 +37,12 @@ WARN_DIAGONAL = ("Several axes were jogged since the last point. A tool change m
                  "to this point, record a point at every corner to avoid that.")
 
 
+SLOW_HELP = ("Record slow: tool changes move to this point at 0.5 times params_path_speed. Use it "
+             "where the tool latches or releases.")
+VERIFY_HELP = ("Record + verify: tool changes check here that the tool is {state}, and stop with "
+               "an error if it is not.")
+
+
 class FakeToolhead:
     """The transform below the tool offsets, keeps the position like klipper's toolhead does."""
     def __init__(self, position):
@@ -540,8 +546,8 @@ class TestShowSession:
         cal._show_session(cal.session)
         title, text, buttons = _dialog(unit)
         assert title == "extruder pickup path"
-        assert text == ["Jog step: 1 mm", "Detection pin sees no tool",
-                        self.HINT]
+        assert text == ["Jog step: 1 mm", "Detection pin sees no tool", self.HINT,
+                        SLOW_HELP, VERIFY_HELP.format(state="mounted")]
         jog, record = "AFC_DOCK_PATH_JOG", "AFC_DOCK_PATH_RECORD"
         assert list(buttons.items()) == [
             ("0.1", (f"{jog} STEP=0.1", "secondary")), ("0.5", (f"{jog} STEP=0.5", "secondary")),
@@ -566,7 +572,7 @@ class TestShowSession:
         unit, _, cal = _make(pin=None)
         cal._show_session(cal.session)
         _, text, buttons = _dialog(unit)
-        assert text == ["Jog step: 1 mm", self.HINT]
+        assert text == ["Jog step: 1 mm", self.HINT, SLOW_HELP]
         assert [label for label in buttons if "verify" in label] == []
 
     def test_points_a_notice_and_the_ways_to_finish(self):
@@ -575,7 +581,8 @@ class TestShowSession:
         cal._show_session(cal.session, "careful")
         _, text, buttons = _dialog(unit)
         assert text == ["WARNING: careful", "Jog step: 1 mm",
-                        "Detection pin sees no tool", "1: {'y': 2, 'z': -12}"]
+                        "Detection pin sees no tool", SLOW_HELP,
+                        VERIFY_HELP.format(state="mounted"), "1: {'y': 2, 'z': -12}"]
         assert list(buttons.items())[-4:] == [
             ("Save for all tools", ("AFC_DOCK_PATH_APPLY SAVE=all", "primary")),
             ("Save for extruder", ("AFC_DOCK_PATH_APPLY SAVE=tool", "primary")),
@@ -597,13 +604,14 @@ class TestSessionText:
         cal.session.tool_seen = True
         cal.session.points = [{"x": 0, "y": 2, "z": 3.5}, {"x": 0, "y": 0, "z": -12, "f": 0.5}]
         assert cal._session_text(cal.session) == [
-            "Jog step: 0.5 mm", "Detection pin sees a tool",
+            "Jog step: 0.5 mm", "Detection pin sees a tool", SLOW_HELP,
+            VERIFY_HELP.format(state="released"),
             "1: {'y': 2, 'z': 3.5}", "2: {'y': 0, 'z': -12, 'f': 0.5}"]
 
     def test_without_points_or_a_pin_it_explains_the_first_point(self):
         _, _, cal = _make(pin=None)
         assert cal._session_text(cal.session) == ["Jog step: 1 mm",
-                                                  TestShowSession.HINT]
+                                                  TestShowSession.HINT, SLOW_HELP]
 
 
 class TestJogButtons:
