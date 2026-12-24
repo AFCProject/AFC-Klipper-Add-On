@@ -22,7 +22,7 @@ import pytest
 from extras.AFC_utils import (
     add_filament_switch, check_and_return, section_in_config, DebounceButton,
     AFC_moonraker, VirtualRunoutHelper, VirtualFilamentSensor, AFC_PrintFileMetaData,
-    natural_sort_key, PollingEndstopWrapper, get_led_color,
+    natural_sort_key, PollingEndstopWrapper, get_led_color, parse_restore_axes,
 )
 from configfile import error as ConfigError
 from tests.conftest import MockConfig, MockGCodeCommand
@@ -52,6 +52,19 @@ class TestNaturalSortKey:
 
 
 # ── check_and_return ──────────────────────────────────────────────────────────
+
+class TestParseRestoreAxes:
+    def test_any_case_and_order_without_repeats(self):
+        assert parse_restore_axes("zxZ") == "XZ"
+
+    def test_empty_stays_empty(self):
+        assert parse_restore_axes("") == ""
+
+    def test_invalid_axis_raises_naming_it(self):
+        with pytest.raises(ValueError) as exc_info:
+            parse_restore_axes("xea")
+        assert str(exc_info.value) == "'XEA' is invalid, use any of XYZ and not AE"
+
 
 class TestCheckAndReturn:
     def test_key_present_returns_value(self):

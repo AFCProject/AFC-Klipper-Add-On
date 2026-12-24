@@ -120,12 +120,14 @@ class AfcKtc(afcUnit):
         cur_lane.set_afc_prep_done()
         return True
 
-    def _increase_unselect(self):
+    def _increase_unselect(self) -> None:
         """
         Helper function to lookup current selected extruder and increase tool unselected count
         """
         current_extruder = self.afc.function.get_current_extruder_obj()
-        if current_extruder:
+        # The stats only exist once moonraker has connected
+        if (current_extruder
+            and current_extruder.estats._stats_ready):
             current_extruder.estats.tool_unselected.increase_count()
 
     def move_to_hub(self, lane: AFCLane, dist: float,
@@ -248,7 +250,7 @@ class AfcKtc(afcUnit):
             current_extruder.status = State.IDLE
 
 
-    def tool_swap(self, lane: AFCLane, set_start_time=True, *, gcmd: AFCGcmd) -> bool:
+    def tool_swap(self, lane: AFCLane, set_start_time: bool=True, *, gcmd: AFCGcmd) -> bool:
         """
         Perform a tool swap operation for the specified lane.
 
@@ -300,7 +302,8 @@ class AfcKtc(afcUnit):
 
         self.afc.toolhead.wait_moves()
         self.afc.afcDeltaTime.log_with_time("Tool swap done", debug=False)
-        if self.afc.afc_stats.average_tool_swap_time:
+        if (self.afc.afc_stats is not None
+            and self.afc.afc_stats.average_tool_swap_time):
             self.afc.afc_stats.average_tool_swap_time.average_time(self.afc.afcDeltaTime.delta_time)
         lane.extruder_obj.status = self.afc.current_state = State.IDLE
         # Update the base position and homing position after the tool swap.
@@ -311,7 +314,8 @@ class AfcKtc(afcUnit):
             self.afc.last_gcode_position[i] += self.afc.gcode_move.base_position[i]
 
         self.afc.function.log_toolhead_pos("After toolswap: ")
-        lane.extruder_obj.estats.tool_selected.increase_count()
+        if lane.extruder_obj.estats._stats_ready:
+            lane.extruder_obj.estats.tool_selected.increase_count()
         return True
 
     cmd_AFC_SET_TOOLHEAD_LED_help = "Turns on leds for toolhead specified by mapping, does not affect status led if status_led_idx variable is provided"

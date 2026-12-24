@@ -1,7 +1,8 @@
 # AFC_Toolchanger with backend: native
 #
 # Loads a toolchanger of two tools through Klipper's own config parser and checks that the
-# unit lists its first tool, `extruder`, before `extruder1`.
+# unit lists its first tool, `extruder`, before `extruder1`. Then changes tools without
+# moonraker, which runs `restore_gcode` to move back to the starting position.
 #
 # Prerequisites:
 #   - test/dict/stm32h723.dict must exist
@@ -14,3 +15,37 @@ AFC_CLEAR_MESSAGE
 
 ASSERT TEST="{ printer['AFC_Toolchanger Tools'].lanes == ['extruder', 'extruder1'] }"
 ASSERT TEST="{ printer['AFC_Toolchanger Tools'].has_detection == False }"
+
+G28
+
+# extruder1 restores only Z by default
+G1 X50 Y60 Z10 F6000
+AFC_SELECT_TOOL TOOL=extruder1
+ASSERT TEST="{ printer.gcode_move.gcode_position.x == 100 }"
+ASSERT TEST="{ printer.gcode_move.gcode_position.y == 100 }"
+ASSERT TEST="{ printer.gcode_move.gcode_position.z == 10 }"
+
+# extruder restores all axes by default
+G1 X50 Y60 Z10 F6000
+AFC_SELECT_TOOL TOOL=extruder
+ASSERT TEST="{ printer.gcode_move.gcode_position.x == 50 }"
+ASSERT TEST="{ printer.gcode_move.gcode_position.y == 60 }"
+ASSERT TEST="{ printer.gcode_move.gcode_position.z == 10 }"
+
+AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=XY
+ASSERT TEST="{ printer.gcode_move.gcode_position.x == 50 }"
+ASSERT TEST="{ printer.gcode_move.gcode_position.y == 60 }"
+ASSERT TEST="{ printer.gcode_move.gcode_position.z == 20 }"
+
+G1 X50 Y60 Z10 F6000
+AFC_UNSELECT_TOOL RESTORE_AXIS=Y
+ASSERT TEST="{ printer.gcode_move.gcode_position.x == 90 }"
+ASSERT TEST="{ printer.gcode_move.gcode_position.y == 60 }"
+ASSERT TEST="{ printer.gcode_move.gcode_position.z == 30 }"
+
+# An empty value restores nothing
+G1 X50 Y60 Z10 F6000
+AFC_SELECT_TOOL TOOL=extruder RESTORE_AXIS=
+ASSERT TEST="{ printer.gcode_move.gcode_position.x == 100 }"
+ASSERT TEST="{ printer.gcode_move.gcode_position.y == 100 }"
+ASSERT TEST="{ printer.gcode_move.gcode_position.z == 20 }"

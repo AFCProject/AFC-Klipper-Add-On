@@ -36,6 +36,8 @@ def _make_extruder_obj(name="extruder"):
     obj.park_detector_obj = None
     obj.tool = None
     obj.tool_obj = None
+    obj.t_command_restore_axis = "XYZ"
+    obj.gcode_z_offset = 0.0
     return obj
 
 
@@ -2795,6 +2797,41 @@ class TestLoadToolConfigTemplates:
         assert ext.dropoff_gcode is templates["dropoff_gcode"]
         assert ext.before_change_gcode is templates["before_change_gcode"]
         assert ext.after_change_gcode is templates["after_change_gcode"]
+
+
+class TestToolRestoreAxes:
+    def _call(self, values, tc_values=None):
+        from tests.conftest import MockConfig
+        ext = _make_real_extruder()
+        tc_config = MockConfig(values=tc_values) if tc_values is not None else None
+        config = MockConfig(name="AFC_extruder e1", values=values)
+        return ext._tool_restore_axes(config, tc_config)
+
+    def test_defaults_to_all_axes(self):
+        assert self._call({}) == "XYZ"
+
+    def test_toolchanger_section_without_option_defaults_to_all_axes(self):
+        assert self._call({}, {}) == "XYZ"
+
+    def test_falls_back_to_toolchanger_section(self):
+        assert self._call({}, {"t_command_restore_axis": "z"}) == "Z"
+
+    def test_extruder_section_wins(self):
+        assert self._call({"t_command_restore_axis": "yx"},
+                          {"t_command_restore_axis": "z"}) == "XY"
+
+    def test_empty_restores_nothing(self):
+        assert self._call({"t_command_restore_axis": ""}) == ""
+
+    def test_invalid_axis_raises_naming_the_section(self):
+        with pytest.raises(KlipperError) as exc_info:
+            self._call({"t_command_restore_axis": "xq"})
+        assert str(exc_info.value) == ("[AFC_extruder e1] t_command_restore_axis 'XQ' is "
+                                       "invalid, use any of XYZ and not Q")
+
+    def test_load_tool_config_sets_the_attribute(self):
+        ext = _make_tool_config_extruder(tc_values={"t_command_restore_axis": "z"})
+        assert ext.t_command_restore_axis == "Z"
 
 
 class TestToolFloat:
