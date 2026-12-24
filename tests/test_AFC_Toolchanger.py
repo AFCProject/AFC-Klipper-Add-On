@@ -3369,7 +3369,7 @@ class TestProbeToolZ:
         assert tool._probe_tool_z(exts[1], 150.0, False, None, gcmd) == 0.25
 
         assert events == [
-            "AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=",
+            "AFC_SELECT_TOOL TOOL=extruder1",
             "M104 S150.0",
             ([175.0, 160.0, None], 150.0),
             ([None, None, 10.0], 10.0),
@@ -3396,7 +3396,7 @@ class TestProbeToolZ:
         gcmd = _build_gcmd()
         tool._probe_tool_z(exts[1], 175.0, False, None, gcmd)
         assert [c.args for c in tool.afc.run_script.call_args_list] == [
-            ("AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=", gcmd), ("M104 S175.0", gcmd),
+            ("AFC_SELECT_TOOL TOOL=extruder1", gcmd), ("M104 S175.0", gcmd),
             ("M109 S175.0", gcmd), ("M104 S0", gcmd)]
 
     def test_logs_the_tool_being_measured(self):
@@ -3418,14 +3418,14 @@ class TestProbeToolZ:
     def test_without_wipe_the_heater_wait_comes_after_the_travel(self):
         tool, exts = _make_z_tool()
         assert self._run_events(tool, exts[1]) == [
-            "AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=", "M104 S150.0", "move", "move", "M109 S150.0",
+            "AFC_SELECT_TOOL TOOL=extruder1", "M104 S150.0", "move", "move", "M109 S150.0",
             "probe", "M104 S0", "move"]
 
     def test_wipe_waits_for_the_heat_then_brushes_before_the_travel(self):
         tool, exts = _make_z_tool()
         tool.afc.wipe = True
         assert self._run_events(tool, exts[1]) == [
-            "AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=", "M104 S150.0", "M109 S150.0",
+            "AFC_SELECT_TOOL TOOL=extruder1", "M104 S150.0", "M109 S150.0",
             "AFC_BRUSH EXTRUDER=e1", "move", "move", "probe", "M104 S0", "move"]
 
     def test_wipe_logs_the_wait_and_the_brush_in_order(self):
@@ -3454,7 +3454,7 @@ class TestProbeToolZ:
         tool.afc.wipe_cmd = None
         events = self._run_events(tool, exts[1])
         assert events == [
-            "AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=", "M104 S150.0", "move", "move", "M109 S150.0",
+            "AFC_SELECT_TOOL TOOL=extruder1", "M104 S150.0", "move", "move", "M109 S150.0",
             "probe", "M104 S0", "move"]
 
     def test_a_wipe_macro_with_wipe_disabled_does_not_brush(self):
@@ -3469,7 +3469,7 @@ class TestProbeToolZ:
         tool, exts = _make_z_tool(tools=3, values={**Z_PROBE_VALUES, "z_probe_preheat_next": True})
         events = self._run_events(tool, exts[1], exts[2])
         assert events == [
-            "AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=", "M104 S150.0", "move", "move", "M109 S150.0",
+            "AFC_SELECT_TOOL TOOL=extruder1", "M104 S150.0", "move", "move", "M109 S150.0",
             "SET_HEATER_TEMPERATURE HEATER=extruder2 TARGET=150.0", "probe", "M104 S0", "move"]
 
     def test_the_next_tool_is_not_heated_without_the_option(self):
@@ -3625,7 +3625,7 @@ class TestCmdAFCCalibrateToolZ:
         tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd())
         selected = [c.args[0] for c in tool.afc.run_script.call_args_list
                     if c.args[0].startswith("AFC_SELECT_TOOL")]
-        assert selected == ["AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=", "AFC_SELECT_TOOL TOOL=extruder RESTORE_AXIS="]
+        assert selected == ["AFC_SELECT_TOOL TOOL=extruder1", "AFC_SELECT_TOOL TOOL=extruder"]
         assert exts[1].gcode_z_offset == 0.0
         assert exts[0].gcode_z_offset == 0.2
 
@@ -3675,7 +3675,7 @@ class TestCmdAFCCalibrateToolZ:
         self._probe_results(tool, [0.0, 0.0])
         tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd())
         scripts = [c.args[0] for c in tool.afc.run_script.call_args_list]
-        assert scripts[-2:] == ["M104 S0", "AFC_UNSELECT_TOOL RESTORE_AXIS="]
+        assert scripts[-2:] == ["M104 S0", "AFC_UNSELECT_TOOL"]
 
     def test_the_last_tool_is_docked_after_the_offsets_are_saved(self):
         tool, exts = _make_z_tool()
@@ -3685,8 +3685,8 @@ class TestCmdAFCCalibrateToolZ:
         self._probe_results(tool, [0.0, 0.05])
         gcmd = _build_gcmd()
         tool.cmd_AFC_CALIBRATE_TOOL_Z(gcmd)
-        assert events[-3:] == ["saved", "saved", "AFC_UNSELECT_TOOL RESTORE_AXIS="]
-        assert tool.afc.run_script.call_args_list[-1].args == ("AFC_UNSELECT_TOOL RESTORE_AXIS=", gcmd)
+        assert events[-3:] == ["saved", "saved", "AFC_UNSELECT_TOOL"]
+        assert tool.afc.run_script.call_args_list[-1].args == ("AFC_UNSELECT_TOOL", gcmd)
         assert tool.logger.messages[-1] == ("info", "my_tc docking e1")
 
     def test_the_tool_stays_mounted_when_docking_after_is_off(self):
@@ -3694,7 +3694,7 @@ class TestCmdAFCCalibrateToolZ:
         self._probe_results(tool, [0.0, 0.05])
         tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd())
         scripts = [c.args[0] for c in tool.afc.run_script.call_args_list]
-        assert "AFC_UNSELECT_TOOL RESTORE_AXIS=" not in scripts
+        assert "AFC_UNSELECT_TOOL" not in scripts
         assert scripts[-1] == "M104 S0"
         assert not any(msg == ("info", "my_tc docking e1") for msg in tool.logger.messages)
 
@@ -3703,7 +3703,7 @@ class TestCmdAFCCalibrateToolZ:
         self._probe_results(tool, [0.0, 0.05])
         tool.afc.run_script.side_effect = (
             lambda s, g: (_ for _ in ()).throw(tool.printer.command_error("dock failed"))
-            if s == "AFC_UNSELECT_TOOL RESTORE_AXIS=" else None)
+            if s == "AFC_UNSELECT_TOOL" else None)
         with pytest.raises(Exception, match="dock failed"):
             tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd())
         assert [e.gcode_z_offset for e in exts] == [0.0, 0.05]

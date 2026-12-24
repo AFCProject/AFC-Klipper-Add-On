@@ -143,8 +143,9 @@ saved gcode X of 50 with a homing origin of 0 and a new tool X offset of 1.2 giv
 are restored, in the same toolhead coordinates as the pickup and dropoff templates.
 
 AFC's own toolchange workflow returns the toolhead itself, and `AFC_CALIBRATE_TOOL_Z` and the
-Snapmaker bowden calibration pass an empty `RESTORE_AXIS`. A macro that calls the commands inside
-such a workflow should do the same, or the toolhead moves twice.
+Snapmaker bowden calibration call `AFC_SELECT_TOOL`/`AFC_UNSELECT_TOOL` without `RESTORE_AXIS`, so
+each select and unselect restores using the tool's own `t_command_restore_axis` default. A macro
+that calls the commands inside such a workflow should account for that restore running.
 
 ## Extruder activation
 

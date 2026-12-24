@@ -1190,7 +1190,7 @@ class AfcToolchanger(afcUnit):
             self._set_tool_z_offset(tool, round(result - results[0], 4), save)
         if self.z_probe_dock_after:
             self.logger.info(f"{self.name} docking {tools[-1].name}")
-            self.afc.run_script("AFC_UNSELECT_TOOL RESTORE_AXIS=", gcmd)
+            self.afc.run_script("AFC_UNSELECT_TOOL", gcmd)
 
     def _probe_tool_z(self, tool: AFCExtruder, temp: float, first: bool,
                       next_tool: Optional[AFCExtruder], gcmd: AFCGcmd) -> float:
@@ -1212,7 +1212,7 @@ class AfcToolchanger(afcUnit):
         wipe = bool(self.afc.wipe
                     and self.afc.wipe_cmd)
         self.logger.info(f"{self.name} measuring Z of {tool.name}")
-        self.afc.run_script(f"AFC_SELECT_TOOL TOOL={tool.th_extruder_name} RESTORE_AXIS=", gcmd)
+        self.afc.run_script(f"AFC_SELECT_TOOL TOOL={tool.th_extruder_name}", gcmd)
         self.afc.run_script(f"M104 S{temp}", gcmd)
         if wipe:
             self._wait_for_temp(tool, temp, gcmd)

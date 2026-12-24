@@ -3111,8 +3111,7 @@ class afcFunction:
                         if not self.check_homed(error_msg, gcmd=gcmd):
                             checked = False
                             return
-                        select_tool_cmd = (f"AFC_SELECT_TOOL TOOL={cur_lane.extruder_obj.name} "
-                                           "RESTORE_AXIS=")
+                        select_tool_cmd = f"AFC_SELECT_TOOL TOOL={cur_lane.extruder_obj.name}"
                         self.afc.run_script(select_tool_cmd, gcmd=gcmd)
                         snapmaker_tool_selected = True
                         selected_tool = self.get_current_extruder_obj()
@@ -3151,7 +3150,7 @@ class afcFunction:
                     if set_tool_start_back_to_none:
                         cur_lane.extruder_obj.tool_start = None
                     if snapmaker_tool_selected:
-                        self.afc.run_script("AFC_UNSELECT_TOOL RESTORE_AXIS=", gcmd=gcmd)
+                        self.afc.run_script("AFC_UNSELECT_TOOL", gcmd=gcmd)
 
             # Calibration for TD-1 bowden length
             if (td1 is not None
