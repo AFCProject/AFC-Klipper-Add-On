@@ -2518,7 +2518,9 @@ class afcACE(afcUnit):
                           cur_lane: AFCLane) -> Tuple[bool, bool]:
         """
         Run one feed_filament + wait_for_feed_complete attempt for
-        _ace_load_inner.
+        _ace_load_inner. A timed-out feed_filament is not fatal on its own, since
+        the slot status wait_for_feed_complete checks can still tell whether the
+        filament actually moved.
 
         :param slot: 0-based ACE slot index.
         :param dist: Feed distance in mm for this attempt.
@@ -2530,7 +2532,13 @@ class afcACE(afcUnit):
         if self._ace is None:
             return False, False
         self._wait_for_ace_ready()
-        self._ace.feed_filament(slot, dist, speed)
+        try:
+            self._ace.feed_filament(slot, dist, speed)
+        except ACETimeoutError as e:
+            # The command or its reply got lost. The slot status and the toolhead
+            # sensor tell whether the filament moved, and the caller's retries
+            # cover the case where it did not.
+            self.logger.warning(f"{e}, checking {cur_lane.name} before retrying")
         success = self._wait_for_feed_complete(slot, dist, speed, cur_lane)
         # The unit's encoder saw the filament stop moving; the retries in
         # _ace_load_inner still run, but a failure is then reported as a

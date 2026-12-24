@@ -25,6 +25,7 @@
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import glob
 import logging
@@ -44,6 +45,10 @@ if TYPE_CHECKING:
     from reactor import SelectReactor as Reactor
 
 _logger = logging.getLogger("AFC_ACE2")
+
+# Longest wait for the reply to the request on the wire before the next one is
+# sent. Replies normally take well under 0.1 s.
+BUS_REPLY_TIMEOUT = 0.5
 
 
 # V2 wire protocol (adapted from multiACE, decay71/multiace, GPL-3.0)
@@ -930,6 +935,117 @@ class ACE2Connection(ACEConnection):
     # still validate the cached port even when no ace_uid is configured.
     _bound_uid: Optional[Tuple[int, int, int]] = None
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """
+        Set up the V1 connection state plus the RS-485 send queue.
+
+        The ACE 2 link is half-duplex RS-485: a request sent while the unit is
+        still answering another one can be lost, along with that answer. So one
+        request is on the wire at a time; the next leaves once its reply is in
+        or BUS_REPLY_TIMEOUT has passed.
+
+        :param args: positional arguments forwarded to `ACEConnection.__init__`
+        :param kwargs: keyword arguments forwarded to `ACEConnection.__init__`
+        """
+        super().__init__(*args, **kwargs)
+        # (request_id, frame, log_msg) waiting to be sent; polls go after
+        # everything else. log_msg is logged when the frame actually reaches the
+        # wire, not when it is queued, None to log nothing.
+        self._bus_queue: collections.deque[Tuple[int, bytes, Optional[str]]] = (
+            collections.deque())
+        self._bus_polls: collections.deque[Tuple[int, bytes, Optional[str]]] = (
+            collections.deque())
+        self._bus_request_id: Optional[int] = None     # request on the wire
+        self._bus_deadline = 0.0
+        self._bus_timer: Optional[Any] = None
+        self._bus_write_errors: Dict[int, Exception] = {}
+
+    def _bus_submit(self, request_id: int, frame: bytes, poll: bool = False,
+                    log_msg: Optional[str] = None) -> None:
+        """
+        Queue a frame and send it now if the bus is free.
+
+        :param request_id: wire id of the request
+        :param frame: encoded request frame
+        :param poll: True for a routine heartbeat poll, sent after other requests
+        :param log_msg: message to log once the frame reaches the wire, None to log nothing
+        """
+        queue = self._bus_polls if poll else self._bus_queue
+        queue.append((request_id, frame, log_msg))
+        self._bus_pump()
+
+    def _bus_pump(self) -> None:
+        """
+        Send the next queued frame unless a reply is still outstanding.
+        """
+        if (not self._connected
+            or self._serial is None):
+            return
+        now = self._reactor.monotonic()
+        if self._bus_request_id is not None:
+            if now < self._bus_deadline:
+                return
+            self._logger.debug(f"ACE2 no reply to id={self._bus_request_id} within "
+                               f"{BUS_REPLY_TIMEOUT}s")
+            self._bus_request_id = None
+        queue = self._bus_queue or self._bus_polls
+        if not queue:
+            return
+        request_id, frame, log_msg = queue.popleft()
+        self._bus_request_id = request_id
+        self._bus_deadline = now + BUS_REPLY_TIMEOUT
+        try:
+            self._serial.write(frame)
+            self._serial.flush()
+        except Exception as e:
+            self._bus_request_id = None
+            if request_id in self._pending:
+                self._bus_write_errors[request_id] = e
+            else:
+                self._logger.debug(f"ACE2 async write failed: {e}")
+            # Write failure is a strong disconnect signal, reconnect now rather
+            # than limp until the heartbeat-silence check.
+            self.reconnect()
+            return
+        if log_msg is not None:
+            self._logger.debug(log_msg)
+        if self._bus_request_id is None:
+            return
+        if self._bus_timer is None:
+            self._bus_timer = self._reactor.register_timer(self._bus_tick, self._bus_deadline)
+        else:
+            self._reactor.update_timer(self._bus_timer, self._bus_deadline)
+
+    def _bus_tick(self, eventtime: float) -> float:
+        """
+        Reactor timer: move on when the request on the wire got no reply.
+
+        :param eventtime: reactor event time
+        :return float: when to check again, NEVER while the bus is idle
+        """
+        self._bus_pump()
+        return self._reactor.NEVER if self._bus_request_id is None else self._bus_deadline
+
+    def _handle_response(self, response: Dict[str, Any]) -> None:
+        """
+        Free the bus when the awaited reply is in, route it, then send the next frame.
+
+        :param response: the decoded response
+        """
+        if response.get("id") == self._bus_request_id:
+            self._bus_request_id = None
+        super()._handle_response(response)
+        self._bus_pump()
+
+    def disconnect(self) -> None:
+        """
+        Close the port and drop everything still waiting to be sent.
+        """
+        self._bus_queue.clear()
+        self._bus_polls.clear()
+        self._bus_request_id = None
+        super().disconnect()
+
     def _resolve_connect_port(self, logger: Optional[Any] = None) -> str:
         """
         ACE2 override: resolve serial_port: auto with the V2 discover probe
@@ -1028,29 +1144,25 @@ class ACE2Connection(ACEConnection):
         # (which recycle every 65536 requests) can't complete this request with
         # another command's data, see _response_matches_pending.
         self._pending_cmd[request_id] = cmd
-        try:
-            self._serial.write(frame)
-            self._serial.flush()
-        except Exception as e:
-            self._pending.pop(request_id, None)
-            self._pending_cmd.pop(request_id, None)
-            self._track_timeout()
-            # Write failure is a strong disconnect signal, reconnect now rather
-            # than limp until the heartbeat-silence check.
-            self.reconnect()
-            error_str = f"ACE2 write failed: {e}"
-            raise ACESerialError(error_str)
-
-        self._logger.debug(f"ACE2 TX: id={request_id} {method} {params or {}}")
-        deadline = self._reactor.monotonic() + timeout
         # try/finally so both pending maps are always cleared, even if wait() is
         # interrupted.
+        log_msg = f"ACE2 TX: id={request_id} {method} {params or {}}"
         try:
-            result = completion.wait(deadline)
+            self._bus_submit(request_id, frame, log_msg=log_msg)
+            if request_id not in self._bus_write_errors:
+                result = completion.wait(self._reactor.monotonic() + timeout)
         finally:
             self._pending.pop(request_id, None)
             self._pending_cmd.pop(request_id, None)
+            # Never send a request its caller has already given up on.
+            for entry in [e for e in self._bus_queue if e[0] == request_id]:
+                self._bus_queue.remove(entry)
 
+        write_error = self._bus_write_errors.pop(request_id, None)
+        if write_error is not None:
+            self._track_timeout()
+            error_str = f"ACE2 write failed: {write_error}"
+            raise ACESerialError(error_str)
         if result is None:
             self._track_timeout()
             error_str = (f"ACE2 command '{method}' (id={request_id}) timed out "
@@ -1098,16 +1210,9 @@ class ACE2Connection(ACEConnection):
         except Exception as e:
             self._logger.debug(f"ACE2 async encode failed: {e}")
             return
-        try:
-            self._serial.write(frame)
-            self._serial.flush()
-        except Exception as e:
-            self._logger.debug(f"ACE2 async write failed: {e}")
-            self.reconnect()      # disconnect signal, reconnect immediately
-            return
-        if (not quiet
-            or self._debug):
-            self._logger.debug(f"ACE2 TX (async): id={request_id} {method}")
+        log_msg = (f"ACE2 TX (async): id={request_id} {method}"
+                  if (not quiet or self._debug) else None)
+        self._bus_submit(request_id, frame, poll=quiet, log_msg=log_msg)
 
     def _response_matches_pending(self, response_id: int, response: Any) -> bool:
         """

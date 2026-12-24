@@ -10189,6 +10189,20 @@ class TestAfcACEFeedAttempt:
         errored, success = unit._ace_feed_attempt(3, 100.0, 25.0, None)
 
         assert (errored, success) == (False, True)
+        assert unit.printer.logger.messages == []
+
+    def test_lost_feed_reply_falls_back_to_the_slot_status(self):
+        unit = ace_p2_unit("lane1")
+        unit._ace.set_reply("feed_filament", ACETimeoutError("no reply"))
+        waited: List[Tuple[Any, ...]] = []
+        unit._wait_for_ace_ready = lambda: True
+        unit._wait_for_feed_complete = lambda *args: waited.append(args) or True
+        lane = unit.lanes["lane1"]
+
+        assert unit._ace_feed_attempt(3, 60.0, 50.0, lane) == (False, True)
+        assert waited == [(3, 60.0, 50.0, lane)]
+        assert unit.printer.logger.messages == [
+            ("warning", "no reply, checking lane1 before retrying")]
 
 
 class TestAfcACEStopFeedAtSensor:
