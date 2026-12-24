@@ -29,6 +29,7 @@ from tests.installer.fakes import (
 from tests.installer.sandbox import Scenario, sandbox
 from tests.installer.test_ui_menus_basic import fake_deps, row_texts
 from tests.installer.test_ui_menus_picker import build as build_picker
+from tests.installer.test_ui_menus_picker import listed
 from tests.installer.unit_rows import install_rows
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -432,17 +433,16 @@ class TestInstallAfcAtc:
 class TestUnitTypeMenuOfferedUnits:
     def test_the_install_picker_lists_every_type(self, tmp_path: Path) -> None:
         menu, _, _, _, _ = build_picker(tmp_path, "install", [])
-        rows = row_texts(menu.view())
-        assert rows[: len(UNIT_TYPES)] == [
-            f"{n}. {u.display_name}" for n, u in enumerate(UNIT_TYPES, 1)]
-        assert rows[len(UNIT_TYPES) - 1] == f"{len(UNIT_TYPES)}. {ATC}"
+        entries = listed(menu.view())
+        assert entries == [f"{n}. {u.display_name}" for n, u in enumerate(UNIT_TYPES, 1)]
+        assert entries[-1] == f"{len(UNIT_TYPES)}. {ATC}"
 
     def test_the_additional_picker_leaves_out_the_atc(self, tmp_path: Path) -> None:
         menu, _, _, _, _ = build_picker(tmp_path, "additional", [])
-        rows = row_texts(menu.view())
         offered = [u for u in UNIT_TYPES if u is not tool_unit()]
-        assert rows[: len(offered)] == [f"{n}. {u.display_name}" for n, u in enumerate(offered, 1)]
-        assert not [r for r in rows if ATC in r]
+        assert listed(menu.view()) == [
+            f"{n}. {u.display_name}" for n, u in enumerate(offered, 1)]
+        assert not [r for r in row_texts(menu.view()) if ATC in r]
 
     def test_its_number_is_not_a_valid_additional_choice(self, tmp_path: Path) -> None:
         number = str(len(UNIT_TYPES))

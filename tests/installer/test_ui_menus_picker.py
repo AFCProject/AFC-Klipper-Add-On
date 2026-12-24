@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from typing import List, Sequence, Tuple
 
@@ -9,7 +10,7 @@ from installer.ui_menus.menus import MENUS
 from installer.ui_menus.navigation import MenuDeps
 from installer.ui_menus.state import MenuState
 from installer.ui_menus.unit_type_menu import ADDITIONAL, INSTALL, UnitTypeMenu
-from installer.ui_menus.view import PICKER_ADDITIONAL_BOX, PICKER_INSTALL_BOX
+from installer.ui_menus.view import PICKER_ADDITIONAL_BOX, PICKER_INSTALL_BOX, MenuView
 from installer.unit_registry.registry import UNIT_TYPES
 from installer.unit_registry.selection import UnitSelection
 from tests.installer.fakes import RecordingConsole, ScriptedPrompter
@@ -39,13 +40,24 @@ def calls(deps: MenuDeps) -> List[str]:
     return deps.actions.calls
 
 
+def listed(view: MenuView) -> List[str]:
+    """The unit entries read down the left column, then down the right one."""
+    rows = row_texts(view)
+    cells = [re.split(r" {2,}", text) for text in rows[:rows.index("")]]
+    return [c[0] for c in cells] + [c[1] for c in cells if len(c) > 1]
+
+
 class TestView:
     def test_lists_every_registered_type_in_order_with_numbers(self, tmp_path: Path) -> None:
         menu, _, _, _, _ = build(tmp_path, INSTALL, [])
-        assert row_texts(menu.view()) == [
-            *[f"{n}. {name}" for n, name in enumerate(NAMES, 1)],
-            "", "M. Return to Main Menu", "Q. Quit", "",
-        ]
+        assert listed(menu.view()) == [f"{n}. {name}" for n, name in enumerate(NAMES, 1)]
+        assert row_texts(menu.view())[-4:] == ["", "M. Return to Main Menu", "Q. Quit", ""]
+
+    @pytest.mark.parametrize("mode", [INSTALL, ADDITIONAL])
+    def test_the_types_take_half_as_many_rows(self, tmp_path: Path, mode: str) -> None:
+        menu, _, _, _, _ = build(tmp_path, mode, [])
+        offered = [u for u in UNIT_TYPES if mode == INSTALL or u.additional_supported]
+        assert row_texts(menu.view()).index("") == -(-len(offered) // 2)
 
     def test_each_mode_has_its_own_heading(self, tmp_path: Path) -> None:
         install, _, _, _, _ = build(tmp_path, INSTALL, [])

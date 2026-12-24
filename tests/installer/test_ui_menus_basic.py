@@ -14,6 +14,7 @@ from installer.ui_menus.renderer import AnsiRenderer
 from installer.ui_menus.state import MenuState
 from installer.ui_menus.update_menu import UpdateMenu
 from installer.ui_menus.utilities_menu import UtilitiesMenu
+from installer.ui_menus.view import two_columns
 from installer.unit_registry.selection import UnitSelection
 from tests.installer.fakes import RecordingConsole, ScriptedPrompter
 
@@ -415,3 +416,17 @@ class TestUtilitiesMenu:
             "", "1. Remove AFC.var.unit file", "R. Rename existing unit", "",
             "M. Return to Main Menu", "Q. Quit", "",
         ]
+
+
+class TestTwoColumns:
+    @pytest.mark.parametrize("entries,expected", [
+        ([], []),
+        (["a"], ["a"]),
+        (["a", "b"], ["a        b"]),
+        (["a", "long", "c"], ["a           c", "long"]),
+        (["a", "long", "c", "d"], ["a           c", "long        d"]),
+    ])
+    def test_it_fills_the_left_column_first(
+        self, entries: List[str], expected: List[str]
+    ) -> None:
+        assert ["".join(seg.text for seg in r) for r in two_columns(entries)] == expected
