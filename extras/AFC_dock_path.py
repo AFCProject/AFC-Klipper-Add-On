@@ -64,6 +64,24 @@ def _same_position(first: List[float], second: List[float]) -> bool:
     return all(abs(a - b) <= POSITION_TOLERANCE for a, b in zip(first, second))
 
 
+def _on_line(start: List[float], end: List[float], position: List[float]) -> bool:
+    """
+    Checks that a position is on the straight line through two others. Going past an end along
+    the line still counts as on it.
+
+    :param start: X, Y and Z position the line starts at
+    :param end: X, Y and Z position the line goes to, the line is a point if it equals `start`
+    :param position: X, Y and Z position to check
+    :return bool: True if the position is on the line
+    """
+    if _same_position(start, end):
+        return _same_position(start, position)
+    line = [b - a for a, b in zip(start, end)]
+    offset = [b - a for a, b in zip(start, position)]
+    along = sum(a * b for a, b in zip(line, offset)) / sum(a * a for a in line)
+    return _same_position(offset, [along * a for a in line])
+
+
 def _tidy(value: float) -> float:
     """
     Rounds a coordinate for the config, whole numbers are returned as int.
@@ -165,13 +183,10 @@ class AFCDockPathSession:
                             "first point in front of the dock and then moves in along Y.")
             return None
         jogs = self.trail[self.marks[-1]:]
-        moved = [axis for axis in range(3)
-                 if abs(target[axis] - jogs[0][axis]) > POSITION_TOLERANCE]
-        if (len(jogs) > 2
-            and len(moved) > 1):
-            return ("Several axes were jogged since the last point. A tool change moves "
-                    "diagonally to this point, record a point at every corner to avoid that.")
-        return None
+        if all(_on_line(jogs[0], target, position) for position in jogs):
+            return None
+        return ("The jogs since the last point were not in one straight line. A tool change moves "
+                "straight to this point, record a point at every corner to avoid that.")
 
 
 class AFCDockPathCalibration:
@@ -344,8 +359,7 @@ class AFCDockPathCalibration:
         """
         if self.unit.active_tool is not mounted:
             self.unit._adopt_tool(mounted)
-        if mounted is not None:
-            self.afc.run_script(f"ACTIVATE_EXTRUDER EXTRUDER={mounted.th_extruder_name}", gcmd)
+        self.unit._activate_mounted_tool(mounted, gcmd)
         self.afc.save_vars()
 
     def _show_selection(self, gcmd: GCodeCommand) -> None:
@@ -415,9 +429,11 @@ class AFCDockPathCalibration:
             lines.append(f"Detection pin sees {state}")
         if not session.points:
             lines.append("Line up with the dock in X and Z first. Then jog Y to where the head "
-                         "enters the dock and record the first point.")
-        lines.append(f"Record slow: tool changes move to this point at {SLOW_FACTOR:g} times "
-                     "params_path_speed. Use it where the tool latches or releases.")
+                         "enters the dock and record the first point. Tool changes move to it "
+                         "at params_fast_speed.")
+        else:
+            lines.append(f"Record slow: tool changes move to this point at {SLOW_FACTOR:g} times "
+                         "params_path_speed. Use it where the tool latches or releases.")
         if self.unit.has_detection:
             expected = "mounted" if session.kind == PICKUP else "released"
             lines.append("Record + verify: tool changes check here that the tool is "
@@ -428,7 +444,8 @@ class AFCDockPathCalibration:
     def _jog_buttons(self, session: AFCDockPathSession) -> List[List[PromptButton]]:
         """
         Buttons to set the step, jog, and record or undo points. The ones that check the
-        detection pin are left out without one.
+        detection pin are left out without one. The slow ones are left out for the first point,
+        which a tool change reaches at `params_fast_speed`.
 
         :param session: Running calibration
         :return List[List[PromptButton]]: Rows of buttons
@@ -447,12 +464,15 @@ class AFCDockPathCalibration:
         groups.append([("Y-", f"{jog} Y=-{step}", "info")])
         groups.append([("Z+", f"{jog} Z={step}", "info"),
                        ("Z-", f"{jog} Z=-{step}", "info")])
-        groups.append([("Record", record, "primary"),
-                       ("Record slow", f"{record} F={SLOW_FACTOR}", "primary")])
+        plain = [("Record", record, "primary")]
+        verified = [("Record + verify", f"{record} VERIFY=1", "primary")]
+        if session.points:
+            slow = f"{record} F={SLOW_FACTOR}"
+            plain.append(("Record slow", slow, "primary"))
+            verified.append(("Record slow + verify", f"{slow} VERIFY=1", "primary"))
+        groups.append(plain)
         if self.unit.has_detection:
-            groups.append([("Record + verify", f"{record} VERIFY=1", "primary"),
-                           ("Record slow + verify", f"{record} F={SLOW_FACTOR} VERIFY=1",
-                            "primary")])
+            groups.append(verified)
         groups.append([("Remove last point", "AFC_DOCK_PATH_REMOVE", "warning")])
         return groups
 
@@ -586,7 +606,8 @@ class AFCDockPathCalibration:
         Adds the current position to the path. A warning is shown when a tool change would reach
         the point along another line than it was jogged.
 
-        `F` - factor of `params_path_speed` for the move to this point, defaults to 1
+        `F` - factor of `params_path_speed` for the move to this point, defaults to 1. The first
+        point is reached at `params_fast_speed` whatever the factor is.
 
         `VERIFY` - 1 to check the detection pin at this point. The pin must already read as
         expected, a tool mounted for a pickup and none for a dropoff.
@@ -653,7 +674,8 @@ class AFCDockPathCalibration:
         """
         Uses the recorded path right away and ends the calibration. The detection pin must see a
         tool after a pickup and none after a dropoff. From the last point the toolhead moves out
-        to `params_safe_y`, as a tool change does.
+        to `params_safe_y`, as a tool change does. Jogs after the last point have to be recorded
+        or undone first.
 
         `SAVE` - `all` writes the path to the toolchanger unit for every tool, `tool` writes it to
         the calibrated tool only, `none` uses it for the calibrated tool until the next restart.
@@ -682,6 +704,12 @@ class AFCDockPathCalibration:
         if (save == SAVE_ALL
             and option in tool.own_params):
             error_str = f"{tool.name} has its own {option}, use SAVE={SAVE_TOOL}"
+            raise gcmd.error(error_str)
+        # A toolhead that lost its position can't be jogged back, so the points can still be used
+        if (not session.at_recorded_point
+            and self._is_at(session.trail[-1])):
+            error_str = ("The toolhead was jogged since the last recorded point. Record this "
+                         "position or undo the jogs before applying the path.")
             raise gcmd.error(error_str)
         if self.unit.has_detection:
             self.unit._verify_detected(session.expected_tool)
@@ -756,8 +784,12 @@ class AFCDockPathCalibration:
         message = (f"{session.tool.name} {session.kind} path calibration cancelled, the toolhead "
                    "was left where it is")
         if self.unit.has_detection:
-            seen = self.unit._sees_tool(session.tool)
-            self._sync_active_tool(session.tool if seen else None, gcmd)
+            mounted = self.unit.detected_tool
+            # The pin of an ATC can see a tool without knowing which one
+            if (mounted is None
+                and self.unit._sees_tool(session.tool)):
+                mounted = session.tool
+            self._sync_active_tool(mounted, gcmd)
         else:
             message += ". Run AFC_SET_ACTIVE_TOOL if the mounted tool changed"
         self.logger.info(message)

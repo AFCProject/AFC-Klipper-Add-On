@@ -171,6 +171,14 @@ class TestIncreaseUnselect:
         # Must not raise despite there being no current extruder.
         tool._increase_unselect()
 
+    def test_skips_the_count_until_the_stats_are_ready(self):
+        tool = _make_toolchanger()
+        current_extruder = MagicMock()
+        current_extruder.estats._stats_ready = False
+        tool.afc.function.get_current_extruder_obj.return_value = current_extruder
+        tool._increase_unselect()
+        current_extruder.estats.tool_unselected.increase_count.assert_not_called()
+
 
 # move_to_hub / move_to_load / load_then_home
 # These are static overrides of AFC_unit's move interface for toolchangers,
@@ -1096,3 +1104,35 @@ class TestAfcKtcHandleReadyWarning:
         with pytest.raises(configparser.Error):
             tool.handle_ready()
         assert tool.logger.messages == []
+
+
+class TestToolSwapWithoutMoonraker:
+    def _swap(self, afc_stats, stats_ready=True):
+        tool = _make_toolchanger_for_tool_swap()
+        tool.function.get_current_extruder_obj.return_value = None
+        tool.afc.afc_stats = afc_stats
+        lane = _make_lane_for_tool_swap()
+        lane.extruder_obj.estats._stats_ready = stats_ready
+        tool.tool_swap(lane, gcmd=_build_gcmd())
+        return tool, lane
+
+    def test_swap_finishes_without_afc_stats(self):
+        tool, lane = self._swap(None)
+        assert tool.afc.current_state == State.IDLE
+        lane.extruder_obj.estats.tool_selected.increase_count.assert_called_once_with()
+
+    def test_average_is_skipped_when_afc_stats_has_none(self):
+        afc_stats = MagicMock(average_tool_swap_time=None)
+        tool, lane = self._swap(afc_stats)
+        assert tool.afc.current_state == State.IDLE
+
+    def test_average_is_recorded_with_afc_stats(self):
+        afc_stats = MagicMock()
+        tool, lane = self._swap(afc_stats)
+        afc_stats.average_tool_swap_time.average_time.assert_called_once_with(
+            tool.afc.afcDeltaTime.delta_time)
+
+    def test_selected_count_is_skipped_until_the_stats_are_ready(self):
+        tool, lane = self._swap(None, stats_ready=False)
+        assert tool.afc.current_state == State.IDLE
+        lane.extruder_obj.estats.tool_selected.increase_count.assert_not_called()

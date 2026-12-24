@@ -407,7 +407,48 @@ class TestAfcAtcSeesTool:
         assert unit._sees_tool(MagicMock(detect_state="absent")) is mounted
 
 
+class TestAfcAtcCheckDetected:
+    def _setup(self):
+        return _make_atc(values={"detection_pin": PIN})
+
+    def test_a_tool_expected_and_mounted_does_not_raise(self):
+        unit = self._setup()
+        unit.tool_mounted = True
+        unit._check_detected(_make_native_tool(unit))
+
+    def test_no_tool_expected_and_none_mounted_does_not_raise(self):
+        unit = self._setup()
+        unit.tool_mounted = False
+        unit._check_detected(None)
+
+    def test_a_tool_expected_but_none_mounted_raises(self):
+        unit = self._setup()
+        unit.tool_mounted = False
+        expected = _make_native_tool(unit, "e1", "extruder1", 1)
+        with pytest.raises(Exception) as exc:
+            unit._check_detected(expected)
+        assert str(exc.value) == ("Expected tool e1 mounted but the detection pin sees "
+                                  "no tool mounted")
+
+    def test_no_tool_expected_but_one_mounted_raises(self):
+        unit = self._setup()
+        unit.tool_mounted = True
+        with pytest.raises(Exception) as exc:
+            unit._check_detected(None)
+        assert str(exc.value) == ("Expected no tool mounted but the detection pin sees "
+                                  "a tool mounted")
+
+    def test_which_tool_is_mounted_is_not_checked(self):
+        unit = self._setup()
+        unit.tool_mounted = True
+        unit.active_tool = _make_native_tool(unit, "e0", "extruder", 0)
+        unit._check_detected(_make_native_tool(unit, "e1", "extruder1", 1))
+
+
 class TestAfcAtcVerifyDetected:
+    """`_verify_detected` itself is inherited unchanged from `AfcToolchanger`, see
+    test_AFC_Toolchanger.py's TestVerifyDetected for its wait/pause/logging/flag coverage.
+    These tests only cover that it is wired to this unit's own `_check_detected` override."""
     def _setup(self):
         unit = _make_atc(values={"detection_pin": PIN})
         unit.reactor.pause = MagicMock()
@@ -416,23 +457,21 @@ class TestAfcAtcVerifyDetected:
     def test_waits_for_moves_and_the_pin_before_checking(self):
         unit = self._setup()
         ext = _make_native_tool(unit)
+        unit.tool_mounted = True
         order = []
         unit.afc.toolhead.wait_moves.side_effect = lambda: order.append("wait_moves")
         unit.reactor.pause.side_effect = lambda until: order.append(("pause", until))
         unit._verify_detected(ext)
         assert order == ["wait_moves", ("pause", 100.2)]
 
-    def test_a_tool_expected_and_mounted_does_not_raise(self):
+    def test_marks_toolhead_detect_ran(self):
         unit = self._setup()
         unit.tool_mounted = True
+        unit.toolhead_detect_ran = False
         unit._verify_detected(_make_native_tool(unit))
+        assert unit.toolhead_detect_ran is True
 
-    def test_no_tool_expected_and_none_mounted_does_not_raise(self):
-        unit = self._setup()
-        unit.tool_mounted = False
-        unit._verify_detected(None)
-
-    def test_a_tool_expected_but_none_mounted_raises(self):
+    def test_mismatch_from_the_pin_check_propagates(self):
         unit = self._setup()
         unit.tool_mounted = False
         expected = _make_native_tool(unit, "e1", "extruder1", 1)
@@ -440,20 +479,6 @@ class TestAfcAtcVerifyDetected:
             unit._verify_detected(expected)
         assert str(exc.value) == ("Expected tool e1 mounted but the detection pin sees "
                                   "no tool mounted")
-
-    def test_no_tool_expected_but_one_mounted_raises(self):
-        unit = self._setup()
-        unit.tool_mounted = True
-        with pytest.raises(Exception) as exc:
-            unit._verify_detected(None)
-        assert str(exc.value) == ("Expected no tool mounted but the detection pin sees "
-                                  "a tool mounted")
-
-    def test_which_tool_is_mounted_is_not_checked(self):
-        unit = self._setup()
-        unit.tool_mounted = True
-        unit.active_tool = _make_native_tool(unit, "e0", "extruder", 0)
-        unit._verify_detected(_make_native_tool(unit, "e1", "extruder1", 1))
 
 
 class TestAfcAtcSetActiveTool:
@@ -711,6 +736,7 @@ class TestAfcAtcCmdAFCSetActiveTool:
         stepper.sync_to_extruder.assert_called_once_with("extruder1")
         unit.afc.run_script.assert_called_once_with("ACTIVATE_EXTRUDER EXTRUDER=extruder1",
                                                     gcmd=gcmd)
+        unit.afc.function.handle_activate_extruder.assert_called_once_with(0, gcmd=gcmd)
         unit.afc.save_vars.assert_called_once_with()
         assert unit.logger.messages == [("info", "my_tc tool e1 set as mounted")]
 
@@ -725,13 +751,15 @@ class TestAfcAtcCmdAFCSetActiveTool:
         unit, stepper, exts = self._setup(mounted=False)
         unit.active_tool = exts[1]
         unit.transform.tool = exts[1]
-        unit.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "None"}))
+        gcmd = _build_gcmd({"EXTRUDER": "None"})
+        unit.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
         assert unit.active_tool is None
         assert unit.transform.tool is None
         unit.gcode_move.reset_last_position.assert_called_once_with()
         stepper.sync_to_extruder.assert_not_called()
         unit.afc.run_script.assert_not_called()
         unit.afc.save_vars.assert_called_once_with()
+        unit.afc.function.handle_activate_extruder.assert_called_once_with(0, gcmd=gcmd)
         assert unit.logger.messages == [("info", "my_tc no tool is mounted")]
 
     def test_none_is_refused_while_the_pin_sees_a_tool(self):
@@ -805,12 +833,19 @@ class TestAfcAtcNativeSwap:
         if active:
             unit.active_tool = ext
         unit.afc.gcode.run_script_from_command.reset_mock()
+        # Real numbers for the position restore that a successful pickup runs
+        unit.afc.z_hop = 0.0
+        unit.afc.toolhead.get_status.return_value = {"axis_maximum": [350.0, 350.0, 300.0, 0.0]}
+        unit.gcode_move.get_status.return_value = {"gcode_position": [0.0, 0.0, 0.0, 0.0],
+                                                   "position": [0.0, 0.0, 0.0, 0.0],
+                                                   "homing_origin": [0.0, 0.0, 0.0, 0.0]}
+        unit.restore_gcode = MagicMock()
         return unit, ext, lane
 
     def test_pickup_with_an_unknown_tool_mounted_is_refused(self):
         unit, ext, lane = self._setup()
         gcmd = _build_gcmd()
-        assert unit._native_swap(lane, gcmd) is False
+        assert unit._native_swap(lane, gcmd, "XYZ") is False
         unit.afc.error.AFC_error.assert_called_once_with(
             "my_tc: a tool is mounted but AFC does not know which one. "
             "Dock it by hand before changing tools.", pause=False, gcmd=gcmd)
@@ -820,12 +855,12 @@ class TestAfcAtcNativeSwap:
     def test_the_refusal_pauses_a_print(self):
         unit, ext, lane = self._setup()
         unit.function.in_print.return_value = True
-        unit._native_swap(lane, _build_gcmd())
+        unit._native_swap(lane, _build_gcmd(), "XYZ")
         assert unit.afc.error.AFC_error.call_args.kwargs["pause"] is True
 
     def test_pickup_goes_ahead_when_no_tool_is_mounted(self):
         unit, ext, lane = self._setup(tool_mounted=False)
-        assert unit._native_swap(lane, _build_gcmd()) is True
+        assert unit._native_swap(lane, _build_gcmd(), "XYZ") is True
         unit.afc.error.AFC_error.assert_not_called()
         assert unit.active_tool is ext
 
@@ -834,39 +869,18 @@ class TestAfcAtcNativeSwap:
         other = _make_native_tool(unit, "e1", "extruder1", 1)
         other.fan_name = None
         lane.extruder_obj = other
-        assert unit._native_swap(lane, _build_gcmd()) is True
+        assert unit._native_swap(lane, _build_gcmd(), "XYZ") is True
         unit.afc.error.AFC_error.assert_not_called()
         assert unit.active_tool is other
 
     def test_pickup_goes_ahead_without_a_detection_pin(self):
         unit, ext, lane = self._setup(pin=None)
         assert unit.tool_mounted is True
-        assert unit._native_swap(lane, _build_gcmd()) is True
+        assert unit._native_swap(lane, _build_gcmd(), "XYZ") is True
         unit.afc.error.AFC_error.assert_not_called()
         assert unit.active_tool is ext
 
-    @pytest.mark.parametrize("printing", [True, False])
-    def test_a_swap_is_refused_during_a_dock_path_calibration(self, printing):
-        unit, ext, lane = self._setup(active=True)
-        unit.function.in_print.return_value = printing
-        unit.dock_path.session = MagicMock()
-        gcmd = _build_gcmd()
-        assert unit._native_swap(None, gcmd) is False
-        unit.afc.error.AFC_error.assert_called_once_with(
-            "my_tc: a dock path calibration is running. Apply it or run AFC_DOCK_PATH_CANCEL "
-            "before changing tools.", pause=printing, gcmd=gcmd)
-        assert unit.afc.gcode.run_script_from_command.call_count == 0
-        assert unit.active_tool is ext
-
-    def test_a_pickup_during_a_calibration_names_the_calibration(self):
-        unit, ext, lane = self._setup(tool_mounted=True)
-        unit.dock_path.session = MagicMock()
-        assert unit._native_swap(lane, _build_gcmd()) is False
-        assert unit.afc.error.AFC_error.call_args.args[0] == (
-            "my_tc: a dock path calibration is running. Apply it or run AFC_DOCK_PATH_CANCEL "
-            "before changing tools.")
-
-    def test_unselect_without_a_calibration_is_never_refused(self):
+    def test_unselect_is_never_refused(self):
         unit, ext, lane = self._setup()
-        assert unit._native_swap(None, _build_gcmd()) is True
+        assert unit._native_swap(None, _build_gcmd(), "XYZ") is True
         unit.afc.error.AFC_error.assert_not_called()

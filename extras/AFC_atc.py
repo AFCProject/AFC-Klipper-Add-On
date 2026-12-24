@@ -137,17 +137,17 @@ class AfcAtc(AfcToolchanger):
         elif len(tools) == 1:
             self.detected_tool = tools[0]
 
-    def _native_swap(self, lane: Optional[AFCLane], gcmd: AFCGcmd) -> bool:
+    def _native_swap(self, lane: Optional[AFCLane], gcmd: AFCGcmd, restore_axes: str) -> bool:
         """
         Refuses a pickup while the pin sees a tool that AFC does not know, since the pin can't
         tell which tool it is and the dropoff would be skipped.
 
         :param lane: Lane whose tool to pick up, None to only dock the active tool
         :param gcmd: command context the templates are run through
+        :param restore_axes: Axes in the `restore_position` of the templates
         :return bool: True if the swap finished, False if an error was reported
         """
         if (lane is not None
-            and self.dock_path.session is None
             and self.active_tool is None
             and self.detection_pin is not None
             and self.tool_mounted):
@@ -155,7 +155,7 @@ class AfcAtc(AfcToolchanger):
                          "Dock it by hand before changing tools.")
             self.afc.error.AFC_error(error_str, pause=self.function.in_print(), gcmd=gcmd)
             return False
-        return super()._native_swap(lane, gcmd)
+        return super()._native_swap(lane, gcmd, restore_axes)
 
     def _sees_tool(self, tool: AFCExtruder) -> bool:
         """
@@ -166,16 +166,13 @@ class AfcAtc(AfcToolchanger):
         """
         return self.tool_mounted
 
-    def _verify_detected(self, expected: Optional[AFCExtruder]) -> None:
+    def _check_detected(self, expected: Optional[AFCExtruder]) -> None:
         """
-        Waits for moves to finish and checks that the detection pin agrees that a tool is
-        mounted, or that none is. The pin can't tell which tool is mounted.
+        Raises if the detection pin disagrees that a tool is mounted, or that none is. The pin
+        can't tell which tool is mounted.
 
         :param expected: Tool that should be mounted, None if no tool should be
         """
-        self.afc.toolhead.wait_moves()
-        # Wait some more to allow the pin to update
-        self.reactor.pause(self.reactor.monotonic() + 0.2)
         if self.tool_mounted is (expected is not None):
             return
         if expected is None:

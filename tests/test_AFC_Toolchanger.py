@@ -32,7 +32,14 @@ def _make_toolchanger(values=None):
     all come pre-wired the same way they would in production.
     """
     config = _make_config_for_init(values=values)
-    return AfcToolchanger(config)
+    tool = AfcToolchanger(config)
+    # Real numbers for the position restore that select and unselect run
+    tool.afc.z_hop = 0.0
+    tool.afc.toolhead.get_status.return_value = {"axis_maximum": [350.0, 350.0, 300.0, 0.0]}
+    tool.gcode_move.get_status.return_value = {"gcode_position": [0.0, 0.0, 0.0, 0.0],
+                                               "position": [0.0, 0.0, 0.0, 0.0],
+                                               "homing_origin": [0.0, 0.0, 0.0, 0.0]}
+    return tool
 
 def _make_extruder_for_toolchanger(toolchanger, afc_name="e0", extruder_name="extruder"):
     extruder = _make_extruder_obj(afc_name)
@@ -170,6 +177,14 @@ class TestIncreaseUnselect:
 
         # Must not raise despite there being no current extruder.
         tool._increase_unselect()
+
+    def test_skips_the_count_until_the_stats_are_ready(self):
+        tool = _make_toolchanger()
+        current_extruder = MagicMock()
+        current_extruder.estats._stats_ready = False
+        tool.afc.function.get_current_extruder_obj.return_value = current_extruder
+        tool._increase_unselect()
+        current_extruder.estats.tool_unselected.increase_count.assert_not_called()
 
 
 # ── move_to_hub / move_to_load / load_then_home ───────────────────────────────
@@ -340,7 +355,8 @@ class TestcmdAFCSelectTool:
         gcmd = _build_gcmd({"TOOL": key_tool})
 
         tool.cmd_AFC_SELECT_TOOL(gcmd)
-        tool.tool_swap.assert_called_once_with(extruder.tc_lane, gcmd=gcmd)
+        tool.tool_swap.assert_called_once_with(extruder.tc_lane, gcmd=gcmd,
+                                               restore_axes="XYZ")
     
     def test_afc_extruder_tool_name(self):
         tool = _make_toolchanger()
@@ -352,7 +368,8 @@ class TestcmdAFCSelectTool:
         gcmd = _build_gcmd({"TOOL": key_tool})
 
         tool.cmd_AFC_SELECT_TOOL(gcmd)
-        tool.tool_swap.assert_called_once_with(extruder1.tc_lane, gcmd=gcmd)
+        tool.tool_swap.assert_called_once_with(extruder1.tc_lane, gcmd=gcmd,
+                                               restore_axes="XYZ")
     
     def test_failed_swap_raises(self):
         tool = _make_toolchanger()
@@ -376,6 +393,21 @@ class TestcmdAFCSelectTool:
         gcmd.error.assert_called_once_with("Printer is not homed")
         tool.tool_swap.assert_not_called()
 
+    @pytest.mark.parametrize("custom_swap", [None, "MY_SWAP"])
+    def test_a_running_calibration_refuses_before_homing(self, custom_swap):
+        tool = _make_toolchanger()
+        tool.tool_swap = MagicMock(return_value=True)
+        tool.dock_path.session = MagicMock()
+        extruder = _make_extruder_for_toolchanger(tool)
+        extruder.custom_tool_swap = custom_swap
+        gcmd = _build_gcmd({"TOOL": "extruder"})
+        with pytest.raises(Exception):
+            tool.cmd_AFC_SELECT_TOOL(gcmd)
+        gcmd.error.assert_called_once_with("Tool change to extruder failed")
+        assert tool.afc.error.AFC_error.call_count == 1
+        tool.afc.function.check_homed.assert_not_called()
+        tool.tool_swap.assert_not_called()
+
     def test_homed_printer_swaps(self):
         tool = _make_toolchanger()
         tool.tool_swap = MagicMock(return_value=True)
@@ -383,7 +415,8 @@ class TestcmdAFCSelectTool:
         extruder = _make_extruder_for_toolchanger(tool)
         gcmd = _build_gcmd({"TOOL": "extruder"})
         tool.cmd_AFC_SELECT_TOOL(gcmd)
-        tool.tool_swap.assert_called_once_with(extruder.tc_lane, gcmd=gcmd)
+        tool.tool_swap.assert_called_once_with(extruder.tc_lane, gcmd=gcmd,
+                                               restore_axes="XYZ")
 
     def test_successful_swap_does_not_raise(self):
         tool = _make_toolchanger()
@@ -445,10 +478,31 @@ def _make_toolchanger_for_unselect(current_extruder=None, current_lane=None):
     tool = _make_toolchanger()
     tool.afc.function.get_current_extruder_obj.return_value = current_extruder
     tool.afc.function.get_current_lane_obj.return_value = current_lane
+    tool.active_tool = current_extruder or MagicMock(t_command_restore_axis="XYZ",
+                                                     gcode_z_offset=0.0)
     return tool
 
 
 class TestCmdAFCUnselectTool:
+    @pytest.mark.parametrize("custom_unselect", [None, "MY_UNSELECT"])
+    def test_a_running_calibration_refuses_before_homing(self, custom_unselect):
+        extruder = _make_extruder_obj()
+        extruder.custom_unselect = custom_unselect
+        extruder.status = State.IDLE
+        tool = _make_toolchanger_for_unselect(current_extruder=extruder)
+        tool.afc.current_state = State.IDLE
+        tool.afc.run_script = MagicMock()
+        tool.dock_path.session = MagicMock()
+        gcmd = _build_gcmd()
+        with pytest.raises(Exception):
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        gcmd.error.assert_called_once_with("Unselecting the tool failed")
+        assert tool.afc.error.AFC_error.call_count == 1
+        tool.afc.function.check_homed.assert_not_called()
+        tool.afc.run_script.assert_not_called()
+        assert tool.active_tool is extruder
+        assert (tool.afc.current_state, extruder.status) == (State.IDLE, State.IDLE)
+
     def test_calls_increase_unselect(self):
         extruder = _make_extruder_obj()
         tool = _make_toolchanger_for_unselect(current_extruder=extruder)
@@ -490,7 +544,7 @@ class TestCmdAFCUnselectTool:
             side_effect=lambda: call_order.append("wait_moves"))
         tool.afc.function.handle_activate_extruder = MagicMock(
             side_effect=lambda *a, **k: call_order.append("handle_activate_extruder"))
-        gcmd = _build_gcmd()
+        gcmd = _build_gcmd({"RESTORE_AXIS": ""})
 
         tool.cmd_AFC_UNSELECT_TOOL(gcmd)
 
@@ -565,7 +619,7 @@ class TestCmdAFCUnselectTool:
         extruder = _make_extruder_obj()
         extruder.custom_unselect = "MY_CUSTOM_UNSELECT"
         tool = _make_toolchanger_for_unselect(current_extruder=extruder)
-        gcmd = _build_gcmd()
+        gcmd = _build_gcmd({"RESTORE_AXIS": ""})
 
         tool.cmd_AFC_UNSELECT_TOOL(gcmd)
 
@@ -580,11 +634,11 @@ class TestCmdAFCUnselectTool:
         extruder.custom_unselect = None
         tool = _make_toolchanger_for_unselect(current_extruder=extruder)
         tool._native_swap = MagicMock(return_value=True)
-        gcmd = _build_gcmd()
+        gcmd = _build_gcmd({"RESTORE_AXIS": ""})
 
         tool.cmd_AFC_UNSELECT_TOOL(gcmd)
 
-        tool._native_swap.assert_called_once_with(None, gcmd)
+        tool._native_swap.assert_called_once_with(None, gcmd, "")
         tool.afc.gcode.run_script_from_command.assert_not_called()
 
     def test_docks_natively_when_no_current_extruder(self):
@@ -595,7 +649,7 @@ class TestCmdAFCUnselectTool:
 
         tool.cmd_AFC_UNSELECT_TOOL(gcmd)
 
-        tool._native_swap.assert_called_once_with(None, gcmd)
+        tool._native_swap.assert_called_once_with(None, gcmd, "XYZ")
 
     def test_custom_unselect_does_not_dock_natively(self):
         extruder = _make_extruder_obj()
@@ -750,6 +804,24 @@ class TestCmdAFCUnselectTool:
 
 # ── tool_swap ────────────────────────────────────────────────────────────────
 
+class TestRefuseDuringCalibration:
+    def test_without_a_calibration_nothing_is_refused(self):
+        tool = _make_toolchanger()
+        assert tool._refuse_during_calibration(_build_gcmd()) is False
+        tool.afc.error.AFC_error.assert_not_called()
+
+    @pytest.mark.parametrize("printing", [True, False])
+    def test_a_running_calibration_is_reported(self, printing):
+        tool = _make_toolchanger()
+        tool.function.in_print.return_value = printing
+        tool.dock_path.session = MagicMock()
+        gcmd = _build_gcmd()
+        assert tool._refuse_during_calibration(gcmd) is True
+        tool.afc.error.AFC_error.assert_called_once_with(
+            "my_tc: a dock path calibration is running. Apply it or run AFC_DOCK_PATH_CANCEL "
+            "before changing tools.", pause=printing, gcmd=gcmd)
+
+
 def _make_toolchanger_for_tool_swap():
     # Real __init__ already wires self.function = self.afc.function (see
     # afcUnit.__init__), so both tool_swap()'s own current-extruder lookup
@@ -777,6 +849,22 @@ def _make_lane_for_tool_swap(extruder_name="extruder1"):
 
 
 class TestToolSwap:
+    @pytest.mark.parametrize("custom_swap", [None, "MY_SWAP"])
+    def test_a_running_calibration_refuses_native_and_custom_swaps(self, custom_swap):
+        tool = _make_toolchanger_for_tool_swap()
+        tool.function.get_current_extruder_obj.return_value = None
+        tool._custom_swap = MagicMock()
+        tool.dock_path.session = MagicMock()
+        lane = _make_lane_for_tool_swap()
+        lane.extruder_obj.custom_tool_swap = custom_swap
+        assert tool.tool_swap(lane, gcmd=_build_gcmd()) is False
+        assert tool.afc.error.AFC_error.call_count == 1
+        tool._native_swap.assert_not_called()
+        tool._custom_swap.assert_not_called()
+        assert lane.extruder_obj.next_pickup is False
+        assert lane.extruder_obj.status == State.IDLE
+        assert tool.afc.current_state == State.IDLE
+
     def test_lane_extruder_status_pickup_and_next_pickup_during_swap(self):
         """lane.extruder_obj.status is TOOL_PICKUP and next_pickup is True
         while the dock/pickup sequence runs."""
@@ -875,7 +963,7 @@ class TestToolSwap:
 
         tool.tool_swap(lane, gcmd=gcmd)
 
-        tool._native_swap.assert_called_once_with(lane, gcmd)
+        tool._native_swap.assert_called_once_with(lane, gcmd, "XYZ")
         tool.afc.gcode.run_script_from_command.assert_not_called()
 
     def test_custom_tool_swap_used_when_defined(self):
@@ -1319,6 +1407,7 @@ def _make_native_tool(toolchanger, name="e0", th_name="extruder", number=0,
     ext.gcode_x_offset, ext.gcode_y_offset, ext.gcode_z_offset = offsets
     ext.detect_state = detect_state
     ext.custom_tool_swap = None
+    ext.t_command_restore_axis = "XYZ"
     ext.uses_native_swap.return_value = True
     ext.tc_unit_obj = toolchanger
     ext.tool = None
@@ -1340,9 +1429,13 @@ def _make_lane_for(ext):
 def _make_native_toolchanger(position=(10.0, 20.0, 5.0, 0.0), origin=(0.0, 0.0, 0.2, 0.0)):
     tool = _make_toolchanger()
     tool.gcode_move.get_status.return_value = {"gcode_position": list(position),
+                                               "position": list(position),
                                                "homing_origin": list(origin)}
     tool.gcode_macro.create_template_context.return_value = {"printer": "ctx"}
     tool.function.in_print.return_value = False
+    tool.restore_gcode = MagicMock()
+    tool.restore_gcode.render.side_effect = (
+        lambda ctx: f"restore_gcode:{ctx['tool']['name'] if ctx['tool'] else None}")
     return tool
 
 
@@ -1748,6 +1841,32 @@ class TestAdoptTool:
         assert tool.pending_fan_speed == 0.5
 
 
+class TestActivateMountedTool:
+    def _setup(self):
+        tool = _make_toolchanger()
+        order = []
+        tool.afc.run_script = MagicMock(side_effect=lambda script, gcmd: order.append(script))
+        tool.afc.toolhead.wait_moves.side_effect = lambda: order.append("wait_moves")
+        tool.afc.function.handle_activate_extruder.side_effect = (
+            lambda eventtime, gcmd: order.append("refresh"))
+        return tool, order
+
+    def test_a_tool_is_activated_and_its_lane_refreshed(self):
+        tool, order = self._setup()
+        gcmd = _build_gcmd()
+        tool._activate_mounted_tool(_make_native_tool(tool, "e1", "extruder1", 1), gcmd)
+        assert order == ["ACTIVATE_EXTRUDER EXTRUDER=extruder1", "wait_moves", "refresh"]
+        assert tool.afc.run_script.call_args.kwargs == {"gcmd": gcmd}
+        tool.afc.function.handle_activate_extruder.assert_called_once_with(0, gcmd=gcmd)
+
+    def test_no_tool_only_refreshes_the_lanes(self):
+        tool, order = self._setup()
+        gcmd = _build_gcmd()
+        tool._activate_mounted_tool(None, gcmd)
+        assert order == ["wait_moves", "refresh"]
+        tool.afc.function.handle_activate_extruder.assert_called_once_with(0, gcmd=gcmd)
+
+
 class TestAdoptDetectedTool:
     def _setup(self):
         tool = _make_toolchanger()
@@ -2095,31 +2214,85 @@ class TestCmdAFCSetActiveTool:
 
 
 class TestVerifyDetected:
+    """Covers the behavior shared across detection backends: waiting, the sensor-settle pause,
+    the `toolhead_detect_ran` flag, and pass/fail logging. The actual pin comparison is a
+    separate method, `_check_detected`, overridden per backend, see TestCheckDetected for its
+    branch coverage."""
     def test_waits_for_moves_and_sensors_before_checking(self):
         tool = _make_native_toolchanger()
-        ext = _make_native_tool(tool)
-        tool.detected_tool = ext
         tool.reactor.pause = MagicMock()
+        tool._check_detected = MagicMock()
         order = []
         tool.afc.toolhead.wait_moves.side_effect = lambda: order.append("wait_moves")
         tool.reactor.pause.side_effect = lambda until: order.append(("pause", until))
 
-        tool._verify_detected(ext)
+        tool._verify_detected(None)
 
         assert order == ["wait_moves", ("pause", 100.2)]
 
+    def test_passing_check_logs_the_tool_name(self):
+        tool = _make_native_toolchanger()
+        ext = _make_native_tool(tool)
+        tool._check_detected = MagicMock()
+        tool._verify_detected(ext)
+        assert tool.logger.messages == [("debug", "Verified tool e0 is mounted")]
+
+    def test_passing_check_with_no_tool_logs_that_none_is_mounted(self):
+        tool = _make_native_toolchanger()
+        tool._check_detected = MagicMock()
+        tool._verify_detected(None)
+        assert tool.logger.messages == [("debug", "Verified no tool is mounted")]
+
+    def test_sets_toolhead_detect_ran(self):
+        tool = _make_native_toolchanger()
+        tool._check_detected = MagicMock()
+        tool.toolhead_detect_ran = False
+        tool._verify_detected(_make_native_tool(tool))
+        assert tool.toolhead_detect_ran is True
+
+    def test_a_failing_check_still_marks_detection_as_ran(self):
+        """The flag is set before `_check_detected` runs, since a failing check still means a
+        template's own `AFC_VERIFY_TOOL_DETECTED` call should not be duplicated by a backstop."""
+        tool = _make_native_toolchanger()
+        tool._check_detected = MagicMock(side_effect=tool.printer.command_error("boom"))
+        tool.toolhead_detect_ran = False
+        with pytest.raises(Exception):
+            tool._verify_detected(_make_native_tool(tool))
+        assert tool.toolhead_detect_ran is True
+
+    def test_a_failing_check_does_not_log(self):
+        tool = _make_native_toolchanger()
+        tool._check_detected = MagicMock(side_effect=tool.printer.command_error("boom"))
+        with pytest.raises(Exception):
+            tool._verify_detected(_make_native_tool(tool))
+        assert tool.logger.messages == []
+
+    def test_runs_the_check_even_when_toolhead_detect_ran_is_already_true(self):
+        """An explicit `AFC_VERIFY_TOOL_DETECTED` must never be skipped, only the native
+        swap's own backstop call sites consult `toolhead_detect_ran` to skip themselves."""
+        tool = _make_native_toolchanger()
+        tool._check_detected = MagicMock()
+        tool.toolhead_detect_ran = True
+
+        tool._verify_detected(_make_native_tool(tool))
+
+        tool._check_detected.assert_called_once()
+        tool.afc.toolhead.wait_moves.assert_called_once()
+
+
+class TestCheckDetected:
     def test_matching_tool_does_not_raise(self):
         tool = _make_native_toolchanger()
         ext = _make_native_tool(tool)
         tool.detected_tool = ext
-        tool._verify_detected(ext)
+        tool._check_detected(ext)
 
     def test_no_tool_expected_and_none_detected_does_not_raise(self):
         tool = _make_native_toolchanger()
         _make_native_tool(tool, "e0", "extruder", 0, detect_state=DETECT_ABSENT)
         _make_native_tool(tool, "e1", "extruder1", 1, detect_state=DETECT_ABSENT)
         tool.detected_tool = None
-        tool._verify_detected(None)
+        tool._check_detected(None)
 
     def test_no_tool_expected_with_conflicting_pins_raises(self):
         tool = _make_native_toolchanger()
@@ -2128,7 +2301,7 @@ class TestVerifyDetected:
         _make_native_tool(tool, "e2", "extruder2", 2, detect_state=DETECT_ABSENT)
         tool.detected_tool = None
         with pytest.raises(Exception) as exc_info:
-            tool._verify_detected(None)
+            tool._check_detected(None)
         assert str(exc_info.value) == "Expected tool None but detected e0, e1"
 
     def test_tool_expected_with_conflicting_pins_raises(self):
@@ -2137,7 +2310,7 @@ class TestVerifyDetected:
         _make_native_tool(tool, "e1", "extruder1", 1, detect_state=DETECT_PRESENT)
         tool.detected_tool = None
         with pytest.raises(Exception) as exc_info:
-            tool._verify_detected(expected)
+            tool._check_detected(expected)
         assert str(exc_info.value) == "Expected tool e0 but detected None"
 
     def test_other_tool_detected_raises(self):
@@ -2145,7 +2318,7 @@ class TestVerifyDetected:
         expected = _make_native_tool(tool, "e1", "extruder1", 1)
         tool.detected_tool = _make_native_tool(tool, "e0", "extruder", 0)
         with pytest.raises(Exception) as exc_info:
-            tool._verify_detected(expected)
+            tool._check_detected(expected)
         assert str(exc_info.value) == "Expected tool e1 but detected e0"
 
     def test_nothing_detected_raises(self):
@@ -2153,7 +2326,7 @@ class TestVerifyDetected:
         expected = _make_native_tool(tool, "e1", "extruder1", 1)
         tool.detected_tool = None
         with pytest.raises(Exception) as exc_info:
-            tool._verify_detected(expected)
+            tool._check_detected(expected)
         assert str(exc_info.value) == "Expected tool e1 but detected None"
 
     def test_tool_detected_when_none_expected_raises(self):
@@ -2161,7 +2334,7 @@ class TestVerifyDetected:
         tool.detected_tool = _make_native_tool(tool, "e0", "extruder", 0,
                                                detect_state=DETECT_PRESENT)
         with pytest.raises(Exception) as exc_info:
-            tool._verify_detected(None)
+            tool._check_detected(None)
         assert str(exc_info.value) == "Expected tool None but detected e0"
 
 
@@ -2225,21 +2398,15 @@ class TestCmdAFCVerifyToolDetected:
         with pytest.raises(Exception, match="Expected tool e1 but detected None"):
             tool.cmd_AFC_VERIFY_TOOL_DETECTED(_build_gcmd())
 
-    def test_passing_check_for_a_tool_logs_its_name(self):
+    def test_passing_check_calls_verify_detected_without_logging_itself(self):
+        """Logging on a passing check now happens inside `_verify_detected` itself, see
+        `TestVerifyDetected`, so this method does not log anything on its own."""
         tool = _make_native_toolchanger()
         tool.has_detection = True
         tool._verify_detected = MagicMock()
         _make_native_tool(tool, "e1", "extruder1", 1)
         tool.cmd_AFC_VERIFY_TOOL_DETECTED(_build_gcmd({"EXTRUDER": "e1"}))
-        assert tool.logger.messages == [("debug", "Verified tool e1 is mounted")]
-
-    def test_passing_check_for_no_tool_logs_that_none_is_mounted(self):
-        tool = _make_native_toolchanger()
-        tool.has_detection = True
-        tool._verify_detected = MagicMock()
-        tool.active_tool = _make_native_tool(tool, "e0", "extruder", 0)
-        tool.cmd_AFC_VERIFY_TOOL_DETECTED(_build_gcmd({"EXTRUDER": "none"}))
-        assert tool.logger.messages == [("debug", "Verified no tool is mounted")]
+        assert tool.logger.messages == []
 
     def test_failing_check_logs_nothing(self):
         tool = _make_native_toolchanger()
@@ -2258,20 +2425,50 @@ class TestCmdAFCVerifyToolDetected:
 
 # _native_swap
 
-class TestNativeSwap:
-    def test_a_swap_during_a_dock_path_calibration_is_refused_and_nothing_runs(self):
+class TestNativeSwapRestorePosition:
+    def _context(self, axes):
         tool = _make_native_toolchanger()
-        ext = _make_native_tool(tool)
-        events = _record_events(tool)
-        tool.dock_path.session = MagicMock()
-        gcmd = _build_gcmd()
-        assert tool._native_swap(_make_lane_for(ext), gcmd) is False
-        tool.afc.error.AFC_error.assert_called_once_with(
-            "my_tc: a dock path calibration is running. Apply it or run AFC_DOCK_PATH_CANCEL "
-            "before changing tools.", pause=False, gcmd=gcmd)
-        assert events == []
-        assert tool.active_tool is None
+        new = _make_native_tool(tool, "e1", "extruder1", 1)
+        assert tool._native_swap(_make_lane_for(new), _build_gcmd(), axes) is True
+        return new.pickup_gcode.render.call_args.args[0]
 
+    def test_templates_only_get_the_restored_axes(self):
+        context = self._context("Z")
+        assert context["restore_position"] == {"Z": pytest.approx(5.2)}
+        assert sorted(context["start_position"]) == ["X", "Y", "Z"]
+
+    def test_no_axes_gives_an_empty_restore_position(self):
+        assert self._context("")["restore_position"] == {}
+
+    def test_restore_gcode_only_gets_the_restored_axes(self):
+        """The final restore move must use the same filtered mapping as the pickup template's
+        own `restore_position`, not the unfiltered `start_position`, so a custom `restore_gcode`
+        that checks `'X' in restore_position` sees only the axes that were actually requested."""
+        tool = _make_native_toolchanger()
+        new = _make_native_tool(tool, "e1", "extruder1", 1)
+        assert tool._native_swap(_make_lane_for(new), _build_gcmd(), "Z") is True
+        restore_context = tool.restore_gcode.render.call_args.args[0]
+        assert restore_context["restore_position"] == {"Z": pytest.approx(5.2)}
+
+
+class TestToolSwapRestoreAxes:
+    def _axes_passed(self, **kwargs):
+        tool = _make_toolchanger_for_tool_swap()
+        tool.function.get_current_extruder_obj.return_value = None
+        lane = _make_lane_for_tool_swap()
+        lane.extruder_obj.t_command_restore_axis = "Z"
+        tool._native_swap.return_value = False
+        tool.tool_swap(lane, gcmd=_build_gcmd(), **kwargs)
+        return tool._native_swap.call_args.args[2]
+
+    def test_defaults_to_the_axes_of_the_new_tool(self):
+        assert self._axes_passed() == "Z"
+
+    def test_given_axes_win(self):
+        assert self._axes_passed(restore_axes="") == ""
+
+
+class TestNativeSwap:
     def _setup(self, old_offsets=(0.0, 0.0, 0.0), new_offsets=(1.0, 2.0, 0.5)):
         tool = _make_native_toolchanger()
         old = _make_native_tool(tool, "e0", "extruder", 0, old_offsets)
@@ -2285,7 +2482,7 @@ class TestNativeSwap:
         tool, old, new, lane = self._setup()
         events = _record_events(tool, lane)
 
-        assert tool._native_swap(lane, _build_gcmd()) is True
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is True
 
         assert events == [
             ("SAVE_GCODE_STATE NAME=_afc_toolchange", old, old),
@@ -2294,6 +2491,7 @@ class TestNativeSwap:
             ("SET_GCODE_OFFSET X=0.0 Y=0.0 Z=0.0", None, old),
             ("dropoff_gcode:e0", None, old),
             ("pickup_gcode:e1", None, new),
+            ("restore_gcode:e1", None, new),
             "activate",
             ("after_change_gcode:e1", None, new),
             "reset_last_position",
@@ -2303,14 +2501,14 @@ class TestNativeSwap:
     def test_a_successful_swap_saves_the_vars(self):
         tool, old, new, lane = self._setup()
         tool.afc.save_vars.reset_mock()
-        assert tool._native_swap(lane, _build_gcmd()) is True
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is True
         tool.afc.save_vars.assert_called_once_with()
 
     def test_the_vars_are_saved_after_the_pickup_not_before(self):
         tool, old, new, lane = self._setup()
         events = _record_events(tool, lane)
         tool.afc.save_vars = MagicMock(side_effect=lambda: events.append("save"))
-        tool._native_swap(lane, _build_gcmd())
+        tool._native_swap(lane, _build_gcmd(), "XYZ")
         names = [e if isinstance(e, str) else e[0] for e in events]
         assert names.index("pickup_gcode:e1") < names.index("save")
         assert names.count("save") == 1
@@ -2319,23 +2517,21 @@ class TestNativeSwap:
         tool, old, new, lane = self._setup()
         new.pickup_gcode.render.side_effect = Exception("boom")
         tool.afc.save_vars.reset_mock()
-        assert tool._native_swap(lane, _build_gcmd()) is False
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is False
         tool.afc.save_vars.assert_called_once_with()
 
-    def test_activate_after_pickup_runs_after_pickup_and_check_before_after_change(self):
+    def test_activate_after_pickup_runs_after_pickup_and_restore(self):
         tool, old, new, lane = self._setup()
         tool.activate_after_pickup = True
-        tool.has_detection = True
         events = _record_events(tool, lane)
-        tool._verify_detected = MagicMock(side_effect=lambda t: events.append(("verify", t)))
 
-        assert tool._native_swap(lane, _build_gcmd()) is True
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is True
 
         names = [e if isinstance(e, str) else e[0] for e in events]
         assert names.count("activate") == 1
         assert (names.index("dropoff_gcode:e0")
                 < names.index("pickup_gcode:e1")
-                < names.index("verify", names.index("pickup_gcode:e1"))
+                < names.index("restore_gcode:e1")
                 < names.index("activate")
                 < names.index("after_change_gcode:e1"))
 
@@ -2343,7 +2539,7 @@ class TestNativeSwap:
         tool, old, new, lane = self._setup()
         tool.activate_after_pickup = True
         events = _record_events(tool, lane)
-        tool._native_swap(lane, _build_gcmd())
+        tool._native_swap(lane, _build_gcmd(), "XYZ")
         names = [e if isinstance(e, str) else e[0] for e in events]
         assert names.index("pickup_gcode:e1") < names.index("activate")
 
@@ -2351,7 +2547,7 @@ class TestNativeSwap:
         tool, old, new, lane = self._setup()
         tool.activate_after_pickup = True
         new.pickup_gcode.render.side_effect = Exception("boom")
-        assert tool._native_swap(lane, _build_gcmd()) is False
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is False
         lane.activate_toolhead_extruder.assert_not_called()
 
     def test_activate_after_pickup_defaults_to_on(self):
@@ -2375,7 +2571,7 @@ class TestNativeSwap:
         lane.extruder_obj = new
         tool.active_tool = old
         events = _record_events(tool, lane)
-        tool._native_swap(lane, _build_gcmd())
+        tool._native_swap(lane, _build_gcmd(), "XYZ")
         return [e if isinstance(e, str) else e[0] for e in events]
 
     def test_config_option_off_activates_the_extruder_before_the_pickup(self):
@@ -2391,24 +2587,24 @@ class TestNativeSwap:
     def test_activate_after_pickup_unselect_activates_nothing(self):
         tool, old, new, lane = self._setup()
         tool.activate_after_pickup = True
-        tool._native_swap(None, _build_gcmd())
+        tool._native_swap(None, _build_gcmd(), "XYZ")
         lane.activate_toolhead_extruder.assert_not_called()
 
     def test_new_tool_becomes_active_and_gets_transform(self):
         tool, old, new, lane = self._setup()
-        tool._native_swap(lane, _build_gcmd())
+        tool._native_swap(lane, _build_gcmd(), "XYZ")
         assert tool.active_tool is new
         assert tool.transform.tool is new
 
     def test_new_tool_is_set_through_set_active_tool(self):
         tool, old, new, lane = self._setup()
         tool._set_active_tool = MagicMock()
-        tool._native_swap(lane, _build_gcmd())
+        tool._native_swap(lane, _build_gcmd(), "XYZ")
         tool._set_active_tool.assert_called_once_with(new)
 
     def test_templates_get_dock_and_pickup_context(self):
         tool, old, new, lane = self._setup(new_offsets=(1.0, 2.0, 0.5))
-        tool._native_swap(lane, _build_gcmd())
+        tool._native_swap(lane, _build_gcmd(), "XYZ")
 
         expected_position = {"X": 11.0, "Y": 22.0, "Z": 5.7}
         context = new.pickup_gcode.render.call_args.args[0]
@@ -2424,7 +2620,7 @@ class TestNativeSwap:
 
     def test_before_change_comes_from_the_tool_being_dropped_off(self):
         tool, old, new, lane = self._setup()
-        tool._native_swap(lane, _build_gcmd())
+        tool._native_swap(lane, _build_gcmd(), "XYZ")
         old.before_change_gcode.render.assert_called_once()
         new.before_change_gcode.render.assert_not_called()
 
@@ -2434,13 +2630,14 @@ class TestNativeSwap:
         tool.transform.tool = None
         events = _record_events(tool, lane)
 
-        assert tool._native_swap(lane, _build_gcmd()) is True
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is True
 
         assert [e[0] for e in events if isinstance(e, tuple)] == [
             "SAVE_GCODE_STATE NAME=_afc_toolchange",
             "before_change_gcode:e1",
             "SET_GCODE_OFFSET X=0.0 Y=0.0 Z=0.0",
             "pickup_gcode:e1",
+            "restore_gcode:e1",
             "after_change_gcode:e1",
             "RESTORE_GCODE_STATE NAME=_afc_toolchange MOVE=0",
         ]
@@ -2451,7 +2648,7 @@ class TestNativeSwap:
         tool, old, new, lane = self._setup()
         events = _record_events(tool)
 
-        assert tool._native_swap(None, _build_gcmd()) is True
+        assert tool._native_swap(None, _build_gcmd(), "XYZ") is True
 
         assert [e[0] for e in events if isinstance(e, tuple)] == [
             "SAVE_GCODE_STATE NAME=_afc_toolchange",
@@ -2468,13 +2665,13 @@ class TestNativeSwap:
 
     def test_unselect_does_not_activate_an_extruder(self):
         tool, old, new, lane = self._setup()
-        tool._native_swap(None, _build_gcmd())
+        tool._native_swap(None, _build_gcmd(), "XYZ")
         lane.activate_toolhead_extruder.assert_not_called()
 
     def test_selecting_the_active_tool_runs_no_gcode_but_syncs_the_extruder(self):
         tool, old, new, lane = self._setup()
         tool.active_tool = new
-        assert tool._native_swap(lane, _build_gcmd()) is True
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is True
         tool.afc.gcode.run_script_from_command.assert_not_called()
         lane.activate_toolhead_extruder.assert_called_once_with()
 
@@ -2484,7 +2681,7 @@ class TestNativeSwap:
         tool.afc.gcode.run_script_from_command = MagicMock(
             side_effect=lambda script: seen.append(tool.swapping))
 
-        tool._native_swap(lane, _build_gcmd())
+        tool._native_swap(lane, _build_gcmd(), "XYZ")
 
         assert set(seen) == {True}
         assert tool.swapping is False
@@ -2492,112 +2689,101 @@ class TestNativeSwap:
     def test_swapping_flag_is_cleared_after_a_failed_swap(self):
         tool, old, new, lane = self._setup()
         new.pickup_gcode.render.side_effect = Exception("boom")
-        tool._native_swap(lane, _build_gcmd())
+        tool._native_swap(lane, _build_gcmd(), "XYZ")
         assert tool.swapping is False
 
     def test_swapping_flag_stays_clear_when_nothing_to_swap(self):
         tool, old, new, lane = self._setup()
         tool.active_tool = new
-        tool._native_swap(lane, _build_gcmd())
+        tool._native_swap(lane, _build_gcmd(), "XYZ")
         assert tool.swapping is False
 
     def test_unselect_with_no_active_tool_does_nothing(self):
         tool = _make_native_toolchanger()
-        assert tool._native_swap(None, _build_gcmd()) is True
+        assert tool._native_swap(None, _build_gcmd(), "XYZ") is True
         tool.afc.gcode.run_script_from_command.assert_not_called()
 
-    def test_pickup_is_verified_when_tools_have_detection(self):
+    def test_without_detection_no_backstop_check_runs(self):
+        """Covers the `self.has_detection` falsy half of the backstop's condition,
+        independent of `toolhead_detect_ran`."""
+        tool, old, new, lane = self._setup()
+        tool._verify_detected = MagicMock()
+        tool._native_swap(lane, _build_gcmd(), "XYZ")
+        tool._verify_detected.assert_not_called()
+
+    def test_swap_runs_a_backstop_check_after_dropoff_and_after_pickup(self):
+        """A template that never calls `AFC_VERIFY_TOOL_DETECTED` itself still gets a
+        backstop check from `_native_swap`, covering the `toolhead_detect_ran` falsy half
+        of the backstop's condition, independent of `self.has_detection`."""
         tool, old, new, lane = self._setup()
         tool.has_detection = True
-        events = _record_events(tool, lane)
-        tool._verify_detected = MagicMock(side_effect=lambda t: events.append(("verify", t)))
+        tool._verify_detected = MagicMock()
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is True
+        tool._verify_detected.assert_has_calls([call(None), call(new)])
 
-        tool._native_swap(lane, _build_gcmd())
-
-        names = [e[0] for e in events if isinstance(e, tuple)]
-        pickup = names.index("pickup_gcode:e1")
-        assert pickup < names.index("verify", pickup) < names.index("after_change_gcode:e1")
-        assert tool._verify_detected.call_args_list[-1].args == (new,)
-
-    def test_dropoff_is_verified_before_the_pickup_when_swapping(self):
+    def test_unselect_runs_a_backstop_check_after_dropoff(self):
         tool, old, new, lane = self._setup()
         tool.has_detection = True
-        events = _record_events(tool, lane)
-        tool._verify_detected = MagicMock(side_effect=lambda t: events.append(("verify", t)))
-
-        tool._native_swap(lane, _build_gcmd())
-
-        names = [e[0] for e in events if isinstance(e, tuple)]
-        assert names.index("dropoff_gcode:e0") < names.index("verify") < names.index(
-            "pickup_gcode:e1")
-        assert [c.args for c in tool._verify_detected.call_args_list] == [(None,), (new,)]
-
-    def test_a_dropoff_that_leaves_the_tool_mounted_stops_before_the_pickup(self):
-        tool, old, new, lane = self._setup()
-        tool.has_detection = True
-        events = _record_events(tool, lane)
-        tool._verify_detected = MagicMock(side_effect=tool.printer.command_error("stuck"))
-        tool.function.in_print.return_value = False
-
-        assert tool._native_swap(lane, _build_gcmd()) is False
-
-        names = [e[0] for e in events if isinstance(e, tuple)]
-        assert "dropoff_gcode:e0" in names
-        assert "pickup_gcode:e1" not in names
+        tool._verify_detected = MagicMock()
+        assert tool._native_swap(None, _build_gcmd(), "XYZ") is True
         tool._verify_detected.assert_called_once_with(None)
 
-    def test_pickup_without_an_old_tool_has_no_dropoff_check(self):
+    def test_first_pickup_without_an_old_tool_only_checks_after_pickup(self):
         tool, old, new, lane = self._setup()
         tool.active_tool = None
+        tool.transform.tool = None
         tool.has_detection = True
         tool._verify_detected = MagicMock()
-        tool._native_swap(lane, _build_gcmd())
-        assert [c.args for c in tool._verify_detected.call_args_list] == [(new,)]
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is True
+        tool._verify_detected.assert_called_once_with(new)
 
-    def test_unselect_is_verified_once_not_after_the_dropoff_as_well(self):
+    def test_dropoff_template_running_its_own_check_skips_the_backstop(self):
+        """Proves the skip is real: without it, `old` still showing DETECT_PRESENT below
+        would make the dropoff backstop raise, since the dropoff template never actually
+        reports the tool as unmounted in this test. `detected_tool` is set to `new` so the
+        unrelated pickup backstop still passes normally."""
         tool, old, new, lane = self._setup()
         tool.has_detection = True
-        tool._verify_detected = MagicMock()
-        tool._native_swap(None, _build_gcmd())
-        tool._verify_detected.assert_called_once_with(None)
+        tool.detected_tool = new
+        old.detect_state = DETECT_PRESENT
 
-    def test_dropoff_is_not_verified_without_detection(self):
-        tool, old, new, lane = self._setup()
-        tool.has_detection = False
-        tool._verify_detected = MagicMock()
-        tool._native_swap(lane, _build_gcmd())
-        tool._verify_detected.assert_not_called()
+        def _dropoff_checks_itself(ctx):
+            tool.toolhead_detect_ran = True
+            return "dropoff_gcode:e0"
 
-    def test_pickup_is_not_verified_without_detection(self):
-        tool, old, new, lane = self._setup()
-        tool.has_detection = False
-        tool._verify_detected = MagicMock()
-        tool._native_swap(lane, _build_gcmd())
-        tool._verify_detected.assert_not_called()
+        old.dropoff_gcode.render.side_effect = _dropoff_checks_itself
 
-    def test_unselect_is_verified_with_detection(self):
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is True
+
+    def test_pickup_template_running_its_own_check_skips_the_backstop(self):
         tool, old, new, lane = self._setup()
         tool.has_detection = True
-        tool._verify_detected = MagicMock()
-        assert tool._native_swap(None, _build_gcmd()) is True
-        tool._verify_detected.assert_called_once_with(None)
+        tool.detected_tool = old
 
-    def test_unselect_is_not_verified_without_detection(self):
-        tool, old, new, lane = self._setup()
-        tool.has_detection = False
-        tool._verify_detected = MagicMock()
-        tool._native_swap(None, _build_gcmd())
-        tool._verify_detected.assert_not_called()
+        def _pickup_checks_itself(ctx):
+            tool.toolhead_detect_ran = True
+            return "pickup_gcode:e1"
 
-    def test_unselect_that_leaves_the_tool_mounted_fails(self):
+        new.pickup_gcode.render.side_effect = _pickup_checks_itself
+
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is True
+
+    def test_pickup_backstop_still_runs_after_the_dropoff_template_checked_itself(self):
+        """Each phase resets `toolhead_detect_ran` independently: the dropoff template
+        checking itself must not suppress the pickup backstop too."""
         tool, old, new, lane = self._setup()
         tool.has_detection = True
-        tool._verify_detected = MagicMock(side_effect=Exception("Expected tool None but"
-                                                                " detected e0"))
-        tool.function.in_print.return_value = False
-        gcmd = _build_gcmd()
-        assert tool._native_swap(None, gcmd) is False
-        assert tool.swapping is False
+        tool.detected_tool = old
+
+        def _dropoff_checks_itself(ctx):
+            tool.toolhead_detect_ran = True
+            return "dropoff_gcode:e0"
+
+        old.dropoff_gcode.render.side_effect = _dropoff_checks_itself
+
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is False
+        tool.afc.error.AFC_error.assert_called_once()
+        assert "Expected tool e1 but detected e0" in tool.afc.error.AFC_error.call_args.args[0]
 
     def test_failed_pickup_returns_false_and_reports_error(self):
         tool, old, new, lane = self._setup()
@@ -2609,7 +2795,7 @@ class TestNativeSwap:
 
         tool.afc.gcode.run_script_from_command = MagicMock(side_effect=_script)
 
-        assert tool._native_swap(lane, gcmd) is False
+        assert tool._native_swap(lane, gcmd, "XYZ") is False
 
         tool.afc.error.AFC_error.assert_called_once_with(
             "Tool change failed on my_tc: boom", pause=False, gcmd=gcmd)
@@ -2620,7 +2806,7 @@ class TestNativeSwap:
         new.pickup_gcode.render.side_effect = Exception("bad template")
         gcmd = _build_gcmd()
 
-        assert tool._native_swap(lane, gcmd) is False
+        assert tool._native_swap(lane, gcmd, "XYZ") is False
 
         tool.afc.error.AFC_error.assert_called_once_with(
             "Tool change failed on my_tc: bad template", pause=True, gcmd=gcmd)
@@ -2636,22 +2822,11 @@ class TestNativeSwap:
 
         tool.afc.gcode.run_script_from_command = MagicMock(side_effect=_script)
 
-        tool._native_swap(lane, _build_gcmd())
+        tool._native_swap(lane, _build_gcmd(), "XYZ")
 
         assert scripts[-1] == "RESTORE_GCODE_STATE NAME=_afc_toolchange MOVE=0"
         assert tool.active_tool is None
         assert tool.transform.tool is None
-
-    def test_failed_swap_with_detection_keeps_detected_tool(self):
-        tool, old, new, lane = self._setup()
-        tool.has_detection = True
-        tool.detected_tool = old
-        tool._verify_detected = MagicMock(side_effect=Exception("Expected tool e1"))
-
-        assert tool._native_swap(lane, _build_gcmd()) is False
-
-        assert tool.active_tool is old
-        assert tool.transform.tool is old
 
     def test_failure_before_state_is_saved_does_not_restore(self):
         tool, old, new, lane = self._setup()
@@ -2663,7 +2838,7 @@ class TestNativeSwap:
 
         tool.afc.gcode.run_script_from_command = MagicMock(side_effect=_script)
 
-        assert tool._native_swap(lane, _build_gcmd()) is False
+        assert tool._native_swap(lane, _build_gcmd(), "XYZ") is False
 
         assert scripts == ["SAVE_GCODE_STATE NAME=_afc_toolchange"]
         tool.gcode_move.reset_last_position.assert_not_called()
@@ -2674,7 +2849,7 @@ class TestNativeSwap:
         tool._transfer_fan = MagicMock(side_effect=lambda t, g: events.append(("fan", t)))
         gcmd = _build_gcmd()
 
-        tool._native_swap(lane, gcmd)
+        tool._native_swap(lane, gcmd, "XYZ")
 
         names = [e if isinstance(e, str) else e[0] for e in events]
         assert names.index("fan") < names.index("pickup_gcode:e1") < names.index("activate")
@@ -2685,7 +2860,7 @@ class TestNativeSwap:
         tool.activate_after_pickup = False
         events = _record_events(tool, lane)
         tool._transfer_fan = MagicMock(side_effect=lambda t, g: events.append(("fan", t)))
-        tool._native_swap(lane, _build_gcmd())
+        tool._native_swap(lane, _build_gcmd(), "XYZ")
         names = [e if isinstance(e, str) else e[0] for e in events]
         assert names.index("activate") < names.index("fan") < names.index("pickup_gcode:e1")
 
@@ -2694,7 +2869,7 @@ class TestNativeSwap:
         tool._transfer_fan = MagicMock()
         gcmd = _build_gcmd()
 
-        tool._native_swap(None, gcmd)
+        tool._native_swap(None, gcmd, "XYZ")
 
         tool._transfer_fan.assert_called_once_with(None, gcmd)
 
@@ -2706,6 +2881,7 @@ class TestNativeSwap:
                                            new_offsets=(1.2, -0.7, 0.3))
         tool.transform.next_transform = MagicMock()
         tool.gcode_move.get_status.return_value = {"gcode_position": [50.0, 60.0, 10.0, 0.0],
+                                                   "position": [50.0, 60.0, 10.0, 0.0],
                                                    "homing_origin": [0.0, 0.0, 0.0, 0.0]}
         moves = {}
 
@@ -2716,7 +2892,7 @@ class TestNativeSwap:
 
         tool.afc.gcode.run_script_from_command = MagicMock(side_effect=_script)
 
-        tool._native_swap(lane, _build_gcmd())
+        tool._native_swap(lane, _build_gcmd(), "XYZ")
         tool.transform.move([50.0, 60.0, 10.0, 0.0], 50.0)
 
         assert moves["during_swap"] == [5.0, 5.0, 5.0, 0.0]
@@ -3812,6 +3988,441 @@ class TestCmdAFCCalibrateToolZ:
         tool.afc.function.ConfigRewrite.assert_not_called()
 
 
+# RESTORE_AXIS and restore_gcode
+
+def _restore_status(position, base_z=0.0):
+    toolhead_position = list(position)
+    toolhead_position[2] += base_z
+    return {"gcode_position": list(position), "position": toolhead_position}
+
+
+def _make_restore_toolchanger(position=(10.0, 20.5, 3.0, 0.0), z_hop=0.5, base_z=0.0,
+                              max_z=300.0):
+    tool = _make_toolchanger()
+    tool.gcode_move.get_status.return_value = _restore_status(position, base_z)
+    tool.afc.toolhead.get_status = MagicMock(return_value={"axis_maximum": [350, 350, max_z, 0]})
+    tool.afc.z_hop = z_hop
+    tool.afc.run_script = MagicMock()
+    tool.gcode_macro.create_template_context = MagicMock(return_value={"printer": "ctx"})
+    tool.get_status = MagicMock(return_value={"name": "tc"})
+    tool.restore_gcode = MagicMock()
+    tool.restore_gcode.render.return_value = "RENDERED_RESTORE"
+    return tool
+
+
+class TestAfcToolchangerInitRestoreGcode:
+    def test_loads_restore_gcode_with_the_default_template(self):
+        from extras.AFC_utils import DEFAULT_RESTORE_GCODE
+        tool = _make_toolchanger()
+        load_calls = tool.gcode_macro.load_template.call_args_list
+        restore_calls = [c for c in load_calls if c.args[1] == "restore_gcode"]
+        assert len(restore_calls) == 1
+        assert restore_calls[0].args[2] == DEFAULT_RESTORE_GCODE
+        assert tool.restore_gcode is tool.gcode_macro.load_template.return_value
+
+    def test_no_ui_default_overrides_the_configured_axes(self):
+        tool = _make_toolchanger()
+        calls = {c.args[1]: c for c in tool.functions.register_commands.call_args_list}
+        assert calls["AFC_UNSELECT_TOOL"].args[4] == {}
+        assert calls["AFC_SELECT_TOOL"].args[4] == {
+            "TOOL": {"type": "string", "default": "extruder"}}
+
+
+class TestRestoreAxes:
+    def test_defaults_to_all_axes(self):
+        tool = _make_restore_toolchanger()
+        assert tool._restore_axes(_build_gcmd(), None) == "XYZ"
+
+    def test_lower_case_is_accepted(self):
+        tool = _make_restore_toolchanger()
+        assert tool._restore_axes(_build_gcmd({"RESTORE_AXIS": "xy"}), None) == "XY"
+
+    def test_empty_restores_nothing(self):
+        tool = _make_restore_toolchanger()
+        assert tool._restore_axes(_build_gcmd({"RESTORE_AXIS": ""}), None) == ""
+
+    def test_axes_come_back_in_xyz_order_without_repeats(self):
+        tool = _make_restore_toolchanger()
+        assert tool._restore_axes(_build_gcmd({"RESTORE_AXIS": "zxz"}), None) == "XZ"
+
+    def test_an_invalid_axis_raises_naming_it(self):
+        tool = _make_restore_toolchanger()
+        gcmd = _build_gcmd({"RESTORE_AXIS": "XEA"})
+        with pytest.raises(Exception, match="invalid"):
+            tool._restore_axes(gcmd, None)
+        gcmd.error.assert_called_once_with(
+            "RESTORE_AXIS 'XEA' is invalid, use any of XYZ and not AE")
+
+    def test_defaults_to_the_axes_of_the_tool(self):
+        tool = _make_restore_toolchanger()
+        extruder = MagicMock(t_command_restore_axis="Z")
+        assert tool._restore_axes(_build_gcmd(), extruder) == "Z"
+
+    def test_parameter_wins_over_the_axes_of_the_tool(self):
+        tool = _make_restore_toolchanger()
+        extruder = MagicMock(t_command_restore_axis="Z")
+        assert tool._restore_axes(_build_gcmd({"RESTORE_AXIS": "X"}), extruder) == "X"
+
+
+class TestStartGcodePosition:
+    def test_returns_only_the_requested_axes(self):
+        tool = _make_restore_toolchanger(position=(10.0, 20.5, 3.0, 7.0))
+        assert tool._start_gcode_position("XZ") == {"X": 10.0, "Z": 3.0}
+
+    def test_no_axes_gives_an_empty_position(self):
+        tool = _make_restore_toolchanger()
+        assert tool._start_gcode_position("") == {}
+
+
+class TestRestorePosition:
+    def test_no_axes_runs_nothing(self):
+        tool = _make_restore_toolchanger()
+        tool._restore_position("", {}, None, _build_gcmd())
+        tool.restore_gcode.render.assert_not_called()
+        tool.afc.run_script.assert_not_called()
+
+    def test_runs_the_rendered_template_with_axes_and_position(self):
+        tool = _make_restore_toolchanger(z_hop=0.5)
+        extruder = MagicMock(gcode_z_offset=0.0)
+        extruder.get_tool_status.return_value = {"name": "e1"}
+        gcmd = _build_gcmd()
+        tool._restore_position("XY", {"X": 1.0, "Y": 2.0}, extruder, gcmd)
+        tool.restore_gcode.render.assert_called_once_with({
+            "printer": "ctx", "tool": {"name": "e1"}, "toolchanger": {"name": "tc"},
+            "restore_axis": "XY", "restore_position": {"X": 1.0, "Y": 2.0}, "z_hop": 0.5})
+        tool.afc.run_script.assert_called_once_with("RENDERED_RESTORE", gcmd=gcmd)
+
+    def test_without_a_tool_the_template_gets_none(self):
+        tool = _make_restore_toolchanger()
+        tool._restore_position("Z", {"Z": 3.0}, None, _build_gcmd())
+        assert tool.restore_gcode.render.call_args.args[0]["tool"] is None
+
+
+class TestLimitZHop:
+    def test_full_z_hop_below_the_maximum(self):
+        tool = _make_restore_toolchanger(z_hop=5.0, max_z=300.0)
+        assert tool._limit_z_hop(100.0) == 5.0
+
+    def test_reduced_near_the_maximum(self):
+        tool = _make_restore_toolchanger(z_hop=5.0, max_z=300.0)
+        assert tool._limit_z_hop(297.0) == 2.0
+
+    def test_never_negative(self):
+        tool = _make_restore_toolchanger(z_hop=5.0, max_z=300.0)
+        assert tool._limit_z_hop(300.0) == 0.0
+
+    def test_counts_the_gcode_base_position_and_tool_offset(self):
+        tool = _make_restore_toolchanger(position=(0.0, 0.0, 295.0, 0.0), z_hop=5.0,
+                                         base_z=1.0, max_z=300.0)
+        tool.transform.tool = MagicMock(gcode_z_offset=0.5)
+        assert tool._limit_z_hop(295.0) == 2.5
+
+    def test_offset_of_a_docked_tool_is_not_counted(self):
+        tool = _make_restore_toolchanger(z_hop=5.0, max_z=300.0)
+        docked = MagicMock(gcode_z_offset=1.5)
+        tool._restore_position("Z", {"Z": 297.0}, docked, _build_gcmd())
+        assert tool.restore_gcode.render.call_args.args[0]["z_hop"] == 2.0
+
+    def test_restore_position_passes_the_limited_z_hop(self):
+        tool = _make_restore_toolchanger(z_hop=5.0, max_z=300.0)
+        tool._restore_position("Z", {"Z": 297.0}, None, _build_gcmd())
+        assert tool.restore_gcode.render.call_args.args[0]["z_hop"] == 2.0
+
+    def test_restore_position_without_z_leaves_z_hop_alone(self):
+        tool = _make_restore_toolchanger(z_hop=5.0, max_z=300.0)
+        tool._restore_position("X", {"X": 1.0}, None, _build_gcmd())
+        assert tool.restore_gcode.render.call_args.args[0]["z_hop"] == 5.0
+        tool.afc.toolhead.get_status.assert_not_called()
+
+
+class TestDefaultRestoreGcode:
+    @staticmethod
+    def _render(axes, position, z_hop):
+        import jinja2
+        from extras.AFC_utils import DEFAULT_RESTORE_GCODE
+        env = jinja2.Environment("{%", "%}", "{", "}", trim_blocks=True)
+        text = env.from_string(DEFAULT_RESTORE_GCODE).render(
+            restore_axis=axes, restore_position=position, z_hop=z_hop)
+        return [line.strip() for line in text.splitlines() if line.strip()]
+
+    def test_all_axes_lift_travel_then_lower(self):
+        lines = self._render("XYZ", {"X": 10.0, "Y": 20.5, "Z": 3.0}, 0.5)
+        assert lines == ["SAVE_GCODE_STATE NAME=_afc_restore", "G90", "G0 Z3.500",
+                         "G0 X10.000 Y20.500", "G0 Z3.000",
+                         "RESTORE_GCODE_STATE NAME=_afc_restore MOVE=0"]
+
+    def test_no_lift_without_z_hop(self):
+        lines = self._render("XYZ", {"X": 10.0, "Y": 20.5, "Z": 3.0}, 0)
+        assert lines[2:-1] == ["G0 X10.000 Y20.500", "G0 Z3.000"]
+
+    def test_xy_only_has_no_z_move(self):
+        lines = self._render("XY", {"X": 10.0, "Y": 20.5}, 0.5)
+        assert lines[2:-1] == ["G0 X10.000 Y20.500"]
+
+    def test_one_xy_axis_only_moves_that_axis(self):
+        lines = self._render("Y", {"Y": 20.5}, 0.5)
+        assert lines[2:-1] == ["G0 Y20.500"]
+
+    def test_z_only_has_no_lift_and_no_xy_move(self):
+        lines = self._render("Z", {"Z": 3.0}, 0.5)
+        assert lines[2:-1] == ["G0 Z3.000"]
+
+    def test_x_without_z_has_no_lift_even_with_z_hop(self):
+        lines = self._render("X", {"X": 10.0}, 0.5)
+        assert lines[2:-1] == ["G0 X10.000"]
+
+
+class TestCmdAFCSelectToolRestore:
+    def _setup(self, params):
+        tool = _make_restore_toolchanger()
+        tool.tool_swap = MagicMock(return_value=True)
+        extruder = _make_extruder_for_toolchanger(tool)
+        extruder.get_tool_status = MagicMock(return_value={"name": "e0"})
+        tool._ensure_homed = MagicMock()
+        return tool, extruder, _build_gcmd({"TOOL": "extruder", **params})
+
+    def test_restores_all_axes_by_default_after_the_swap(self):
+        """`cmd_AFC_SELECT_TOOL` no longer runs `restore_gcode` itself, it only forwards
+        `restore_axes` to `tool_swap`. A native swap restores position inside
+        `_native_swap`, see `TestNativeSwapRestorePosition`; a `custom_tool_swap` macro is
+        responsible for restoring position itself, see docs/Toolchanger_Migration.md."""
+        tool, extruder, gcmd = self._setup({})
+        order = []
+        tool.tool_swap.side_effect = lambda *a, **k: order.append("swap") or True
+        tool.cmd_AFC_SELECT_TOOL(gcmd)
+        assert order == ["swap"]
+        tool.tool_swap.assert_called_once_with(extruder.tc_lane, gcmd=gcmd, restore_axes="XYZ")
+
+    def test_only_the_set_axes_are_passed(self):
+        tool, extruder, gcmd = self._setup({"RESTORE_AXIS": "xz"})
+        tool.cmd_AFC_SELECT_TOOL(gcmd)
+        tool.tool_swap.assert_called_once_with(extruder.tc_lane, gcmd=gcmd, restore_axes="XZ")
+
+    def test_empty_axis_still_swaps(self):
+        tool, extruder, gcmd = self._setup({"RESTORE_AXIS": ""})
+        tool.cmd_AFC_SELECT_TOOL(gcmd)
+        tool.tool_swap.assert_called_once_with(extruder.tc_lane, gcmd=gcmd,
+                                               restore_axes="")
+        tool.afc.run_script.assert_not_called()
+
+    def test_an_invalid_axis_raises_before_swapping(self):
+        tool, extruder, gcmd = self._setup({"RESTORE_AXIS": "Q"})
+        with pytest.raises(Exception, match="invalid"):
+            tool.cmd_AFC_SELECT_TOOL(gcmd)
+        tool.tool_swap.assert_not_called()
+
+    def test_an_unknown_tool_does_not_swap(self):
+        tool, extruder, gcmd = self._setup({"TOOL": "missing"})
+        tool.cmd_AFC_SELECT_TOOL(gcmd)
+        tool.tool_swap.assert_not_called()
+        assert tool.logger.messages == [("error", "Key:missing invalid for TOOL")]
+
+
+    def test_selecting_the_mounted_tool_does_not_home_or_move(self):
+        tool, extruder, gcmd = self._setup({})
+        extruder.custom_tool_swap = None
+        tool.active_tool = extruder
+        tool.cmd_AFC_SELECT_TOOL(gcmd)
+        tool._ensure_homed.assert_not_called()
+        tool.tool_swap.assert_called_once_with(extruder.tc_lane, gcmd=gcmd, restore_axes="")
+
+    def test_another_tool_without_a_custom_swap_homes_and_passes_restore_axes(self):
+        tool, extruder, gcmd = self._setup({})
+        extruder.custom_tool_swap = None
+        tool.active_tool = MagicMock()
+        tool.cmd_AFC_SELECT_TOOL(gcmd)
+        tool._ensure_homed.assert_called_once_with(gcmd)
+        tool.tool_swap.assert_called_once_with(extruder.tc_lane, gcmd=gcmd, restore_axes="XYZ")
+
+    def test_mounted_tool_with_a_custom_swap_still_homes_and_swaps(self):
+        """A `custom_tool_swap` macro restores its own position, see
+        docs/Toolchanger_Migration.md, so `restore_axes` here is only relevant to AFC's
+        own native swap and is not used by the custom macro."""
+        tool, extruder, gcmd = self._setup({})
+        extruder.custom_tool_swap = "MY_SWAP"
+        tool.active_tool = extruder
+        tool.cmd_AFC_SELECT_TOOL(gcmd)
+        tool._ensure_homed.assert_called_once_with(gcmd)
+        tool.tool_swap.assert_called_once_with(extruder.tc_lane, gcmd=gcmd, restore_axes="XYZ")
+
+    def test_default_axes_come_from_the_selected_tool(self):
+        tool, extruder, gcmd = self._setup({})
+        extruder.t_command_restore_axis = "Z"
+        tool.cmd_AFC_SELECT_TOOL(gcmd)
+        tool.tool_swap.assert_called_once_with(extruder.tc_lane, gcmd=gcmd, restore_axes="Z")
+
+
+class TestCmdAFCUnselectToolRestore:
+    def _setup(self, params, custom=None):
+        extruder = _make_extruder_obj()
+        extruder.custom_unselect = custom
+        tool = _make_toolchanger_for_unselect(current_extruder=extruder)
+        restore = _make_restore_toolchanger()
+        tool.gcode_move.get_status.return_value = restore.gcode_move.get_status.return_value
+        tool.afc.z_hop = 0.5
+        tool.afc.toolhead.get_status = restore.afc.toolhead.get_status
+        tool.afc.run_script = MagicMock()
+        tool.gcode_macro.create_template_context = MagicMock(return_value={"printer": "ctx"})
+        tool.get_status = MagicMock(return_value={"name": "tc"})
+        tool.restore_gcode = restore.restore_gcode
+        tool._native_swap = MagicMock(return_value=True)
+        tool._ensure_homed = MagicMock()
+        return tool, _build_gcmd(params)
+
+    def test_restores_all_axes_by_default_after_the_dock(self):
+        tool, gcmd = self._setup({})
+        order = []
+        tool.active_tool = _make_extruder_obj("e1")
+        tool.active_tool.get_tool_status.return_value = {"name": "e1"}
+
+        def _dock(*_a):
+            order.append("dock")
+            tool.active_tool = None
+            return True
+
+        tool._native_swap.side_effect = _dock
+        tool.afc.run_script.side_effect = lambda *a, **k: order.append("restore")
+        tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        assert order == ["dock", "restore"]
+        context = tool.restore_gcode.render.call_args.args[0]
+        assert context["restore_axis"] == "XYZ"
+        assert context["restore_position"] == {"X": 10.0, "Y": 20.5, "Z": 3.0}
+        assert context["tool"] == {"name": "e1"}
+        assert tool.afc.current_state == State.IDLE
+
+    def test_only_the_set_axes_are_passed(self):
+        tool, gcmd = self._setup({"RESTORE_AXIS": "Y"})
+        tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        context = tool.restore_gcode.render.call_args.args[0]
+        assert context["restore_axis"] == "Y"
+        assert context["restore_position"] == {"Y": 20.5}
+
+    def test_empty_axis_skips_the_restore(self):
+        tool, gcmd = self._setup({"RESTORE_AXIS": ""})
+        tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        tool._native_swap.assert_called_once_with(None, gcmd, "")
+        tool.restore_gcode.render.assert_not_called()
+
+    def test_custom_unselect_also_restores(self):
+        tool, gcmd = self._setup({}, custom="MY_UNSELECT")
+        tool._run_custom_macro = MagicMock()
+        tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        tool._native_swap.assert_not_called()
+        tool.restore_gcode.render.assert_called_once()
+        tool.afc.run_script.assert_called_once_with("RENDERED_RESTORE", gcmd=gcmd)
+
+    def test_nothing_mounted_does_not_home_or_move(self):
+        tool, gcmd = self._setup({})
+        tool.active_tool = None
+        tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        tool._ensure_homed.assert_not_called()
+        tool.restore_gcode.render.assert_not_called()
+        tool._native_swap.assert_called_once_with(None, gcmd, "")
+
+    def test_no_tool_and_no_current_extruder_does_not_home_or_move(self):
+        tool, gcmd = self._setup({})
+        tool.active_tool = None
+        tool.afc.function.get_current_extruder_obj.return_value = None
+        tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        tool._ensure_homed.assert_not_called()
+        tool.restore_gcode.render.assert_not_called()
+
+    def test_default_axes_fall_back_to_the_current_extruder(self):
+        tool, gcmd = self._setup({}, custom="MY_UNSELECT")
+        tool.active_tool = None
+        tool._run_custom_macro = MagicMock()
+        current = tool.afc.function.get_current_extruder_obj.return_value
+        current.t_command_restore_axis = "Z"
+        current.get_tool_status.return_value = {"name": "current"}
+        tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        context = tool.restore_gcode.render.call_args.args[0]
+        assert context["restore_axis"] == "Z"
+        assert context["tool"] == {"name": "current"}
+
+    def test_custom_unselect_without_a_known_tool_still_restores(self):
+        tool, gcmd = self._setup({}, custom="MY_UNSELECT")
+        tool.active_tool = None
+        tool._run_custom_macro = MagicMock()
+        tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        tool._ensure_homed.assert_called_once_with(gcmd)
+        tool.restore_gcode.render.assert_called_once()
+
+    def test_default_axes_come_from_the_mounted_tool(self):
+        tool, gcmd = self._setup({})
+        tool.active_tool.t_command_restore_axis = "Z"
+        tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        assert tool.restore_gcode.render.call_args.args[0]["restore_axis"] == "Z"
+        tool._native_swap.assert_called_once_with(None, gcmd, "Z")
+
+    def test_a_failed_dock_does_not_restore(self):
+        tool, gcmd = self._setup({})
+        tool._native_swap.return_value = False
+        with pytest.raises(Exception, match="failed"):
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        tool.restore_gcode.render.assert_not_called()
+
+    def test_an_invalid_axis_raises_before_docking(self):
+        tool, gcmd = self._setup({"RESTORE_AXIS": "A"})
+        with pytest.raises(Exception, match="invalid"):
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        tool._native_swap.assert_not_called()
+
+    def test_a_failed_restore_after_a_successful_dock_still_idles(self):
+        """The dock itself already succeeded by the time restore runs, so a restore
+        failure must still clear the transient TOOL_DOCK status instead of leaving it
+        stuck, while re-raising the original restore error unchanged."""
+        tool, gcmd = self._setup({})
+        extruder = tool.afc.function.get_current_extruder_obj.return_value
+        restore_error = tool.printer.command_error("restore failed")
+        tool.afc.run_script.side_effect = restore_error
+
+        with pytest.raises(Exception) as excinfo:
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+
+        assert excinfo.value is restore_error
+        assert tool.afc.current_state == State.IDLE
+        assert extruder.status == State.IDLE
+
+    def test_a_failed_restore_after_a_successful_dock_skips_the_rest_of_the_finish(self):
+        tool, gcmd = self._setup({})
+        tool.afc.run_script.side_effect = tool.printer.command_error("restore failed")
+
+        with pytest.raises(Exception):
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+
+        tool.afc.toolhead.wait_moves.assert_not_called()
+        tool.afc.function.handle_activate_extruder.assert_not_called()
+        tool.afc.spool.set_active_spool.assert_not_called()
+
+    def test_a_failed_restore_without_a_current_extruder_still_idles(self):
+        """Covers the `if current_extruder:` falsy branch inside the restore-failure
+        cleanup specifically, independent of the truthy case above."""
+        tool, gcmd = self._setup({})
+        tool.afc.function.get_current_extruder_obj.return_value = None
+        restore_error = tool.printer.command_error("restore failed")
+        tool.afc.run_script.side_effect = restore_error
+
+        with pytest.raises(Exception) as excinfo:
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+
+        assert excinfo.value is restore_error
+        assert tool.afc.current_state == State.IDLE
+
+    def test_a_failed_restore_after_a_successful_custom_unselect_still_idles(self):
+        tool, gcmd = self._setup({}, custom="MY_UNSELECT")
+        tool._run_custom_macro = MagicMock()
+        extruder = tool.afc.function.get_current_extruder_obj.return_value
+        restore_error = tool.printer.command_error("restore failed")
+        tool.afc.run_script.side_effect = restore_error
+
+        with pytest.raises(Exception) as excinfo:
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+
+        assert excinfo.value is restore_error
+        assert tool.afc.current_state == State.IDLE
+        assert extruder.status == State.IDLE
+
+
 class TestAfcToolchangerWrapPressureAdvance:
     def _gcode_with_mux(self, unit):
         unit.afc.gcode.mux_commands = {"SET_PRESSURE_ADVANCE": ("EXTRUDER", {None: MagicMock()})}
@@ -3884,3 +4495,35 @@ class TestAfcToolchangerCmdSetPressureAdvance:
         unit.afc.run_script.assert_called_once_with(
             "_AFC_RENAMED_SET_PRESSURE_ADVANCE_ ADVANCE=0.02", gcmd)
         unit.pressure_advance_stepper.cmd_SET_PRESSURE_ADVANCE.assert_not_called()
+
+
+class TestToolSwapWithoutMoonraker:
+    def _swap(self, afc_stats, stats_ready=True):
+        tool = _make_toolchanger_for_tool_swap()
+        tool.function.get_current_extruder_obj.return_value = None
+        tool.afc.afc_stats = afc_stats
+        lane = _make_lane_for_tool_swap()
+        lane.extruder_obj.estats._stats_ready = stats_ready
+        tool.tool_swap(lane, gcmd=_build_gcmd())
+        return tool, lane
+
+    def test_swap_finishes_without_afc_stats(self):
+        tool, lane = self._swap(None)
+        assert tool.afc.current_state == State.IDLE
+        lane.extruder_obj.estats.tool_selected.increase_count.assert_called_once_with()
+
+    def test_average_is_skipped_when_afc_stats_has_none(self):
+        afc_stats = MagicMock(average_tool_swap_time=None)
+        tool, lane = self._swap(afc_stats)
+        assert tool.afc.current_state == State.IDLE
+
+    def test_average_is_recorded_with_afc_stats(self):
+        afc_stats = MagicMock()
+        tool, lane = self._swap(afc_stats)
+        afc_stats.average_tool_swap_time.average_time.assert_called_once_with(
+            tool.afc.afcDeltaTime.delta_time)
+
+    def test_selected_count_is_skipped_until_the_stats_are_ready(self):
+        tool, lane = self._swap(None, stats_ready=False)
+        assert tool.afc.current_state == State.IDLE
+        lane.extruder_obj.estats.tool_selected.increase_count.assert_not_called()

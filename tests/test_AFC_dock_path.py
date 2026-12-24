@@ -18,8 +18,8 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 
 from extras import AFC_dock_path
-from extras.AFC_dock_path import (AFCDockPathCalibration, AFCDockPathSession, _same_position,
-                                  _tidy)
+from extras.AFC_dock_path import (AFCDockPathCalibration, AFCDockPathSession, _on_line,
+                                  _same_position, _tidy)
 from extras.AFC_utils import (ATC_DEFAULT_TEMPLATES, ATC_DROPOFF_GCODE, ATC_PICKUP_GCODE,
                               DETECT_ABSENT, DETECT_PRESENT)
 from tests.conftest import CommandError
@@ -33,8 +33,8 @@ SHARED = {"params_safe_y": 120.0, "params_fast_speed": 30000, "params_path_speed
 START = [100.0, 120.0, 300.0]
 WARN_FIRST = ("X or Z was jogged after Y. A tool change goes to the X and Z of the first point in "
               "front of the dock and then moves in along Y.")
-WARN_DIAGONAL = ("Several axes were jogged since the last point. A tool change moves diagonally "
-                 "to this point, record a point at every corner to avoid that.")
+WARN_NOT_STRAIGHT = ("The jogs since the last point were not in one straight line. A tool change "
+                     "moves straight to this point, record a point at every corner to avoid that.")
 
 
 SLOW_HELP = ("Record slow: tool changes move to this point at 0.5 times params_path_speed. Use it "
@@ -174,6 +174,19 @@ class TestSamePosition:
         assert _same_position([1.0, 2.0, 3.0], other) is False
 
 
+class TestOnLine:
+    @pytest.mark.parametrize("position, expected", [
+        ([2.0, 4.0, 0.0], True), ([10.0, 20.0, 0.0], True), ([-1.0, -2.0, 0.0], True),
+        ([2.0, 4.0005, 0.0], True), ([2.0, 4.1, 0.0], False), ([2.0, 4.0, 0.1], False)])
+    def test_only_positions_on_the_line_count(self, position, expected):
+        assert _on_line([0.0, 0.0, 0.0], [5.0, 10.0, 0.0], position) is expected
+
+    @pytest.mark.parametrize("position, expected", [([1.0, 2.0, 3.0], True),
+                                                    ([1.0, 2.0, 4.0], False)])
+    def test_a_line_without_length_is_a_point(self, position, expected):
+        assert _on_line([1.0, 2.0, 3.0], [1.0, 2.0, 3.0], position) is expected
+
+
 class TestTidy:
     def test_whole_numbers_become_int(self):
         assert repr(_tidy(-12.0000001)) == "-12"
@@ -263,7 +276,24 @@ class TestAFCDockPathSessionReplayWarning:
 
     def test_jogs_along_two_axes_after_a_point_warn(self):
         trail = [[100.0, 12.0, 300.0], [100.0, 12.0, 288.0], [100.0, 10.0, 288.0]]
-        assert self._session(trail, [1]).replay_warning() == WARN_DIAGONAL
+        assert self._session(trail, [1]).replay_warning() == WARN_NOT_STRAIGHT
+
+    def test_a_detour_that_ends_on_one_axis_warns(self):
+        trail = [[100.0, 20.0, 300.0], [105.0, 20.0, 300.0], [105.0, 15.0, 300.0],
+                 [100.0, 15.0, 300.0]]
+        assert self._session(trail, [1]).replay_warning() == WARN_NOT_STRAIGHT
+
+    def test_a_detour_back_to_the_last_point_warns(self):
+        trail = [[100.0, 20.0, 300.0], [100.0, 15.0, 300.0], [100.0, 20.0, 300.0]]
+        assert self._session(trail, [1]).replay_warning() == WARN_NOT_STRAIGHT
+
+    def test_overshooting_along_the_line_is_fine(self):
+        trail = [[100.0, 20.0, 300.0], [100.0, 14.0, 300.0], [100.0, 15.0, 300.0]]
+        assert self._session(trail, [1]).replay_warning() is None
+
+    def test_equal_diagonal_jogs_are_replayed_as_jogged(self):
+        trail = [[100.0, 20.0, 300.0], [101.0, 19.0, 300.0], [102.0, 18.0, 300.0]]
+        assert self._session(trail, [1]).replay_warning() is None
 
 
 class TestAFCDockPathCalibrationInit:
@@ -456,14 +486,18 @@ class TestSyncActiveTool:
         gcmd = _build_gcmd()
         cal._sync_active_tool(exts[1], gcmd)
         assert unit.active_tool is exts[1]
-        unit.afc.run_script.assert_called_once_with("ACTIVATE_EXTRUDER EXTRUDER=extruder1", gcmd)
+        unit.afc.run_script.assert_called_once_with("ACTIVATE_EXTRUDER EXTRUDER=extruder1",
+                                                    gcmd=gcmd)
+        unit.afc.function.handle_activate_extruder.assert_called_once_with(0, gcmd=gcmd)
         unit.afc.save_vars.assert_called_once_with()
 
     def test_a_docked_tool_is_no_longer_active(self):
         unit, _, cal = _make("dropoff", start=False)
-        cal._sync_active_tool(None, _build_gcmd())
+        gcmd = _build_gcmd()
+        cal._sync_active_tool(None, gcmd)
         assert unit.active_tool is None
         unit.afc.run_script.assert_not_called()
+        unit.afc.function.handle_activate_extruder.assert_called_once_with(0, gcmd=gcmd)
         unit.afc.save_vars.assert_called_once_with()
 
     def test_a_tool_that_is_already_active_is_not_adopted_again(self):
@@ -539,7 +573,7 @@ class TestLogPosition:
 
 class TestShowSession:
     HINT = ("Line up with the dock in X and Z first. Then jog Y to where the head enters the dock "
-            "and record the first point.")
+            "and record the first point. Tool changes move to it at params_fast_speed.")
 
     def test_a_new_calibration_with_a_pin(self):
         unit, _, cal = _make()
@@ -547,7 +581,7 @@ class TestShowSession:
         title, text, buttons = _dialog(unit)
         assert title == "extruder pickup path"
         assert text == ["Jog step: 1 mm", "Detection pin sees no tool", self.HINT,
-                        SLOW_HELP, VERIFY_HELP.format(state="mounted")]
+                        VERIFY_HELP.format(state="mounted")]
         jog, record = "AFC_DOCK_PATH_JOG", "AFC_DOCK_PATH_RECORD"
         assert list(buttons.items()) == [
             ("0.1", (f"{jog} STEP=0.1", "secondary")), ("0.5", (f"{jog} STEP=0.5", "secondary")),
@@ -557,9 +591,8 @@ class TestShowSession:
             ("Undo jog", ("AFC_DOCK_PATH_BACK", "warning")), ("X+", (f"{jog} X=1", "info")),
             ("Y-", (f"{jog} Y=-1", "info")), ("Z+", (f"{jog} Z=1", "info")),
             ("Z-", (f"{jog} Z=-1", "info")),
-            ("Record", (record, "primary")), ("Record slow", (f"{record} F=0.5", "primary")),
+            ("Record", (record, "primary")),
             ("Record + verify", (f"{record} VERIFY=1", "primary")),
-            ("Record slow + verify", (f"{record} F=0.5 VERIFY=1", "primary")),
             ("Remove last point", ("AFC_DOCK_PATH_REMOVE", "warning")),
             ("Cancel", ("AFC_DOCK_PATH_CANCEL", "error"))]
 
@@ -572,7 +605,7 @@ class TestShowSession:
         unit, _, cal = _make(pin=None)
         cal._show_session(cal.session)
         _, text, buttons = _dialog(unit)
-        assert text == ["Jog step: 1 mm", self.HINT, SLOW_HELP]
+        assert text == ["Jog step: 1 mm", self.HINT]
         assert [label for label in buttons if "verify" in label] == []
 
     def test_points_a_notice_and_the_ways_to_finish(self):
@@ -611,7 +644,7 @@ class TestSessionText:
     def test_without_points_or_a_pin_it_explains_the_first_point(self):
         _, _, cal = _make(pin=None)
         assert cal._session_text(cal.session) == ["Jog step: 1 mm",
-                                                  TestShowSession.HINT, SLOW_HELP]
+                                                  TestShowSession.HINT]
 
 
 class TestJogButtons:
@@ -629,13 +662,19 @@ class TestJogButtons:
             [("Y-", "AFC_DOCK_PATH_JOG Y=-5")],
             [("Z+", "AFC_DOCK_PATH_JOG Z=5"), ("Z-", "AFC_DOCK_PATH_JOG Z=-5")]]
 
-    @pytest.mark.parametrize("pin, labels", [
-        (PIN, ["Record", "Record slow", "Record + verify", "Record slow + verify"]),
-        (None, ["Record", "Record slow"])])
-    def test_verify_is_only_offered_with_a_pin(self, pin, labels):
+    @pytest.mark.parametrize("pin, points, buttons", [
+        (PIN, [], [("Record", ""), ("Record + verify", " VERIFY=1")]),
+        (None, [], [("Record", "")]),
+        (PIN, [{"x": 0, "y": 2, "z": 0}],
+         [("Record", ""), ("Record slow", " F=0.5"), ("Record + verify", " VERIFY=1"),
+          ("Record slow + verify", " F=0.5 VERIFY=1")]),
+        (None, [{"x": 0, "y": 2, "z": 0}], [("Record", ""), ("Record slow", " F=0.5")])])
+    def test_verify_needs_a_pin_and_slow_an_earlier_point(self, pin, points, buttons):
         _, _, cal = _make(pin=pin)
+        cal.session.points = points
         rows = cal._jog_buttons(cal.session)
-        assert [label for row in rows[5:-1] for label, _, _ in row] == labels
+        assert [button for row in rows[5:-1] for button in row] == [
+            (label, f"AFC_DOCK_PATH_RECORD{params}", "primary") for label, params in buttons]
 
 
 class TestFinishButtons:
@@ -830,8 +869,8 @@ class TestCmdAFCDockPathRecord:
         _record(cal)
         assert cal.session.marks == [0, 2]
         assert _logs(unit) == [("info", "extruder pickup path point 2: {'x': 0, 'y': 105, "
-                                        "'z': 2}"), ("warning", WARN_DIAGONAL)]
-        assert _dialog(unit)[1][0] == f"WARNING: {WARN_DIAGONAL}"
+                                        "'z': 2}"), ("warning", WARN_NOT_STRAIGHT)]
+        assert _dialog(unit)[1][0] == f"WARNING: {WARN_NOT_STRAIGHT}"
 
 
 class TestCmdAFCDockPathRemove:
@@ -872,6 +911,7 @@ class TestCmdAFCDockPathApply:
         assert unit.active_tool is exts[0]
         assert unit.transform.next_transform.moves == [(START + [7.0], 30.0)]
         assert unit.logger.messages == [
+            ("debug", "Verified tool extruder is mounted"),
             ("info", "extruder params_pickup_path: New: [{'y': 60, 'z': 0}] Old: None (not "
                      "saved)"), ("raw", "// action:prompt_end")]
 
@@ -896,6 +936,31 @@ class TestCmdAFCDockPathApply:
         unit.tool_mounted = False
         cal.cmd_AFC_DOCK_PATH_APPLY(_build_gcmd())
         assert unit.active_tool is exts[0]
+
+    def test_a_jog_past_the_last_point_is_refused_until_undone(self):
+        unit, exts, cal = self._recorded()
+        _jog(cal, Z=1)
+        _raises(cal.cmd_AFC_DOCK_PATH_APPLY, _build_gcmd(),
+                "The toolhead was jogged since the last recorded point. Record this position or "
+                "undo the jogs before applying the path.")
+        assert cal.session is not None
+        assert "params_pickup_path" not in exts[0].params
+        cal.cmd_AFC_DOCK_PATH_BACK(_build_gcmd())
+        cal.cmd_AFC_DOCK_PATH_APPLY(_build_gcmd())
+        assert cal.session is None
+        assert exts[0].params["params_pickup_path"] == [{"y": 60, "z": 0}]
+
+    def test_a_jog_past_the_last_point_is_accepted_once_the_position_is_lost(self):
+        unit, exts, cal = self._recorded()
+        _jog(cal, Z=1)
+        unit.function.is_homed.return_value = False
+        unit.logger.messages.clear()
+        unit.transform.next_transform.moves.clear()
+        cal.cmd_AFC_DOCK_PATH_APPLY(_build_gcmd())
+        assert cal.session is None
+        assert exts[0].params["params_pickup_path"] == [{"y": 60, "z": 0}]
+        assert unit.transform.next_transform.moves == []
+        assert unit.logger.messages[-1] == ("warning", TestLeaveDock.WARNING)
 
     def test_an_unknown_save_raises(self):
         _, _, cal = self._recorded()
@@ -1011,6 +1076,13 @@ class TestCmdAFCDockPathCancel:
         assert unit.logger.messages == [("raw", "// action:prompt_end"),
                                         ("info", self.MESSAGE.format(kind))]
 
+    def test_a_tool_set_by_the_user_is_kept(self):
+        unit, exts, cal = _make("pickup")
+        unit.tool_mounted = True
+        unit.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "extruder1"}))
+        cal.cmd_AFC_DOCK_PATH_CANCEL(_build_gcmd())
+        assert unit.active_tool is exts[1]
+
     def test_without_a_pin_the_user_is_asked_to_set_the_tool(self):
         unit, exts, cal = _make("dropoff", pin=None)
         cal.cmd_AFC_DOCK_PATH_CANCEL(_build_gcmd())
@@ -1062,6 +1134,13 @@ class TestNativeCalibration:
         self._report(unit, exts[0], state)
         cal.cmd_AFC_DOCK_PATH_CANCEL(_build_gcmd())
         assert unit.active_tool is (exts[0] if state == DETECT_PRESENT else None)
+
+    def test_after_a_cancel_another_tool_seen_by_its_pin_stays_active(self):
+        unit, exts, cal = _make_native(DETECT_ABSENT, DETECT_ABSENT)
+        self._start(unit, cal, "pickup")
+        self._report(unit, exts[1], DETECT_PRESENT)
+        cal.cmd_AFC_DOCK_PATH_CANCEL(_build_gcmd())
+        assert unit.active_tool is exts[1]
 
 
 class TestRecordedPathInTheBuiltInGcode:

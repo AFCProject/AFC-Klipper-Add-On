@@ -2835,7 +2835,9 @@ class afc:
 
         :param cur_lane: lane to change into
         :param purge_length: amount of filament to poop, passed through to TOOL_LOAD
-        :param restore_pos: set False to skip restoring the toolhead position after loading
+        :param restore_pos: set False to skip `restore_pos`'s own saved-position restore after
+            loading. A toolchanger's own restore after picking up a tool always runs, since
+            that is needed for the swap itself, not just to resume printing.
         :param new_extruder_temp: temperature to heat the new extruder to before loading
         :param gcmd: command context to run macros through, if any
         """

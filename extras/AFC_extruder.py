@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from extras.filament_switch_sensor import SwitchSensor
     from extras.gcode_macro import PrinterGCodeMacro, TemplateWrapper
 
-try: from extras.AFC_utils import ERROR_STR
+try: from extras.AFC_utils import ERROR_STR, RESTORE_AXES, parse_restore_axes
 except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
 
 try: from extras.AFC_utils import (add_filament_switch, VirtualFilamentSensor,
@@ -480,6 +480,8 @@ class AFCExtruder:
         # Params set in this section, the others follow the toolchanger section
         self.own_params = set(own_params)
 
+        self.t_command_restore_axis: str = self._tool_restore_axes(config, tc_config)
+
         # Text of each gcode template by option name, a loaded template does not keep it
         self.gcode_text: Dict[str, str] = {}
         self.pickup_gcode: TemplateWrapper = self._tool_template(config, tc_config, "pickup_gcode")
@@ -511,6 +513,24 @@ class AFCExtruder:
         """
         default = tc_config.getfloat(option, 0.0) if tc_config is not None else 0.0
         return config.getfloat(option, default)
+
+    def _tool_restore_axes(self, config: ConfigWrapper,
+                           tc_config: Optional[ConfigWrapper]) -> str:
+        """
+        `t_command_restore_axis` from this section, falling back to the toolchanger section, then
+        all axes.
+
+        :param config: This `[AFC_extruder]` config section
+        :param tc_config: `[AFC_Toolchanger]` config section, if any
+        :return str: Upper case axes in X, Y, Z order, empty to restore nothing
+        """
+        option = "t_command_restore_axis"
+        default = tc_config.get(option, RESTORE_AXES) if tc_config is not None else RESTORE_AXES
+        try:
+            return parse_restore_axes(config.get(option, default))
+        except ValueError as e:
+            error_str = f"[{config.get_name()}] {option} {e}"
+            raise error(error_str)
 
     def _tool_template(self, config: ConfigWrapper, tc_config: Optional[ConfigWrapper],
                        option: str) -> TemplateWrapper:
