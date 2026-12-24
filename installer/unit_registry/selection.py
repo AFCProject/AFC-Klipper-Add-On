@@ -26,6 +26,7 @@ class UnitSelection:
     emu_board_type: str = "EBB"
     ace_unit_type: str = "V1"
     atc_tools: int = 1
+    atc_board_type: str = "Hydra"
     buffer_type: str = "Unknown"
     additional_buffer_type: str = "None"
     toolhead_sensor: str = "Ramming"

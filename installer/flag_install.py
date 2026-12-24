@@ -83,12 +83,10 @@ def _apply_unit_flags(state: MenuState, deps: MenuDeps, unit: UnitType) -> None:
     given = [(flag, option) for flag, option in options.items() if flag in answers]
     # set them all before checking, so a lane count meets the board whatever order they came in
     for flag, option in given:
-        if answers[flag] in option.choices:
-            setattr(sel, option.attr, option.cast(answers[flag]))
+        option.store(sel, answers[flag])
     for flag, option in given:
-        allowed = option.choices_for(sel)
-        if answers[flag] not in allowed:
-            _fail(deps, f"--{flag} for {unit.key} must be one of: {', '.join(allowed)}")
+        if not option.allows(sel, answers[flag]):
+            _fail(deps, f"--{flag} for {unit.key} must be {option.allowed_text(sel)}")
 
 
 def _apply_extruder(state: MenuState, deps: MenuDeps) -> None:

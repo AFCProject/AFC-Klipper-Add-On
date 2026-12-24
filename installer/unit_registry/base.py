@@ -12,7 +12,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from installer.platform_core.console import Console, Prompter
 from installer.platform_core.context import Context
-from installer.unit_registry.options import ChoiceOption, UnitOption
+from installer.unit_registry.options import UnitOption, ValueOption
 from installer.unit_registry.selection import UnitSelection
 
 GENERIC_BUFFER_OPTIONS: Tuple[str, ...] = (
@@ -136,16 +136,16 @@ class UnitType(ABC):
         """
         return []
 
-    def flag_options(self) -> Dict[str, ChoiceOption]:
+    def flag_options(self) -> Dict[str, ValueOption]:
         """
         The install options a long command line flag can set, by flag name.
 
-        :return Dict[str, ChoiceOption]: the options that declare a flag
+        :return Dict[str, ValueOption]: the options that declare a flag
         """
         return {
             option.flag: option
             for option in self.install_options()
-            if (isinstance(option, ChoiceOption)
+            if (isinstance(option, ValueOption)
                 and option.flag)
         }
 

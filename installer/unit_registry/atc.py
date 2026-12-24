@@ -3,14 +3,18 @@
 # Copyright (C) 2026 AFCProject
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-"""Generate the ATC hardware file."""
+"""Generate the ATC hardware file and fit the Hydra board file to the tools."""
 from __future__ import annotations
 
 from pathlib import Path
 from string import Template
 from typing import List
 
+from installer.config_editor.blocks import set_key_in_section
+from installer.config_editor.sections import delete_section
+
 TEMPLATE_DIR = Path(__file__).resolve().parent / "atc_templates"
+HYDRA_HOTENDS = 8
 
 
 def _render(name: str, **values: object) -> str:
@@ -50,3 +54,28 @@ def render_atc_config(unit_name: str, num_tools: int) -> str:
             _render("tool", unit_name=unit_name, extruder_name=tool_extruder_name(index))
         )
     return "".join(parts)
+
+
+def hydra_extruder_names(num_tools: int) -> List[str]:
+    """
+    The klipper extruder sections a Hydra board provides, at most one per heater output.
+
+    :param num_tools: number of tools
+    :return List[str]: the extruder section names
+    """
+    return [tool_extruder_name(index) for index in range(min(num_tools, HYDRA_HOTENDS))]
+
+
+def trim_hydra_config(path: Path, num_tools: int) -> None:
+    """
+    Remove the hotends without a tool, since Klipper stops at an unconnected thermistor.
+
+    :param path: copy of `AFC_Hydra.cfg`, edited in place
+    :param num_tools: number of tools
+    """
+    names = hydra_extruder_names(num_tools)
+    for index in range(len(names), HYDRA_HOTENDS):
+        delete_section(path, tool_extruder_name(index))
+        delete_section(path, f"heater_fan he{index + 1}_fan")
+        delete_section(path, f"neopixel th{index + 1}")
+    set_key_in_section(path, "[controller_fan hydra_fan]", "heater", ", ".join(names))

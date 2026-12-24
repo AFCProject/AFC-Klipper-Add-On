@@ -5,6 +5,7 @@ import pytest
 
 from installer.cli import LONG_FLAGS
 from installer.platform_core.context import Context
+from installer.platform_core.errors import InstallerExit
 from installer.unit_registry.base import UnitType
 from installer.unit_registry.options import (
     EMU_BOARD_TYPES,
@@ -14,6 +15,7 @@ from installer.unit_registry.options import (
     EmuBoardOption,
     EmuLaneOption,
     NameOption,
+    NumberOption,
     UnitOption,
 )
 from installer.unit_registry.registry import UNIT_TYPES, unit_for
@@ -157,6 +159,106 @@ class TestEmuBoardOptionActivate:
         assert sel.is_additional_unit is additional
 
 
+class TestNumberOptionValue:
+    def test_it_is_the_current_number_as_text(self) -> None:
+        option = NumberOption("Count", "atc_tools", 2, 12)
+        assert option.value(UnitSelection(atc_tools=7)) == "7"
+
+
+class TestNumberOptionAllows:
+    @pytest.mark.parametrize("answer,expected", [
+        ("", False), ("2", True), ("12", True), ("03", True),
+        ("1", False), ("13", False), ("-3", False), ("3.5", False), ("abc", False),
+        ("\u0663", False),
+    ])
+    def test_only_a_whole_number_in_range(self, answer: str, expected: bool) -> None:
+        option = NumberOption("Count", "atc_tools", 2, 12)
+        assert option.allows(UnitSelection(), answer) is expected
+
+
+class TestNumberOptionStore:
+    @pytest.mark.parametrize("answer,expected", [("12", 12), ("13", 4), ("abc", 4), ("", 4)])
+    def test_only_an_allowed_number_is_stored(self, answer: str, expected: int) -> None:
+        sel = UnitSelection(atc_tools=4)
+        NumberOption("Count", "atc_tools", 2, 12).store(sel, answer)
+        assert sel.atc_tools == expected
+        assert isinstance(sel.atc_tools, int)
+
+
+class TestNumberOptionAllowedText:
+    def test_it_names_the_range(self) -> None:
+        option = NumberOption("Count", "atc_tools", 2, 12)
+        assert option.allowed_text(UnitSelection()) == "a whole number from 2 to 12"
+
+
+class TestNumberOptionFlag:
+    def test_it_has_no_flag_unless_given_one(self) -> None:
+        assert NumberOption("Count", "atc_tools", 2, 12).flag == ""
+        assert NumberOption("Count", "atc_tools", 2, 12, flag="tools").flag == "tools"
+
+
+class TestChoiceOptionStore:
+    @pytest.mark.parametrize("answer,expected", [("2", 2), ("9", 5)])
+    def test_only_one_of_the_choices_is_stored(self, answer: str, expected: int) -> None:
+        sel = UnitSelection(emu_num_lanes=5)
+        ChoiceOption("Lanes", "emu_num_lanes", ("1", "2"), cast=int).store(sel, answer)
+        assert sel.emu_num_lanes == expected
+        assert isinstance(sel.emu_num_lanes, int)
+
+
+class TestChoiceOptionAllows:
+    @pytest.mark.parametrize("board,expected", [("EBB", True), ("EMB_C", False)])
+    def test_it_follows_the_choices_already_made(self, board: str, expected: bool) -> None:
+        option = EmuLaneOption("Lanes", "emu_num_lanes", EMU_LANE_OPTIONS, cast=int)
+        assert option.allows(UnitSelection(emu_board_type=board), "8") is expected
+
+
+class TestChoiceOptionAllowedText:
+    def test_it_lists_the_choices(self) -> None:
+        option = ChoiceOption("Thing", "htlf_board_type", ("a", "b"))
+        assert option.allowed_text(UnitSelection()) == "one of: a, b"
+
+
+class TestNumberOptionActivate:
+    PROMPT = "Enter Count (2-12, press enter to keep 4): "
+
+    def run(self, tmp_path: Path, answers: Sequence[str]):  # type: ignore[no-untyped-def]
+        sel = UnitSelection(atc_tools=4)
+        console, prompter = RecordingConsole(), ScriptedPrompter(answers)
+        message = NumberOption("Count", "atc_tools", 2, 12).activate(
+            make_ctx(tmp_path), console, prompter, sel  # type: ignore[arg-type]
+        )
+        return sel, console, prompter, message
+
+    def test_the_typed_number_is_stored(self, tmp_path: Path) -> None:
+        sel, console, prompter, message = self.run(tmp_path, [" 10 "])
+        assert sel.atc_tools == 10
+        assert isinstance(sel.atc_tools, int)
+        assert message == "Count: 10"
+        assert prompter.prompts == [self.PROMPT]
+        assert console.messages == []
+
+    def test_an_empty_answer_keeps_the_current_number(self, tmp_path: Path) -> None:
+        sel, console, prompter, message = self.run(tmp_path, [""])
+        assert sel.atc_tools == 4
+        assert message == "Count: 4"
+        assert prompter.prompts == [self.PROMPT]
+        assert console.messages == []
+
+    def test_a_rejected_answer_is_explained_and_asked_again(self, tmp_path: Path) -> None:
+        sel, console, prompter, message = self.run(tmp_path, ["13", "abc", "5"])
+        assert sel.atc_tools == 5
+        assert message == "Count: 5"
+        assert prompter.prompts == [self.PROMPT] * 3
+        assert console.messages == [
+            ("WARNING", "Invalid input. Enter a whole number from 2 to 12.")] * 2
+
+    def test_end_of_input_stops_the_installer(self, tmp_path: Path) -> None:
+        with pytest.raises(InstallerExit) as stopped:
+            self.run(tmp_path, [])
+        assert stopped.value.code == 1
+
+
 class TestNameOption:
     def test_the_first_unit_prompt(self, tmp_path: Path) -> None:
         sel = UnitSelection(installation_type="HTLF")
@@ -236,7 +338,7 @@ class PlainUnit(UnitType):
 
 FLAG_ATTRS = {
     "BoxTurtle_4Lane": {}, "BoxTurtle_8Lane": {}, "OpenAMS": {}, "ViViD": {}, "CFS": {},
-    "ATC": {},
+    "ATC": {"tools": "atc_tools", "board": "atc_board_type"},
     "NightOwl": {"board": "nightowl_board_type"},
     "HTLF": {"board": "htlf_board_type"},
     "Claymore": {"board": "claymore_board_type"},
