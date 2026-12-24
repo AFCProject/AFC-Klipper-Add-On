@@ -24,6 +24,10 @@ import inspect
 import json
 import logging
 import logging.handlers
+import queue
+import struct
+import threading
+import time
 import weakref
 from dataclasses import dataclass, field
 from typing import (Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple,
@@ -32,11 +36,14 @@ from typing import (Any, Callable, Dict, Iterable, Iterator, List, Mapping, Name
 import pytest
 from gcode import CommandError
 
+from afc_lib.unit.ace.v1 import (
+    ACEConnection, ACESerialError, ACETimeoutError, MAX_PAYLOAD_SIZE, REQUEST_TIMEOUT,
+)
+import afc_lib.unit.ace.v1.discovery as afc_ace_discovery_module
+from afc_lib.unit.ace.v2 import ACE2Connection
 from extras.AFC import afc as _AFC
-import extras.AFC_ACE as afc_ace_module
-from extras.AFC_ACE import (MAX_PAYLOAD_SIZE, REQUEST_TIMEOUT, ACEConnection, ACESerialError,
-                            ACETimeoutError, afcACE)
-from extras.AFC_ACE2 import ACE2Connection, afcACE2
+from extras.AFC_ACE import afcACE
+from extras.AFC_ACE2 import afcACE2
 # Uncomment below once RFID and spoolman creation support is added
 # from extras.AFC_ACE2_rfid import AFC_ACE2_RFID, Ace2Link, _Ace2RegLink
 from extras.AFC_lane import AFCLane, AFCLaneState
@@ -2613,6 +2620,381 @@ def make_ace_connection(*, ace2: bool = False, printer: Optional[AcePrinter] = N
     return conn
 
 
+def ace_p2_connection(**kwargs: Any) -> ACEConnection:
+    """
+    A real V1 ACEConnection on /dev/ttyACM0, on a new printer's reactor and
+    logger (conn._logger.messages), connected to a FakeSerial unless told not.
+
+    :param kwargs: make_ace_connection keywords
+    :return ACEConnection: the connection
+    """
+    return make_ace_connection(printer=make_ace_printer(), **kwargs)
+
+
+def ace_p2_payloads(conn: ACEConnection) -> List[bytes]:
+    """
+    The JSON payloads conn has written, each frame's header, length, CRC and
+    footer stripped.
+
+    :param conn: a connection on a FakeSerial
+    :return list: one payload per frame, in write order
+    """
+    return [frame[4:-3] for frame in conn._serial.frames]
+
+
+def ace_p2_answer(conn: ACEConnection, serial: FakeSerial, *responses: Dict[str, Any]) -> None:
+    """
+    Make the unit behind serial answer each request conn sends and waits on,
+    with the next response (the last repeats), its id filled in. A write with
+    no request pending (an async send) is not answered.
+
+    :param conn: connection whose pending requests are answered
+    :param serial: the connection's fake port
+    :param responses: response dicts without their id; none answers nothing
+    """
+    script = list(responses)
+
+    def on_write(frame: bytes) -> None:
+        """
+        :param frame: the frame written, unused
+        """
+        if not conn._pending or not script:
+            return
+        response = dict(script.pop(0) if len(script) > 1 else script[0])
+        response["id"] = max(conn._pending)
+        conn._handle_response(response)
+    serial.on_write = on_write
+
+
+class AceP2SerialPort:
+    """
+    The pyserial module, for sys.modules["serial"]: Serial(...) records the
+    port, then opens a FakeSerial whose unit answers conn's requests with the
+    given responses (see ace_p2_answer), or raises open_error.
+    """
+
+    def __init__(self, *responses: Dict[str, Any],
+                 open_error: Optional[BaseException] = None) -> None:
+        """
+        :param responses: answers to the requests sent once open
+        :param open_error: raised by Serial() when set
+        """
+        self.conn: Optional[ACEConnection] = None
+        self.responses = responses
+        self.open_error = open_error
+        self.opened: List[str] = []
+        self.ports: List[FakeSerial] = []
+
+    def Serial(self, port: str, baudrate: int, timeout: float,
+               write_timeout: float) -> FakeSerial:
+        """
+        :param port: tty path
+        :param baudrate: baud rate
+        :param timeout: read timeout
+        :param write_timeout: write timeout
+        :return FakeSerial: the opened port
+        """
+        self.opened.append(port)
+        if self.open_error is not None:
+            raise self.open_error
+        serial = FakeSerial()
+        if self.conn is not None:
+            ace_p2_answer(self.conn, serial, *self.responses)
+        self.ports.append(serial)
+        return serial
+
+
+class AceP2ThreadedCompletion:
+    """A reactor completion whose wait keeps the reactor turning until done."""
+
+    def __init__(self, reactor: "AceP2ThreadedReactor") -> None:
+        """
+        :param reactor: reactor that turns while this is waited on
+        """
+        self._reactor = reactor
+        self._done = False
+        self._result: Any = None
+        self.completed_on: Optional[int] = None
+
+    def complete(self, result: Any) -> None:
+        """
+        :param result: value wait() returns; the completing thread is recorded
+        """
+        self.completed_on = threading.get_ident()
+        self._result = result
+        self._done = True
+
+    def wait(self, waketime: Optional[float] = None, waketime_result: Any = None) -> Any:
+        """
+        :param waketime: deadline on the monotonic clock
+        :param waketime_result: value returned on timeout
+        :return Any: the completed result or waketime_result
+        """
+        self._reactor.run_until(lambda: self._done, waketime)
+        return self._result if self._done else waketime_result
+
+
+class AceP2ThreadedReactor:
+    """
+    Reactor with Klipper's async-callback contract: a callback posted from a
+    worker thread runs on the reactor thread, and a completion wait keeps the
+    reactor turning (counted in .ticks, on_tick runs each turn) until it
+    completes or its deadline passes. Timers are only recorded.
+    """
+    NEVER = 9999999999999999.0
+
+    def __init__(self) -> None:
+        """
+        Start with nothing posted.
+        """
+        self._posted: "queue.Queue[Callable[[float], Any]]" = queue.Queue()
+        self.ticks = 0
+        self.on_tick: Optional[Callable[[], None]] = None
+        self.completions: List[AceP2ThreadedCompletion] = []
+        self.timers: List[Tuple[Callable[[float], float], float]] = []
+
+    def monotonic(self) -> float:
+        """
+        :return float: the wall monotonic clock
+        """
+        return time.monotonic()
+
+    def register_async_callback(self, callback: Callable[[float], Any],
+                                waketime: Optional[float] = None) -> None:
+        """
+        :param callback: run on the reactor thread
+        :param waketime: ignored
+        """
+        self._posted.put(callback)
+
+    def completion(self) -> AceP2ThreadedCompletion:
+        """
+        :return AceP2ThreadedCompletion: a new completion
+        """
+        completion = AceP2ThreadedCompletion(self)
+        self.completions.append(completion)
+        return completion
+
+    def register_fd(self, fd: int, callback: Callable[[float], None]) -> Tuple[str, int]:
+        """
+        :param fd: file descriptor
+        :param callback: read handler
+        :return tuple: the handle
+        """
+        return ("fd", fd)
+
+    def unregister_fd(self, handle: Any) -> None:
+        """
+        :param handle: handle from register_fd
+        """
+
+    def register_timer(self, callback: Callable[[float], float],
+                       waketime: float) -> Tuple[Callable[[float], float], float]:
+        """
+        :param callback: timer function
+        :param waketime: first due time
+        :return tuple: the handle
+        """
+        self.timers.append((callback, waketime))
+        return self.timers[-1]
+
+    def run_until(self, done: Callable[[], bool], waketime: Optional[float]) -> None:
+        """
+        Turn the reactor until done() or the deadline.
+
+        :param done: stop condition
+        :param waketime: deadline, None for none
+        """
+        while not done():
+            if waketime is not None and self.monotonic() >= waketime:
+                return
+            self.ticks += 1
+            if self.on_tick is not None:
+                self.on_tick()
+            try:
+                callback = self._posted.get(timeout=0.01)
+            except queue.Empty:
+                continue
+            callback(self.monotonic())
+
+
+Ace2Field = Tuple[int, Union[int, str, bytes]]
+
+
+class Ace2Wire:
+    """
+    The ACE 2 Pro wire protocol written out from its description rather than
+    read from afc_lib.unit.ace.v2: frame flags, opcodes, a base-128 varint,
+    protobuf fields, and whole frames with their CRC-16 (reflected 0x8408,
+    init 0xFFFF), computed byte-wise instead of the module's bit loop.
+    """
+    REQUEST = 0x00
+    RESPONSE = 0x80
+    DISCOVER_DEVICE = 0
+    GET_STATUS = 6
+    GET_INFO = 7
+    FEED_OR_ROLLBACK = 8
+    STOP_FEED_OR_ROLLBACK = 9
+    UPDATE_SPEED = 10
+    DRYING = 11
+    SET_DRY_TEMP = 12
+    GET_FILAMENT_INFO = 13
+    SET_RFID_ENABLE = 14
+    GET_MATERIAL_INFO = 16
+    SET_MATERIAL_NAME = 18
+    SET_FEED_CHECK = 19
+    GET_TEMP = 64
+    FILAMENT_IDENTIFY = 68
+    SET_FAN = 71
+    GET_SENSOR_STATE = 73
+    GET_FEED_INFO = 76
+    MFRC522_REG_READ = 0x50
+    MFRC522_REG_WRITE = 0x51
+    MFRC522_READER_POWER = 0x52
+
+    @staticmethod
+    def varint(value: int) -> bytes:
+        """
+        :param value: non-negative integer
+        :return bytes: its base-128 varint, low group first
+        """
+        out = bytearray()
+        while value >= 0x80:
+            out.append(0x80 | (value & 0x7F))
+            value >>= 7
+        out.append(value)
+        return bytes(out)
+
+    @classmethod
+    def message(cls, *fields: Ace2Field) -> bytes:
+        """
+        Encode protobuf fields in order: an int as a varint (wire type 0), a
+        str (UTF-8) or bytes value length-delimited (wire type 2).
+
+        :param fields: (field number, value) pairs
+        :return bytes: the message
+        """
+        out = b""
+        for num, value in fields:
+            if isinstance(value, int):
+                out += cls.varint(num << 3) + cls.varint(value)
+            else:
+                data = value.encode("utf-8") if isinstance(value, str) else value
+                out += cls.varint((num << 3) | 2) + cls.varint(len(data)) + data
+        return out
+
+    @staticmethod
+    def fixed32(num: int, value: float) -> bytes:
+        """
+        :param num: field number
+        :param value: the float
+        :return bytes: a 32-bit float field (wire type 5)
+        """
+        return bytes([(num << 3) | 5]) + struct.pack("<f", value)
+
+    @staticmethod
+    def fixed64(num: int, value: float) -> bytes:
+        """
+        :param num: field number
+        :param value: the double
+        :return bytes: a 64-bit double field (wire type 1)
+        """
+        return bytes([(num << 3) | 1]) + struct.pack("<d", value)
+
+    @staticmethod
+    def crc(data: bytes) -> int:
+        """
+        :param data: flags through payload of a frame
+        :return int: the frame CRC (0x6F91 for b"123456789")
+        """
+        crc = 0xFFFF
+        for byte in data:
+            x = (byte ^ crc) & 0xFF
+            x = (x ^ (x << 4)) & 0xFF
+            crc = (((x << 8) | (crc >> 8)) ^ (x >> 4) ^ (x << 3)) & 0xFFFF
+        return crc
+
+    @classmethod
+    def frame(cls, seq: int, cmd: int, payload: bytes = b"", flags: int = REQUEST) -> bytes:
+        """
+        :param seq: 16-bit sequence id
+        :param cmd: opcode
+        :param payload: protobuf payload
+        :param flags: REQUEST or RESPONSE
+        :return bytes: FF AA, flags, seq LE, cmd, length, payload, CRC LE, FE
+        """
+        inner = bytes([flags, seq & 0xFF, seq >> 8, cmd, len(payload)]) + payload
+        crc = cls.crc(inner)
+        return b"\xff\xaa" + inner + bytes([crc & 0xFF, crc >> 8, 0xFE])
+
+    @classmethod
+    def reply(cls, seq: int, cmd: int, payload: bytes = b"") -> bytes:
+        """
+        :param seq: 16-bit sequence id the unit echoes
+        :param cmd: opcode
+        :param payload: protobuf payload
+        :return bytes: a response frame
+        """
+        return cls.frame(seq, cmd, payload, flags=cls.RESPONSE)
+
+
+def ace2_status_slot(index: int, status: str = "empty", slot_status: str = "unknown",
+                     rfid: int = 0) -> Dict[str, Any]:
+    """
+    One slot of a V1-shaped ACE 2 status, written out for expected values.
+
+    :param index: 0-based slot
+    :param status: "ready" (filament present) or "empty"
+    :param slot_status: the slot's motor state name
+    :param rfid: 2 when the filament was identified, else 0
+    :return dict: the slot entry
+    """
+    return {"index": index, "status": status, "slot_status": slot_status, "sku": "",
+            "type": "", "rfid": rfid, "brand": "", "color": [0, 0, 0]}
+
+
+def ace2_link(next_id: int = 0, **kwargs: Any) -> Tuple[AcePrinter, ACE2Connection]:
+    """
+    A real ACE2Connection on a new printer: connected on a FakeSerial (no
+    heartbeat), logging to printer.logger, its clock at 100s.
+
+    :param next_id: next request id
+    :param kwargs: other make_ace_connection keywords (serial, reconnect_enabled)
+    :return tuple: (the printer, the connection)
+    """
+    printer = AcePrinter()
+    return printer, make_ace_connection(ace2=True, printer=printer, next_id=next_id, **kwargs)
+
+
+def ace2_link_answers(conn: ACE2Connection, **response: Any) -> None:
+    """
+    Answer each frame the connection writes as the unit would: the response,
+    carrying the request's wire id, goes through the real _handle_response.
+
+    :param conn: the connection
+    :param response: the response's fields other than its id
+    """
+    def answer(frame: bytes) -> None:
+        """
+        :param frame: the request frame just written
+        """
+        conn._handle_response({"id": frame[3] | (frame[4] << 8), **response})
+
+    conn._serial.on_write = answer
+
+
+def ace2_jam_message(lane: str, what: str) -> str:
+    """
+    :param lane: the jammed lane
+    :param what: the jam described in words
+    :return str: the pause message for a jam on unit Ace2_1
+    """
+    return (f"ACE2 Ace2_1 lane {lane}: {what}. The unit's filament encoder reports the "
+            "spool is not moving with the motor, likely a jam or tangle at the unit. "
+            "Clear the snag, then resume. Run AFC_ACE_STUCK_SPOOL_DETECTION ENABLE=0 to "
+            "disable this check.")
+
+
 class AceConnectionRouter:
     """
     printer.connections: routes the real afcACE._make_connection to scripted
@@ -3228,8 +3610,9 @@ def reset_ace_globals() -> None:
     removed and closed, propagate and level restored; with a handler left,
     every later _deferred_ace_connect logs to the earlier test's file), the
     serial-log queue listener of every unit on a printer these builders made
-    (stopped and taken off atexit), and AFC_ACE._ACE_CLAIMED_PORTS (cleared in
-    place, so AFC_ACE2's reference sees it). temperature_ace's sensor-factory
+    (stopped and taken off atexit), and afc_lib.unit.ace.v1.discovery._ACE_CLAIMED_PORTS,
+    cleared in place so the V2 discovery module's reference sees it too. temperature_ace's
+    sensor-factory
     registration is tracked per-heaters-object now, not a module flag, so it
     needs no reset here -- each test's own fresh heaters starts unmarked.
     """
@@ -3249,7 +3632,7 @@ def reset_ace_globals() -> None:
         handler.close()
     logger.propagate = True
     logger.setLevel(logging.NOTSET)
-    afc_ace_module._ACE_CLAIMED_PORTS.clear()
+    afc_ace_discovery_module._ACE_CLAIMED_PORTS.clear()
 
 
 @pytest.fixture
