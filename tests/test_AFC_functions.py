@@ -146,6 +146,22 @@ class TestConfigRewrite:
             tmp_path, "[AFC_Toolchanger Tools]\nparams_pickup_path: [12345] # path\n")
         assert text == "[AFC_Toolchanger Tools]\nparams_pickup_path: [1]     # path\n"
 
+    def test_an_option_that_only_starts_with_the_name_is_kept(self, tmp_path):
+        before = "[AFC_Toolchanger Tools]\nparams_pickup_path_speed: 5\n"
+        _, text = self._rewrite(tmp_path, f"{before}params_pickup_path: 1\n")
+        assert text == f"{before}params_pickup_path: [1] \n"
+
+    @pytest.mark.parametrize("delimiter", [":", " :", "=", " = "])
+    def test_every_delimiter_is_recognized(self, tmp_path, delimiter):
+        _, text = self._rewrite(tmp_path,
+                                f"[AFC_Toolchanger Tools]\nparams_pickup_path{delimiter}1\n")
+        assert text == "[AFC_Toolchanger Tools]\nparams_pickup_path: [1] \n"
+
+    def test_the_option_of_another_section_is_kept(self, tmp_path):
+        before = "[other]\nparams_pickup_path: 5\n[AFC_Toolchanger Tools]\n"
+        _, text = self._rewrite(tmp_path, f"{before}params_pickup_path: 1\n")
+        assert text == f"{before}params_pickup_path: [1] \n"
+
     def test_a_missing_option_goes_to_the_auto_vars_file(self, tmp_path):
         original = "[AFC_Toolchanger Tools]\nbackend: atc\n"
         func, text = self._rewrite(tmp_path, original)

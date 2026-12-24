@@ -617,7 +617,7 @@ class AfcToolchanger(afcUnit):
         if tool:
             if tool.tc_lane is not None:
                 # Homing would move the toolhead inside the dock
-                if self._refuse_during_calibration(gcmd):
+                if self.refuse_during_calibration(gcmd):
                     error_str = f"Tool change to {tool_key} failed"
                     raise gcmd.error(error_str)
                 # A custom swap macro always runs, so only the native swap can be a no-op
@@ -658,7 +658,7 @@ class AfcToolchanger(afcUnit):
         ```
         """
         # Homing would move the toolhead inside the dock
-        if self._refuse_during_calibration(gcmd):
+        if self.refuse_during_calibration(gcmd):
             error_str = "Unselecting the tool failed"
             raise gcmd.error(error_str)
         current_extruder = self.afc.function.get_current_extruder_obj()
@@ -719,7 +719,7 @@ class AfcToolchanger(afcUnit):
             current_extruder.status = State.IDLE
 
 
-    def _refuse_during_calibration(self, gcmd: AFCGcmd) -> bool:
+    def refuse_during_calibration(self, gcmd: AFCGcmd) -> bool:
         """
         Reports an error while a dock path calibration has the toolhead in a dock.
 
@@ -765,7 +765,7 @@ class AfcToolchanger(afcUnit):
         self.afc.function.log_toolhead_pos("Before toolswap: ")
         self.afc.afcDeltaTime.log_with_time("Performing tool swap")
 
-        if self._refuse_during_calibration(gcmd):
+        if self.refuse_during_calibration(gcmd):
             success = False
         elif lane.extruder_obj.custom_tool_swap:
             self._custom_swap(lane, gcmd)
@@ -1248,6 +1248,15 @@ class AfcToolchanger(afcUnit):
             and tool is not None
             and not self._sees_tool(tool)):
             error_str = f"{tool.name} is not mounted, the detection pin does not see it"
+            raise gcmd.error(error_str)
+        # Tools of an ATC have no pin of their own, so its shared pin never conflicts
+        others = [other.name for other in self._unit_tools()
+                  if other is not tool
+                  and other.detect_state == DETECT_PRESENT]
+        if (tool is not None
+            and others):
+            error_str = (f"Can't set {tool.name} as mounted, the detection pins also see "
+                         f"{', '.join(others)}")
             raise gcmd.error(error_str)
         if tool is None:
             self._adopt_tool(None)

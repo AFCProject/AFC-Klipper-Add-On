@@ -247,9 +247,11 @@ before you start.
 | `Cancel` | Drops the points and leaves the toolhead where it is. With detection the active tool follows the pins |
 
 Jogs run at 10 mm/s and log the new position in the console. The dialog does not refresh on a jog,
-only when the detection pin changes, and when you change the step or the points. Tool changes are
-refused while a calibration is running, also with `custom_tool_swap` or `custom_unselect`. If the
-dialog was closed, run `AFC_CALIBRATE_DOCK_PATH` again to get it back. From the console,
+only when the detection pin changes, and when you change the step or the points. Tool changes and
+loading or unloading a lane are refused while a calibration is running, also with
+`custom_tool_swap` or `custom_unselect`. If a print is started, only `Cancel` and
+`Remove last point` work until it is done. If the dialog was closed, run
+`AFC_CALIBRATE_DOCK_PATH` again to get it back. From the console,
 `AFC_DOCK_PATH_JOG X=<mm> Y=<mm> Z=<mm>` moves by any distance up to 50 mm, and
 `AFC_DOCK_PATH_RECORD F=<factor>` records a point with another speed factor.
 

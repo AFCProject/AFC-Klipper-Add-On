@@ -176,11 +176,12 @@ class AFCDockPathSession:
         target = self.trail[-1]
         if not self.marks:
             start_y = self.trail[0][1]
-            for x, y, z in self.trail:
-                if (abs(y - start_y) > POSITION_TOLERANCE
+            # A jog along Y has to start and end at the X and Z of the point
+            for (x, y, z), (_, next_y, _) in zip(self.trail, self.trail[1:]):
+                if (max(abs(y - start_y), abs(next_y - start_y)) > POSITION_TOLERANCE
                     and not _same_position([x, z], [target[0], target[2]])):
-                    return ("X or Z was jogged after Y. A tool change goes to the X and Z of the "
-                            "first point in front of the dock and then moves in along Y.")
+                    return ("X or Z was jogged with or after Y. A tool change goes to the X and Z "
+                            "of the first point in front of the dock and then moves in along Y.")
             return None
         jogs = self.trail[self.marks[-1]:]
         if all(_on_line(jogs[0], target, position) for position in jogs):
@@ -266,15 +267,27 @@ class AFCDockPathCalibration:
             raise gcmd.error(error_str)
         return self.session
 
+    def _require_no_print(self, gcmd: GCodeCommand) -> None:
+        """
+        Raises when a print was started since the calibration began, it now moves the toolhead.
+
+        :param gcmd: command the error is raised through
+        """
+        if self.unit.function.in_print():
+            error_str = ("A print was started during the dock path calibration. Run "
+                         "AFC_DOCK_PATH_CANCEL, or apply the recorded points after the print.")
+            raise gcmd.error(error_str)
+
     def _require_position(self, gcmd: GCodeCommand) -> AFCDockPathSession:
         """
-        Running calibration, raises when the toolhead was homed or moved by something else.
-        Jogging from an unknown place could run the toolhead into the dock.
+        Running calibration, raises during a print or when the toolhead was homed or moved by
+        something else. Jogging from an unknown place could run the toolhead into the dock.
 
         :param gcmd: command the error is raised through
         :return AFCDockPathSession: The running calibration
         """
         session = self._require_session(gcmd)
+        self._require_no_print(gcmd)
         if not self._is_at(session.trail[-1]):
             error_str = ("The toolhead was moved or lost its position during the dock path "
                          "calibration. Apply the recorded points or run AFC_DOCK_PATH_CANCEL.")
@@ -692,6 +705,7 @@ class AFCDockPathCalibration:
         ```
         """
         session = self._require_session(gcmd)
+        self._require_no_print(gcmd)
         tool = session.tool
         option = session.option
         save = gcmd.get("SAVE", SAVE_NONE).lower()

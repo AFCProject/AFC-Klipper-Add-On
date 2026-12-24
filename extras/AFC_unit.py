@@ -276,6 +276,15 @@ class afcUnit:
         :param saved_name: Name of the tool saved as mounted, None if none was saved
         """
 
+    def refuse_during_calibration(self, gcmd: AFCGcmd) -> bool:
+        """
+        Reports an error while a calibration of the unit has the toolhead in a dock.
+
+        :param gcmd: command context the error is reported through
+        :return bool: True if the toolhead must not be moved, never without docks
+        """
+        return False
+
     def handle_moonraker_connect(self):
         """
         Registers macros commands after moonrakers connection has been established so that endpoint can be queried successfully

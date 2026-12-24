@@ -336,6 +336,8 @@ class afcFunction:
         sectionfound = False
         # Creating regex pattern based off rawsection
         pattern = re.compile("^\\[\\s*{}\\s*\\]".format(rawsection))
+        # The delimiter keeps options that only start with the same name from matching
+        key_pattern = re.compile(rf"{re.escape(rawkey)}\s*[:=]")
         for filename in os.listdir(self.afc.cfgloc):
             file_path = os.path.join(self.afc.cfgloc, filename)
             if os.path.isfile(file_path) and filename.endswith(".cfg"):
@@ -357,7 +359,8 @@ class afcFunction:
                         if sectionfound and line.startswith("["): sectionfound = False
 
                         if re.match(pattern, line) is not None: sectionfound = True
-                        if sectionfound == True and line.startswith(rawkey):
+                        if (sectionfound
+                            and key_pattern.match(line)):
                             comments = ""
                             comment_index = 0
                             try:

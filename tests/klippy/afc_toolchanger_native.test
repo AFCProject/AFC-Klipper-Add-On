@@ -79,3 +79,11 @@ AFC_DOCK_PATH_APPLY SAVE=none
 ASSERT TEST="{ printer.toolhead.position.y == 50.0 }"
 ASSERT TEST="{ printer.toolhead.position.z == 36.0 }"
 ASSERT TEST="{ printer['AFC_Toolchanger Tools'].tool == 'extruder' }"
+
+# Tool changes follow the recorded paths, each ends at the last point of its path
+AFC_UNSELECT_TOOL RESTORE_AXIS=
+ASSERT TEST="{ printer.toolhead.position.y == 14.0 }"
+ASSERT TEST="{ printer.toolhead.position.z == 18.0 }"
+AFC_SELECT_TOOL TOOL=extruder RESTORE_AXIS=
+ASSERT TEST="{ printer.toolhead.position.y == 12.0 }"
+ASSERT TEST="{ printer.toolhead.position.z == 36.0 }"

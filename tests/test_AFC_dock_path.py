@@ -31,11 +31,13 @@ from tests.test_AFC_Toolchanger import (_build_gcmd, _make_native_tool,
 PARK = {"params_park_x": 100.0, "params_park_y": 10.0, "params_park_z": 300.0}
 SHARED = {"params_safe_y": 120.0, "params_fast_speed": 30000, "params_path_speed": 1800}
 START = [100.0, 120.0, 300.0]
-WARN_FIRST = ("X or Z was jogged after Y. A tool change goes to the X and Z of the first point in "
-              "front of the dock and then moves in along Y.")
+WARN_FIRST = ("X or Z was jogged with or after Y. A tool change goes to the X and Z of the first "
+              "point in front of the dock and then moves in along Y.")
 WARN_NOT_STRAIGHT = ("The jogs since the last point were not in one straight line. A tool change "
                      "moves straight to this point, record a point at every corner to avoid that.")
 
+PRINT_STARTED = ("A print was started during the dock path calibration. Run AFC_DOCK_PATH_CANCEL, "
+                 "or apply the recorded points after the print.")
 
 SLOW_HELP = ("Record slow: tool changes move to this point at 0.5 times params_path_speed. Use it "
              "where the tool latches or releases.")
@@ -266,6 +268,14 @@ class TestAFCDockPathSessionReplayWarning:
         trail = [[100.0, 50.0, 300.0], last]
         assert self._session(trail).replay_warning() == WARN_FIRST
 
+    @pytest.mark.parametrize("target", [[105.0, 115.0, 300.0], [100.0, 115.0, 295.0]])
+    def test_a_diagonal_jog_to_the_first_point_warns(self, target):
+        assert self._session([target]).replay_warning() == WARN_FIRST
+
+    def test_a_diagonal_jog_back_to_the_starting_y_warns(self):
+        trail = [[100.0, 115.0, 300.0], [105.0, 120.0, 300.0]]
+        assert self._session(trail).replay_warning() == WARN_FIRST
+
     def test_one_diagonal_jog_after_a_point_is_replayed_as_jogged(self):
         trail = [[100.0, 12.0, 300.0], [100.0, 10.0, 288.0]]
         assert self._session(trail, [1]).replay_warning() is None
@@ -351,6 +361,17 @@ class TestRequireSession:
                 "start one with AFC_CALIBRATE_DOCK_PATH")
 
 
+class TestRequireNoPrint:
+    def test_nothing_is_raised_without_a_print(self):
+        _, _, cal = _make()
+        assert cal._require_no_print(_build_gcmd()) is None
+
+    def test_a_print_raises(self):
+        unit, _, cal = _make()
+        unit.function.in_print.return_value = True
+        _raises(cal._require_no_print, _build_gcmd(), PRINT_STARTED)
+
+
 class TestRequirePosition:
     MESSAGE = ("The toolhead was moved or lost its position during the dock path calibration. "
                "Apply the recorded points or run AFC_DOCK_PATH_CANCEL.")
@@ -369,6 +390,11 @@ class TestRequirePosition:
         unit, _, cal = _make()
         unit.transform.next_transform.position[1] -= 5
         _raises(cal._require_position, _build_gcmd(), self.MESSAGE)
+
+    def test_raises_during_a_print_at_the_same_position(self):
+        unit, _, cal = _make()
+        unit.function.in_print.return_value = True
+        _raises(cal._require_position, _build_gcmd(), PRINT_STARTED)
 
 
 class TestCheckTool:
@@ -785,8 +811,24 @@ class TestCmdAFCDockPathJog:
         _raises(cal.cmd_AFC_DOCK_PATH_JOG, _build_gcmd({"Z": 40}), "out of range")
         assert cal.session.trail == [START]
 
+    def test_does_not_move_during_a_print(self):
+        unit, _, cal = _make()
+        unit.function.in_print.return_value = True
+        _raises(cal.cmd_AFC_DOCK_PATH_JOG, _build_gcmd({"Y": -5}), PRINT_STARTED)
+        assert unit.transform.next_transform.moves == []
+        assert cal.session.trail == [START]
+
 
 class TestCmdAFCDockPathBack:
+    def test_does_not_move_during_a_print(self):
+        unit, _, cal = _make()
+        _jog(cal, Y=-5)
+        unit.transform.next_transform.moves.clear()
+        unit.function.in_print.return_value = True
+        _raises(cal.cmd_AFC_DOCK_PATH_BACK, _build_gcmd(), PRINT_STARTED)
+        assert unit.transform.next_transform.moves == []
+        assert len(cal.session.trail) == 2
+
     def test_moves_back_the_way_it_came(self):
         unit, _, cal = _make()
         _jog(cal, Y=-5)
@@ -962,6 +1004,14 @@ class TestCmdAFCDockPathApply:
         assert unit.transform.next_transform.moves == []
         assert unit.logger.messages[-1] == ("warning", TestLeaveDock.WARNING)
 
+    def test_a_print_refuses_and_keeps_the_calibration_running(self):
+        unit, exts, cal = self._recorded()
+        unit.function.in_print.return_value = True
+        _raises(cal.cmd_AFC_DOCK_PATH_APPLY, _build_gcmd(), PRINT_STARTED)
+        assert cal.session is not None
+        assert "params_pickup_path" not in exts[0].params
+        assert unit.transform.next_transform.moves == []
+
     def test_an_unknown_save_raises(self):
         _, _, cal = self._recorded()
         _raises(cal.cmd_AFC_DOCK_PATH_APPLY, _build_gcmd({"SAVE": "yes"}),
@@ -1075,6 +1125,12 @@ class TestCmdAFCDockPathCancel:
         assert unit.transform.next_transform.moves == []
         assert unit.logger.messages == [("raw", "// action:prompt_end"),
                                         ("info", self.MESSAGE.format(kind))]
+
+    def test_works_during_a_print(self):
+        unit, _, cal = _make()
+        unit.function.in_print.return_value = True
+        cal.cmd_AFC_DOCK_PATH_CANCEL(_build_gcmd())
+        assert cal.session is None
 
     def test_a_tool_set_by_the_user_is_kept(self):
         unit, exts, cal = _make("pickup")

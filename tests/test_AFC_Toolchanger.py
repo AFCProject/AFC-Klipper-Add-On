@@ -807,7 +807,7 @@ class TestCmdAFCUnselectTool:
 class TestRefuseDuringCalibration:
     def test_without_a_calibration_nothing_is_refused(self):
         tool = _make_toolchanger()
-        assert tool._refuse_during_calibration(_build_gcmd()) is False
+        assert tool.refuse_during_calibration(_build_gcmd()) is False
         tool.afc.error.AFC_error.assert_not_called()
 
     @pytest.mark.parametrize("printing", [True, False])
@@ -816,7 +816,7 @@ class TestRefuseDuringCalibration:
         tool.function.in_print.return_value = printing
         tool.dock_path.session = MagicMock()
         gcmd = _build_gcmd()
-        assert tool._refuse_during_calibration(gcmd) is True
+        assert tool.refuse_during_calibration(gcmd) is True
         tool.afc.error.AFC_error.assert_called_once_with(
             "my_tc: a dock path calibration is running. Apply it or run AFC_DOCK_PATH_CANCEL "
             "before changing tools.", pause=printing, gcmd=gcmd)
@@ -2198,6 +2198,14 @@ class TestCmdAFCSetActiveTool:
             tool.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "extruder"}))
         assert str(exc.value) == "e0 is not mounted, the detection pin does not see it"
         assert tool.active_tool is None
+
+    def test_a_tool_is_refused_when_other_pins_see_one_too(self):
+        tool, _ = self._setup(DETECT_PRESENT, DETECT_PRESENT, DETECT_ABSENT, DETECT_PRESENT)
+        with pytest.raises(Exception) as exc:
+            tool.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "extruder"}))
+        assert str(exc.value) == ("Can't set e0 as mounted, the detection pins also see e1, e3")
+        assert tool.active_tool is None
+        tool.afc.run_script.assert_not_called()
 
     def test_none_is_refused_when_any_pin_sees_a_tool(self):
         tool, exts = self._setup(DETECT_ABSENT, DETECT_PRESENT)
