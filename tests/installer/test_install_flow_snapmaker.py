@@ -58,11 +58,7 @@ class TestSnapmakerInstallBehavior:
             InstallOptions(selection=UnitSelection()), euid=0, oem_dir=oem,
         )
         assert (oem / ".debug").is_file()
-        python = str(ctx.klipper_venv / "python")
-        package_dir = str(ctx.afc_path / "lib")
-        assert runner.calls == [
-            [python, "-m", "pip", "install", "--disable-pip-version-check", "-e", package_dir]
-        ]
+        assert runner.calls == []
 
     def test_a_normal_install_never_touches_the_oem_directory(self, tmp_path: Path) -> None:
         home = sandbox(tmp_path, Scenario())

@@ -56,22 +56,7 @@ class TestInstallAfcLib:
 
         assert exc.value.code == 3
 
-    def test_escalates_with_su_on_snapmaker_when_not_root(
-        self, printer_tree: PrinterTree
-    ) -> None:
-        ctx = make_ctx(printer_tree)
-        ctx.is_snapmaker = True
-        runner = FakeCommandRunner()
-        console = RecordingConsole()
-
-        install_afc_lib(ctx, console, runner, euid=1000)
-
-        python = str(ctx.klipper_venv / "python")
-        package_dir = str(ctx.afc_path / "lib")
-        command = (f"{python} -m pip install --disable-pip-version-check -e {package_dir}")
-        assert runner.calls == [["su", "root", "-c", command]]
-
-    def test_does_not_escalate_on_snapmaker_when_already_root(
+    def test_skips_install_on_snapmaker_without_force(
         self, printer_tree: PrinterTree
     ) -> None:
         ctx = make_ctx(printer_tree)
@@ -81,11 +66,33 @@ class TestInstallAfcLib:
 
         install_afc_lib(ctx, console, runner, euid=0)
 
-        python = str(ctx.klipper_venv / "python")
-        package_dir = str(ctx.afc_path / "lib")
-        assert runner.calls == [
-            [python, "-m", "pip", "install", "--disable-pip-version-check", "-e", package_dir]
+        assert runner.calls == []
+
+    def test_prints_a_skip_message_on_snapmaker_without_force(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        ctx.is_snapmaker = True
+        runner = FakeCommandRunner()
+        console = RecordingConsole()
+
+        install_afc_lib(ctx, console, runner, euid=0)
+
+        assert console.messages == [
+            ("INFO", "Skipping afc_lib install on Snapmaker; pass -u to install/update it.")
         ]
+
+    def test_skips_install_on_snapmaker_without_force_even_when_not_root(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        ctx.is_snapmaker = True
+        runner = FakeCommandRunner()
+        console = RecordingConsole()
+
+        install_afc_lib(ctx, console, runner, euid=1000)
+
+        assert runner.calls == []
 
     def test_does_not_escalate_off_snapmaker_even_when_not_root(
         self, printer_tree: PrinterTree
@@ -149,22 +156,6 @@ class TestInstallAfcLib:
     ) -> None:
         ctx = make_ctx(printer_tree)
         ctx.force_pip_upgrade = True
-        runner = FakeCommandRunner()
-        console = RecordingConsole()
-
-        install_afc_lib(ctx, console, runner, euid=0)
-
-        python = str(ctx.klipper_venv / "python")
-        package_dir = str(ctx.afc_path / "lib")
-        assert runner.calls == [
-            [python, "-m", "pip", "install", "--disable-pip-version-check", "-e", package_dir]
-        ]
-
-    def test_does_not_upgrade_pip_on_snapmaker_when_not_forced(
-        self, printer_tree: PrinterTree
-    ) -> None:
-        ctx = make_ctx(printer_tree)
-        ctx.is_snapmaker = True
         runner = FakeCommandRunner()
         console = RecordingConsole()
 

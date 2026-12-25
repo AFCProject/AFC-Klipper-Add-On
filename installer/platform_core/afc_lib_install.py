@@ -64,14 +64,20 @@ def install_afc_lib(
     Klipper as root but AFC is normally installed as `lava`, whose pip falls back
     to a user-site install that root can't see, so a non-root install there
     escalates with `su` to land the package in the real site-packages instead.
-    `ctx.force_pip_upgrade`, set by the `-u` flag, upgrades pip first on Snapmaker,
-    for systems whose shipped pip is too broken to build `afc_lib` on its own.
+    On Snapmaker this whole step, pip upgrade included, only runs when
+    `ctx.force_pip_upgrade` is set by the `-u` flag: the U1's shipped pip is old
+    enough that an unconditional `pip install -e` can hang or fail, so it is
+    opt-in there instead of running on every install.
 
     :param ctx: installer context
     :param console: where the progress message goes
     :param runner: command runner
     :param euid: effective user id, defaults to the current process's (Snapmaker only)
     """
+    if ctx.is_snapmaker and not ctx.force_pip_upgrade:
+        console.print_msg(
+            "INFO", "Skipping afc_lib install on Snapmaker; pass -u to install/update it.")
+        return
     console.print_msg("INFO", "Installing afc_lib into the Klipper venv...")
     python = ctx.klipper_venv / "python"
     package_dir = ctx.afc_path / "lib"
