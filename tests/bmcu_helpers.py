@@ -462,6 +462,10 @@ class BmcuWire:
         self._pullback_polls = 0
         # Buffer readings the next GET_STATUS replies report on the pulled-back channel.
         self.pullback_buffer: List[int] = []
+        # Motor PWM readings the next GET_STATUS replies report on the pulled-back channel.
+        self.pullback_pwm: List[int] = []
+        # Metres the pulled-back channel's odometer moves back by on the next GET_STATUS replies.
+        self.pullback_travel: List[float] = []
         # Hooks a test may set: called with the op dict when an operation starts.
         self.on_op_start: Optional[Callable[[Dict[str, Any]], None]] = None
 
@@ -638,6 +642,10 @@ class BmcuWire:
         self.event_counter += 1
         if self.pullback_buffer:
             self.buffer_pct[channel] = self.pullback_buffer.pop(0)
+        if self.pullback_pwm:
+            self.pwm[channel] = self.pullback_pwm.pop(0)
+        if self.pullback_travel:
+            self.meters[channel] -= self.pullback_travel.pop(0)
         if self.pullback is None:
             return
         self._pullback_polls += 1

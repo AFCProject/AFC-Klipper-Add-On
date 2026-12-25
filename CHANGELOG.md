@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12-24-2026]
+### Fixed
+- BMCU: the pull of a strand out of a Snapmaker U1 head moved the extruder before the BMCU's
+  motor turned, so the BMCU then pulled alone and the unload failed on its buffer. The
+  extruder's move is now queued when the BMCU's motor is driven.
+- BMCU: a pull-back no longer fails the moment its buffer reaches a stop. The buffer has to
+  stay there for two seconds, so a tip that snags briefly in a bend or connector is pulled on.
+
 ## [12-13-2026]
 ### Fixed
 - Updating Snapmaker purge logic to break purge lengths into smaller segements to not exceede extruders max_extrude_only_distance value.
