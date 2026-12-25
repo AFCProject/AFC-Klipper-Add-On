@@ -6893,25 +6893,28 @@ class TestAfcACEAceLoadInner:
 
     def test_smart_load_retry_gets_the_approach_stages_speed_not_feed_speed(self):
         unit, lane = self._staged(load_approach_length=150, load_approach_speed=25)
-        AceP1Wire(unit)
+        # Sensor triggers on the 3rd feed_filament call: the real smart_load_retry's
+        # own resend, not the fast stage or the approach stage's lost command.
+        wire = self._wire(unit, lane, sensor_on=3)
+        original_mover = unit._ace.replies["feed_filament"][0]
+        attempts = {"n": 0}
 
-        def fake_attempt(slot: int, dist: float, speed: float, cur_lane: Any) -> Tuple[bool, bool]:
-            """Fast stage succeeds; only the slow approach stage fails."""
-            return False, speed != 25
-        unit._ace_feed_attempt = fake_attempt
-
-        calls: List[Tuple[Any, ...]] = []
-
-        def fake_retry(cur_lane: Any, slot: int, feed_dist: float, speed: float) -> bool:
-            calls.append((feed_dist, speed))
-            lane.extruder_obj.tool_start_state = True
-            return True
-        unit._smart_load_retry = fake_retry
+        def feed_reply(params: Dict[str, Any]) -> Any:
+            """The approach stage's command is lost; every other call is real."""
+            attempts["n"] += 1
+            if attempts["n"] == 2:
+                raise ACETimeoutError("lost")
+            return original_mover(params)
+        unit._ace.set_reply("feed_filament", feed_reply)
 
         gcmd = make_gcmd()
         assert unit._ace_load_inner(lane, lane.extruder_obj, gcmd=gcmd) is True
 
-        assert calls == [(3900.0, 25.0)]
+        # Fast stage, the approach stage's lost command, the real retry (the
+        # full 3900mm feed_dist at the approach stage's 25mm/s, not feed_speed),
+        # then the push into the extruder gears.
+        assert wire.moves() == [self._feed(3750.0, 80.0), self._feed(150.0, 25.0),
+                                self._feed(3900.0, 25.0), self.PUSH]
         assert unit.afc.error.handle_lane_failure.calls == []
 
     def test_pulse_exception_is_swallowed_and_retried(self):
@@ -10219,19 +10222,34 @@ class TestAfcACEFeedAttempt:
         assert waited == [((3, 100.0, 25.0, None), {"command_timed_out": False})]
         assert unit.printer.logger.messages == []
 
-    def test_lost_feed_reply_falls_back_to_the_slot_status(self):
+    def test_lost_ack_with_observed_movement_still_succeeds(self):
         unit = ace_p2_unit("lane1")
-        unit._ace.set_reply("feed_filament", ACETimeoutError("no reply"))
-        waited: List[Tuple[Any, ...]] = []
-        unit._wait_for_ace_ready = lambda: True
-        unit._wait_for_feed_complete = (
-            lambda *args, **kwargs: waited.append((args, kwargs)) or True)
+        wire = AceP2Wire(unit)
         lane = unit.lanes["lane1"]
 
+        def timed_out_but_moved(params: Dict[str, Any]) -> Any:
+            """The move reaches the unit and starts, but its ACK is lost."""
+            wire._moving = True
+            raise ACETimeoutError("no reply")
+        unit._ace.set_reply("feed_filament", timed_out_but_moved)
+
         assert unit._ace_feed_attempt(3, 60.0, 50.0, lane) == (False, True)
-        assert waited == [((3, 60.0, 50.0, lane), {"command_timed_out": True})]
         assert unit.printer.logger.messages == [
             ("warning", "no reply, checking lane1 before retrying")]
+
+    def test_lost_ack_without_observed_movement_fails(self):
+        unit = ace_p2_unit("lane1")
+        AceP2Wire(unit)
+        unit._ace.set_reply("feed_filament", ACETimeoutError("no reply"))
+        lane = unit.lanes["lane1"]
+
+        # 60mm at 50mm/s is a short move (1.2s <= 2.0s), but the lost ACK must
+        # still block the short-move "assume it already finished" shortcut.
+        assert unit._ace_feed_attempt(3, 60.0, 50.0, lane) == (False, False)
+        assert unit.printer.logger.messages == [
+            ("warning", "no reply, checking lane1 before retrying"),
+            ("debug", "ACE wait: slot 3 never reported motion after feed/unwind command, "
+                      "motor may not have started")]
 
 
 class TestAfcACEStopFeedAtSensor:

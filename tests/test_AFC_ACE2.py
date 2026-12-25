@@ -1841,13 +1841,23 @@ class TestACE2ConnectionBusPump:
         conn._bus_queue.append((1, b"cmd", None))
         conn._bus_pump()
         timer = conn._bus_timer
+        first_deadline = timer.waketime
         conn._handle_response({"id": 1, "result": {}})
+        # The bus is idle now and the timer is stale, past its old deadline.
+        printer.reactor.now = first_deadline + 5.0
         conn._bus_queue.append((2, b"cmd2", None))
+        conn._bus_queue.append((3, b"cmd3", None))
 
         conn._bus_pump()
 
+        # Reused, not re-registered, but rearmed to the new send's deadline
+        # and the waiting request actually sent, not just left queued.
         assert conn._bus_timer is timer
         assert len(printer.reactor.timers) == 1
+        assert timer.waketime == conn._bus_deadline
+        assert timer.waketime > first_deadline
+        assert conn._serial.frames == [b"cmd", b"cmd2"]
+        assert list(conn._bus_queue) == [(3, b"cmd3", None)]
 
     def test_write_failure_for_a_pending_command_is_recorded_without_logging(self):
         printer, conn = ace2_link(serial=FakeSerial(write_error=OSError("cable")))
