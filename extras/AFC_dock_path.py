@@ -424,10 +424,12 @@ class AFCDockPathCalibration:
         session.tool_seen = self._tool_seen()
         lines = [f"WARNING: {notice}"] if notice else []
         lines.extend(self._session_text(session))
+        groups = self._jog_buttons(session)
+        if session.points:
+            groups.append(self._save_buttons(session))
         AFCprompt(None, self.logger).create_custom_p(f"{session.tool.name} {session.kind} path",
                                                      "\n".join(lines), None, False,
-                                                     self._jog_buttons(session),
-                                                     self._finish_buttons(session))
+                                                     groups, self._finish_buttons(session))
 
     def _session_text(self, session: AFCDockPathSession) -> List[str]:
         """
@@ -489,20 +491,29 @@ class AFCDockPathCalibration:
         groups.append([("Remove last point", "AFC_DOCK_PATH_REMOVE", "warning")])
         return groups
 
+    def _save_buttons(self, session: AFCDockPathSession) -> List[PromptButton]:
+        """
+        Buttons to save the recorded path. They are too wide for the footer, which does not wrap.
+
+        :param session: Running calibration
+        :return List[PromptButton]: Row of buttons
+        """
+        row = []
+        if session.option not in session.tool.own_params:
+            row.append(("Save for all tools", f"AFC_DOCK_PATH_APPLY SAVE={SAVE_ALL}", "primary"))
+        row.append((f"Save for {session.tool.name}", f"AFC_DOCK_PATH_APPLY SAVE={SAVE_TOOL}",
+                    "primary"))
+        return row
+
     def _finish_buttons(self, session: AFCDockPathSession) -> List[PromptButton]:
         """
-        Buttons to save, try or cancel the calibration. Only `Cancel` is there without points.
+        Buttons to try or cancel the calibration. Only `Cancel` is there without points.
 
         :param session: Running calibration
         :return List[PromptButton]: Footer buttons
         """
         footer = []
         if session.points:
-            if session.option not in session.tool.own_params:
-                footer.append(("Save for all tools", f"AFC_DOCK_PATH_APPLY SAVE={SAVE_ALL}",
-                               "primary"))
-            footer.append((f"Save for {session.tool.name}",
-                           f"AFC_DOCK_PATH_APPLY SAVE={SAVE_TOOL}", "primary"))
             footer.append(("Try unsaved", f"AFC_DOCK_PATH_APPLY SAVE={SAVE_NONE}", "secondary"))
         footer.append(("Cancel", "AFC_DOCK_PATH_CANCEL", "error"))
         return footer

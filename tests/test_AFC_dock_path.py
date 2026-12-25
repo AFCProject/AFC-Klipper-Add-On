@@ -648,6 +648,19 @@ class TestShowSession:
             ("Try unsaved", ("AFC_DOCK_PATH_APPLY SAVE=none", "secondary")),
             ("Cancel", ("AFC_DOCK_PATH_CANCEL", "error"))]
 
+    def test_the_save_buttons_are_a_row_above_the_footer(self):
+        unit, _, cal = _make()
+        cal.session.points = [{"x": 0, "y": 2, "z": -12}]
+        cal._show_session(cal.session)
+        assert [msg for _, msg in unit.logger.messages][-7:] == [
+            "// action:prompt_button_group_start",
+            "// action:prompt_button Save for all tools|AFC_DOCK_PATH_APPLY SAVE=all|primary",
+            "// action:prompt_button Save for extruder|AFC_DOCK_PATH_APPLY SAVE=tool|primary",
+            "// action:prompt_button_group_end",
+            "// action:prompt_footer_button Try unsaved|AFC_DOCK_PATH_APPLY SAVE=none|secondary",
+            "// action:prompt_footer_button Cancel|AFC_DOCK_PATH_CANCEL|error",
+            "// action:prompt_show"]
+
     def test_a_tool_with_its_own_path_can_only_save_for_itself(self):
         unit, exts, cal = _make()
         exts[0].own_params.add("params_pickup_path")
@@ -703,17 +716,25 @@ class TestJogButtons:
             (label, f"AFC_DOCK_PATH_RECORD{params}", "primary") for label, params in buttons]
 
 
-class TestFinishButtons:
-    @pytest.mark.parametrize("points, own, labels", [
-        ([], False, ["Cancel"]),
-        ([{"x": 0, "y": 2, "z": 0}], False,
-         ["Save for all tools", "Save for extruder", "Try unsaved", "Cancel"]),
-        ([{"x": 0, "y": 2, "z": 0}], True, ["Save for extruder", "Try unsaved", "Cancel"])])
-    def test_what_can_be_done_with_the_points(self, points, own, labels):
+class TestSaveButtons:
+    @pytest.mark.parametrize("own, buttons", [
+        (set(), [("Save for all tools", "AFC_DOCK_PATH_APPLY SAVE=all", "primary"),
+                 ("Save for extruder", "AFC_DOCK_PATH_APPLY SAVE=tool", "primary")]),
+        ({"params_pickup_path"}, [("Save for extruder", "AFC_DOCK_PATH_APPLY SAVE=tool",
+                                   "primary")])])
+    def test_a_tool_with_its_own_path_can_not_save_for_all(self, own, buttons):
         _, exts, cal = _make()
+        exts[0].own_params.update(own)
+        assert cal._save_buttons(cal.session) == buttons
+
+
+class TestFinishButtons:
+    @pytest.mark.parametrize("points, labels", [
+        ([], ["Cancel"]),
+        ([{"x": 0, "y": 2, "z": 0}], ["Try unsaved", "Cancel"])])
+    def test_the_path_can_only_be_tried_with_points(self, points, labels):
+        _, _, cal = _make()
         cal.session.points = points
-        if own:
-            exts[0].own_params.add("params_pickup_path")
         assert [label for label, _, _ in cal._finish_buttons(cal.session)] == labels
 
 
