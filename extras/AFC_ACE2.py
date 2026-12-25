@@ -1030,9 +1030,15 @@ class ACE2Connection(ACEConnection):
         """
         Free the bus when the awaited reply is in, route it, then send the next frame.
 
+        A stale reply can land on a reused wire id with the right id but the
+        wrong opcode, see `_response_matches_pending`. The bus must stay held for
+        that case too, or the request actually on the wire is abandoned.
+
         :param response: the decoded response
         """
-        if response.get("id") == self._bus_request_id:
+        response_id = response.get("id")
+        if (response_id == self._bus_request_id
+            and self._response_matches_pending(response_id, response)):
             self._bus_request_id = None
         super()._handle_response(response)
         self._bus_pump()

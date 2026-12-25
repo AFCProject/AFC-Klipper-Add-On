@@ -6880,7 +6880,7 @@ class TestAfcACEAceLoadInner:
         AceP1Wire(unit)
         unit._wait_for_feed_complete = Recorder(result=False)
 
-        def fake_retry(cur_lane: Any, slot: int, feed_dist: float) -> bool:
+        def fake_retry(cur_lane: Any, slot: int, feed_dist: float, speed: float) -> bool:
             """Recovers on retry, as a real smart_load_retry that found the sensor."""
             lane.extruder_obj.tool_start_state = True
             return True
@@ -6889,6 +6889,29 @@ class TestAfcACEAceLoadInner:
         gcmd = make_gcmd()
         assert unit._ace_load_inner(lane, lane.extruder_obj, gcmd=gcmd) is True
 
+        assert unit.afc.error.handle_lane_failure.calls == []
+
+    def test_smart_load_retry_gets_the_approach_stages_speed_not_feed_speed(self):
+        unit, lane = self._staged(load_approach_length=150, load_approach_speed=25)
+        AceP1Wire(unit)
+
+        def fake_attempt(slot: int, dist: float, speed: float, cur_lane: Any) -> Tuple[bool, bool]:
+            """Fast stage succeeds; only the slow approach stage fails."""
+            return False, speed != 25
+        unit._ace_feed_attempt = fake_attempt
+
+        calls: List[Tuple[Any, ...]] = []
+
+        def fake_retry(cur_lane: Any, slot: int, feed_dist: float, speed: float) -> bool:
+            calls.append((feed_dist, speed))
+            lane.extruder_obj.tool_start_state = True
+            return True
+        unit._smart_load_retry = fake_retry
+
+        gcmd = make_gcmd()
+        assert unit._ace_load_inner(lane, lane.extruder_obj, gcmd=gcmd) is True
+
+        assert calls == [(3900.0, 25.0)]
         assert unit.afc.error.handle_lane_failure.calls == []
 
     def test_pulse_exception_is_swallowed_and_retried(self):
@@ -10185,10 +10208,15 @@ class TestAfcACEFeedAttempt:
     def test_feed_without_error_returns_not_errored_and_success(self):
         unit = ace_p2_unit()
         AceP2Wire(unit)
+        waited: List[Tuple[Any, ...]] = []
+        real_wait = unit._wait_for_feed_complete
+        unit._wait_for_feed_complete = (
+            lambda *args, **kwargs: waited.append((args, kwargs)) or real_wait(*args, **kwargs))
 
         errored, success = unit._ace_feed_attempt(3, 100.0, 25.0, None)
 
         assert (errored, success) == (False, True)
+        assert waited == [((3, 100.0, 25.0, None), {"command_timed_out": False})]
         assert unit.printer.logger.messages == []
 
     def test_lost_feed_reply_falls_back_to_the_slot_status(self):
@@ -10196,11 +10224,12 @@ class TestAfcACEFeedAttempt:
         unit._ace.set_reply("feed_filament", ACETimeoutError("no reply"))
         waited: List[Tuple[Any, ...]] = []
         unit._wait_for_ace_ready = lambda: True
-        unit._wait_for_feed_complete = lambda *args: waited.append(args) or True
+        unit._wait_for_feed_complete = (
+            lambda *args, **kwargs: waited.append((args, kwargs)) or True)
         lane = unit.lanes["lane1"]
 
         assert unit._ace_feed_attempt(3, 60.0, 50.0, lane) == (False, True)
-        assert waited == [(3, 60.0, 50.0, lane)]
+        assert waited == [((3, 60.0, 50.0, lane), {"command_timed_out": True})]
         assert unit.printer.logger.messages == [
             ("warning", "no reply, checking lane1 before retrying")]
 
@@ -10344,6 +10373,15 @@ class TestAfcACEWaitForFeedComplete:
         assert unit.printer.logger.messages == [
             ("debug", "ACE wait: slot 0 short move (1mm) completed before motion was "
                       "observed, treating as done")]
+
+    def test_short_move_after_a_timed_out_command_is_a_no_start(self):
+        unit = ace_p2_unit(values={"feed_departure_timeout": 0.5})
+        unit._ace.set_reply("get_status", self.IDLE)
+
+        assert unit._wait_for_feed_complete(0, 1.0, 100.0, command_timed_out=True) is False
+        assert unit.printer.logger.messages == [
+            ("debug", "ACE wait: slot 0 never reported motion after feed/unwind command, "
+                      "motor may not have started")]
 
     def test_short_move_in_error_is_a_no_start(self):
         unit = ace_p2_unit(values={"feed_departure_timeout": 0.5})
@@ -10532,7 +10570,7 @@ class TestAfcACESmartLoadRetry:
         wire = AceP2Wire(unit)
         unit._ace = None
 
-        assert unit._smart_load_retry(lane, 0, 100.0) is False
+        assert unit._smart_load_retry(lane, 0, 100.0, 100.0) is False
         assert wire.moves() == []
         assert unit.printer.logger.messages == []
 
@@ -10545,7 +10583,7 @@ class TestAfcACESmartLoadRetry:
             lane.extruder_obj.tool_start_state = True
         wire = AceP2Wire(unit, on_move=reach_sensor)
 
-        assert unit._smart_load_retry(lane, 0, 100.0) is True
+        assert unit._smart_load_retry(lane, 0, 100.0, 100.0) is True
         assert wire.moves() == [("feed_filament", {"index": 0, "length": 100.0,
                                                    "speed": 100.0})]
         assert unit.printer.logger.messages == [
@@ -10556,7 +10594,7 @@ class TestAfcACESmartLoadRetry:
         unit = ace_p2_unit("lane1")
         wire = AceP2Wire(unit)
 
-        assert unit._smart_load_retry(unit.lanes["lane1"], 0, 100.0, max_retries=2) is False
+        assert unit._smart_load_retry(unit.lanes["lane1"], 0, 100.0, 100.0, max_retries=2) is False
         assert wire.moves() == [("feed_filament", {"index": 0, "length": 100.0,
                                                    "speed": 100.0})] * 2
         assert unit.printer.logger.messages == [
@@ -10575,7 +10613,7 @@ class TestAfcACESmartLoadRetry:
             lane.extruder_obj.tool_start_state = True
         wire = AceP2Wire(unit, on_move=move)
 
-        assert unit._smart_load_retry(lane, 0, 80.0) is True
+        assert unit._smart_load_retry(lane, 0, 80.0, 100.0) is True
         assert len(wire.moves()) == 2
         assert unit.printer.logger.messages == [
             ("info", "Feed retry 1/3 for lane1 (80mm)"),
@@ -13370,6 +13408,27 @@ class TestACEConnectionHandleResponse:
         assert callback.calls == []
         assert conn._unsolicited_timestamps == []
         assert conn._logger.messages == []
+
+    def test_completed_request_is_popped_from_pending_immediately(self):
+        conn = ace_p2_connection()
+        completion = conn._reactor.completion()
+        conn._pending[7] = completion
+
+        conn._handle_response({"id": 7, "result": 1})
+
+        # Popped here, not left for the waiter's own cleanup in send_command,
+        # so a disconnect before that waiter resumes can't re-complete this id.
+        assert 7 not in conn._pending
+
+    def test_disconnect_after_completion_does_not_overwrite_the_result(self):
+        conn = ace_p2_connection()
+        completion = conn._reactor.completion()
+        conn._pending[7] = completion
+
+        conn._handle_response({"id": 7, "result": 1})
+        conn.disconnect()
+
+        assert completion.result == {"id": 7, "result": 1}
 
     def test_async_id_not_counted_unsolicited(self):
         conn = ace_p2_connection()

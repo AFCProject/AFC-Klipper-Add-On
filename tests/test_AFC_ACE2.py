@@ -1946,6 +1946,25 @@ class TestACE2ConnectionHandleResponse:
         assert conn._bus_request_id == 5
         assert conn._serial.frames == []
 
+    def test_matching_id_with_mismatched_opcode_leaves_the_bus_busy(self):
+        # A stale reply from a reused wire id: the id matches but the opcode
+        # doesn't, so the base handler (_response_matches_pending) will drop
+        # it. The bus must stay held for the request actually on the wire.
+        printer, conn = ace2_link()
+        completion = printer.reactor.completion()
+        conn._pending[5] = completion
+        conn._pending_cmd[5] = 6
+        conn._bus_request_id = 5
+        conn._bus_deadline = printer.reactor.now + 10
+        conn._bus_queue.append((6, b"next", None))
+
+        conn._handle_response({"id": 5, "_cmd": 8, "result": {}})
+
+        assert conn._bus_request_id == 5
+        assert conn._serial.frames == []
+        assert completion.done is False
+        assert printer.logger.messages == [("debug", "ACE dropping mismatched reply for id=5")]
+
 
 class TestACE2ConnectionDisconnect:
     def test_drops_waiting_requests(self):
