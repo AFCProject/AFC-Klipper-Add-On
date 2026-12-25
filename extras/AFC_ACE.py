@@ -2518,7 +2518,9 @@ class afcACE(afcUnit):
                           cur_lane: AFCLane) -> Tuple[bool, bool]:
         """
         Run one feed_filament + wait_for_feed_complete attempt for
-        _ace_load_inner.
+        _ace_load_inner. A timed-out feed_filament is not fatal on its own, since
+        the slot status wait_for_feed_complete checks can still tell whether the
+        filament actually moved.
 
         :param slot: 0-based ACE slot index.
         :param dist: Feed distance in mm for this attempt.
@@ -2530,8 +2532,17 @@ class afcACE(afcUnit):
         if self._ace is None:
             return False, False
         self._wait_for_ace_ready()
-        self._ace.feed_filament(slot, dist, speed)
-        success = self._wait_for_feed_complete(slot, dist, speed, cur_lane)
+        command_timed_out = False
+        try:
+            self._ace.feed_filament(slot, dist, speed)
+        except ACETimeoutError as e:
+            # The command or its reply got lost. The slot status and the toolhead
+            # sensor tell whether the filament moved, and the caller's retries
+            # cover the case where it did not.
+            self.logger.warning(f"{e}, checking {cur_lane.name} before retrying")
+            command_timed_out = True
+        success = self._wait_for_feed_complete(slot, dist, speed, cur_lane,
+                                               command_timed_out=command_timed_out)
         # The unit's encoder saw the filament stop moving; the retries in
         # _ace_load_inner still run, but a failure is then reported as a
         # stall, not a bowden length problem.
@@ -2645,7 +2656,7 @@ class afcACE(afcUnit):
                 if cur_lane.get_toolhead_pre_sensor_state():
                     self.logger.info("Feed error but sensor triggered, continuing")
                 else:
-                    success = self._smart_load_retry(cur_lane, slot, feed_dist)
+                    success = self._smart_load_retry(cur_lane, slot, feed_dist, speed)
                     stalled = stalled or self._last_move_error == "feed_error"
                     if not success:
                         afc.error.handle_lane_failure(cur_lane,
@@ -4712,7 +4723,8 @@ class afcACE(afcUnit):
                 self._note_move_error(seen, slot_index)
 
     def _wait_for_feed_complete(self, slot_index: int, length_mm: float, speed_mm_s: float,
-                                lane: Optional[AFCLane] = None, poll_interval: float = 0.5) -> bool:
+                                lane: Optional[AFCLane] = None, poll_interval: float = 0.5,
+                                command_timed_out: bool = False) -> bool:
         """
         Wait for ACE feed/unwind movement to complete by polling slot status.
 
@@ -4722,6 +4734,9 @@ class afcACE(afcUnit):
         :param lane: Optional lane; if its toolhead sensor triggers the wait
             returns early as successful.
         :param poll_interval: Status poll interval in seconds.
+        :param command_timed_out: True when the feed/unwind command's own ACK was
+            lost, so an idle status with no observed motion means the command
+            never reached the unit, not that a short move already finished.
         :return bool: True if the slot started then returned to ready/empty (or
             the lane sensor triggered); False on no-start or timeout.
         """
@@ -4758,8 +4773,11 @@ class afcACE(afcUnit):
         if not motor_started:
             # A short move can start and finish between polls, so treat it as done
             # if the unit is now idle and no poll during the move saw an error;
-            # longer moves are no-starts.
-            if expected <= 2.0:
+            # longer moves are no-starts. Skipped when the command's own ACK was
+            # lost, since an idle read then can't tell a finished short move from
+            # a command that never reached the unit at all.
+            if (expected <= 2.0
+                and not command_timed_out):
                 try:
                     st = self._ace.get_status(timeout=2.0)
                     self._record_move_errors(st, slot_index, move_start)
@@ -4825,7 +4843,7 @@ class afcACE(afcUnit):
         return (self._wait_for_feed_complete(slot_index, length_mm, self.retract_speed)
                 and self._last_move_error is None)
 
-    def _smart_load_retry(self, cur_lane: AFCLane, slot: int, feed_dist: float,
+    def _smart_load_retry(self, cur_lane: AFCLane, slot: int, feed_dist: float, speed: float,
                           max_retries: int = 3) -> bool:
         """
         Resend the full feed command when the initial feed stalls or times out.
@@ -4833,6 +4851,8 @@ class afcACE(afcUnit):
         :param cur_lane: Lane being loaded.
         :param slot: 0-based ACE slot index.
         :param feed_dist: Feed distance in mm to resend each attempt.
+        :param speed: Feed speed in mm/s to resend each attempt, matching the
+            stage whose attempt failed.
         :param max_retries: Maximum number of feed retries.
         :return bool: True once the toolhead sensor triggers, else False.
         """
@@ -4843,8 +4863,8 @@ class afcACE(afcUnit):
                              f"({feed_dist:.0f}mm)")
             try:
                 self._wait_for_ace_ready()
-                self._ace.feed_filament(slot, feed_dist, self.feed_speed)
-                self._wait_for_feed_complete(slot, feed_dist, self.feed_speed, cur_lane)
+                self._ace.feed_filament(slot, feed_dist, speed)
+                self._wait_for_feed_complete(slot, feed_dist, speed, cur_lane)
                 if cur_lane.get_toolhead_pre_sensor_state():
                     return True
             except Exception:
@@ -6218,6 +6238,10 @@ class ACEConnection:
                 # rather than complete the request with the wrong data.
                 self._logger.debug(f"ACE dropping mismatched reply for id={response_id}")
                 return
+            # Popped now, not left for the waiter's own cleanup in send_command,
+            # so a disconnect triggered before that waiter resumes can't
+            # re-complete this id and clobber the response just delivered.
+            self._pending.pop(response_id, None)
             try:
                 completion.complete(response)
             except Exception:

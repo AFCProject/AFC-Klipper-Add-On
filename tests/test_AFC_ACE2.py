@@ -1690,6 +1690,313 @@ class TestResolveAce2Port:
             ("info", "ACE2 autodetect: /dev/ttyACM9 -> uid (22, 33, 44)")]
 
 
+class TestACE2ConnectionInit:
+    def test_sets_up_bus_state_on_top_of_the_base_connection(self):
+        printer, conn = ace2_link()
+
+        assert (list(conn._bus_queue), list(conn._bus_polls)) == ([], [])
+        assert conn._bus_request_id is None
+        assert conn._bus_deadline == 0.0
+        assert conn._bus_timer is None
+        assert conn._bus_write_errors == {}
+        # The base ACEConnection.__init__ ran too.
+        assert conn._reactor is printer.reactor
+        assert conn._pending == {}
+
+
+class TestACE2ConnectionBusSubmit:
+    def test_default_queues_to_the_command_queue(self):
+        printer, conn = ace2_link()
+        conn._bus_request_id = 1
+        conn._bus_deadline = printer.reactor.now + 10
+
+        conn._bus_submit(2, b"cmd")
+
+        assert list(conn._bus_queue) == [(2, b"cmd", None)]
+        assert list(conn._bus_polls) == []
+
+    def test_poll_queues_to_the_poll_queue(self):
+        printer, conn = ace2_link()
+        conn._bus_request_id = 1
+        conn._bus_deadline = printer.reactor.now + 10
+
+        conn._bus_submit(2, b"poll", poll=True)
+
+        assert list(conn._bus_polls) == [(2, b"poll", None)]
+        assert list(conn._bus_queue) == []
+
+    def test_log_msg_is_kept_with_the_queued_frame(self):
+        printer, conn = ace2_link()
+        conn._bus_request_id = 1
+        conn._bus_deadline = printer.reactor.now + 10
+
+        conn._bus_submit(2, b"cmd", log_msg="hello")
+
+        assert list(conn._bus_queue) == [(2, b"cmd", "hello")]
+
+    def test_pumps_immediately_when_the_bus_is_free(self):
+        printer, conn = ace2_link()
+
+        conn._bus_submit(0, b"cmd")
+
+        assert conn._serial.frames == [b"cmd"]
+        assert list(conn._bus_queue) == []
+
+
+class TestACE2ConnectionBusPump:
+    def test_not_connected_does_nothing(self):
+        printer, conn = ace2_link()
+        conn._connected = False
+        conn._bus_queue.append((1, b"cmd", None))
+
+        conn._bus_pump()
+
+        assert conn._serial.frames == []
+
+    def test_no_serial_does_nothing(self):
+        printer, conn = ace2_link()
+        conn._serial = None
+        conn._bus_queue.append((1, b"cmd", None))
+
+        conn._bus_pump()
+        # Nothing written and no AttributeError on a None serial: both prove
+        # the guard returned before reaching self._serial.write.
+
+    def test_busy_before_the_deadline_waits(self):
+        printer, conn = ace2_link()
+        conn._bus_request_id = 1
+        conn._bus_deadline = printer.reactor.now + 10
+        conn._bus_queue.append((2, b"cmd", None))
+
+        conn._bus_pump()
+
+        assert conn._serial.frames == []
+        assert conn._bus_request_id == 1
+
+    def test_busy_past_the_deadline_gives_up_and_sends_the_next(self):
+        printer, conn = ace2_link()
+        conn._bus_request_id = 1
+        conn._bus_deadline = printer.reactor.now - 0.1
+        conn._bus_queue.append((2, b"cmd", None))
+
+        conn._bus_pump()
+
+        assert printer.logger.messages == [("debug", "ACE2 no reply to id=1 within 0.5s")]
+        assert conn._serial.frames == [b"cmd"]
+        assert conn._bus_request_id == 2
+
+    def test_empty_queues_do_nothing(self):
+        printer, conn = ace2_link()
+
+        conn._bus_pump()
+
+        assert conn._serial.frames == []
+        assert conn._bus_request_id is None
+
+    def test_command_queue_is_sent_before_polls(self):
+        printer, conn = ace2_link()
+        conn._bus_queue.append((1, b"cmd", None))
+        conn._bus_polls.append((2, b"poll", None))
+
+        conn._bus_pump()
+
+        assert conn._serial.frames == [b"cmd"]
+        assert conn._bus_request_id == 1
+
+    def test_polls_are_sent_once_the_command_queue_is_empty(self):
+        printer, conn = ace2_link()
+        conn._bus_polls.append((2, b"poll", None))
+
+        conn._bus_pump()
+
+        assert conn._serial.frames == [b"poll"]
+        assert conn._bus_request_id == 2
+
+    def test_log_msg_is_logged_once_the_frame_is_sent(self):
+        printer, conn = ace2_link()
+        conn._bus_queue.append((1, b"cmd", "hello"))
+
+        conn._bus_pump()
+
+        assert printer.logger.messages == [("debug", "hello")]
+
+    def test_no_log_msg_logs_nothing(self):
+        printer, conn = ace2_link()
+        conn._bus_queue.append((1, b"cmd", None))
+
+        conn._bus_pump()
+
+        assert printer.logger.messages == []
+
+    def test_registers_the_timer_on_first_use(self):
+        printer, conn = ace2_link()
+        conn._bus_queue.append((1, b"cmd", None))
+
+        conn._bus_pump()
+
+        assert [t.waketime for t in printer.reactor.timers] == [conn._bus_deadline]
+
+    def test_reuses_the_timer_on_later_sends(self):
+        printer, conn = ace2_link()
+        conn._bus_queue.append((1, b"cmd", None))
+        conn._bus_pump()
+        timer = conn._bus_timer
+        first_deadline = timer.waketime
+        conn._handle_response({"id": 1, "result": {}})
+        # The bus is idle now and the timer is stale, past its old deadline.
+        printer.reactor.now = first_deadline + 5.0
+        conn._bus_queue.append((2, b"cmd2", None))
+        conn._bus_queue.append((3, b"cmd3", None))
+
+        conn._bus_pump()
+
+        # Reused, not re-registered, but rearmed to the new send's deadline
+        # and the waiting request actually sent, not just left queued.
+        assert conn._bus_timer is timer
+        assert len(printer.reactor.timers) == 1
+        assert timer.waketime == conn._bus_deadline
+        assert timer.waketime > first_deadline
+        assert conn._serial.frames == [b"cmd", b"cmd2"]
+        assert list(conn._bus_queue) == [(3, b"cmd3", None)]
+
+    def test_write_failure_for_a_pending_command_is_recorded_without_logging(self):
+        printer, conn = ace2_link(serial=FakeSerial(write_error=OSError("cable")))
+        conn._pending[1] = printer.reactor.completion()
+        conn._bus_queue.append((1, b"cmd", None))
+
+        conn._bus_pump()
+
+        assert conn._bus_request_id is None
+        assert isinstance(conn._bus_write_errors[1], OSError)
+        assert printer.logger.messages == []
+
+    def test_write_failure_for_an_async_request_is_logged(self):
+        printer, conn = ace2_link(serial=FakeSerial(write_error=OSError("cable")))
+        conn._bus_queue.append((1, b"cmd", None))
+
+        conn._bus_pump()
+
+        assert conn._bus_request_id is None
+        assert conn._bus_write_errors == {}
+        assert printer.logger.messages == [("debug", "ACE2 async write failed: cable")]
+
+    def test_write_failure_triggers_reconnect(self):
+        printer, conn = ace2_link(serial=FakeSerial(write_error=OSError("cable")),
+                                  reconnect_enabled=True)
+        conn._bus_queue.append((1, b"cmd", None))
+
+        conn._bus_pump()
+
+        assert conn.connected is False
+
+    def test_response_freeing_the_bus_inside_write_skips_the_timer(self):
+        """A reply that arrives synchronously while the frame is being written clears
+        _bus_request_id before the timer would be armed; the pump must not re-arm it for
+        a request that already finished."""
+        printer, conn = ace2_link()
+        conn._serial.on_write = lambda frame: conn._handle_response({"id": 1, "result": {}})
+        conn._bus_queue.append((1, b"cmd", None))
+
+        conn._bus_pump()
+
+        assert conn._bus_request_id is None
+        assert conn._bus_timer is None
+
+
+class TestACE2ConnectionBusTick:
+    def test_returns_never_once_the_bus_is_idle(self):
+        printer, conn = ace2_link()
+        conn._bus_queue.append((1, b"cmd", None))
+        conn._bus_pump()
+        conn._handle_response({"id": 1, "result": {}})
+
+        assert conn._bus_tick(printer.reactor.now) == printer.reactor.NEVER
+
+    def test_returns_the_deadline_while_busy(self):
+        printer, conn = ace2_link()
+        conn._bus_request_id = 1
+        conn._bus_deadline = printer.reactor.now + 5
+        conn._bus_queue.append((2, b"cmd", None))
+
+        assert conn._bus_tick(printer.reactor.now) == conn._bus_deadline
+        # Still busy, so the queued frame must not have been sent.
+        assert conn._serial.frames == []
+
+
+class TestACE2ConnectionHandleResponse:
+    def test_matching_id_frees_the_bus_and_completes_the_request(self):
+        printer, conn = ace2_link()
+        completion = printer.reactor.completion()
+        conn._pending[5] = completion
+        conn._bus_request_id = 5
+
+        conn._handle_response({"id": 5, "result": {"ok": True}})
+
+        assert conn._bus_request_id is None
+        assert completion.result == {"id": 5, "result": {"ok": True}}
+
+    def test_matching_id_sends_the_next_queued_frame(self):
+        printer, conn = ace2_link()
+        conn._bus_request_id = 5
+        conn._bus_queue.append((6, b"next", None))
+
+        conn._handle_response({"id": 5, "result": {}})
+
+        assert conn._serial.frames == [b"next"]
+        assert conn._bus_request_id == 6
+
+    def test_unrelated_id_leaves_the_bus_busy(self):
+        printer, conn = ace2_link()
+        conn._bus_request_id = 5
+        conn._bus_deadline = printer.reactor.now + 10
+        conn._bus_queue.append((6, b"next", None))
+
+        conn._handle_response({"id": 77, "result": {}})
+
+        assert conn._bus_request_id == 5
+        assert conn._serial.frames == []
+
+    def test_matching_id_with_mismatched_opcode_leaves_the_bus_busy(self):
+        # A stale reply from a reused wire id: the id matches but the opcode
+        # doesn't, so the base handler (_response_matches_pending) will drop
+        # it. The bus must stay held for the request actually on the wire.
+        printer, conn = ace2_link()
+        completion = printer.reactor.completion()
+        conn._pending[5] = completion
+        conn._pending_cmd[5] = 6
+        conn._bus_request_id = 5
+        conn._bus_deadline = printer.reactor.now + 10
+        conn._bus_queue.append((6, b"next", None))
+
+        conn._handle_response({"id": 5, "_cmd": 8, "result": {}})
+
+        assert conn._bus_request_id == 5
+        assert conn._serial.frames == []
+        assert completion.done is False
+        assert printer.logger.messages == [("debug", "ACE dropping mismatched reply for id=5")]
+
+
+class TestACE2ConnectionDisconnect:
+    def test_drops_waiting_requests(self):
+        printer, conn = ace2_link()
+        conn._bus_submit(1, b"one")
+        conn._bus_submit(2, b"two")
+        conn._bus_submit(3, b"poll", poll=True)
+
+        conn.disconnect()
+
+        assert (list(conn._bus_queue), list(conn._bus_polls)) == ([], [])
+        assert conn._bus_request_id is None
+
+    def test_still_runs_the_base_disconnect(self):
+        printer, conn = ace2_link()
+
+        conn.disconnect()
+
+        assert conn.connected is False
+        assert conn._serial is None
+
+
 class TestACE2ConnectionResolveConnectPort:
     def test_not_auto_returns_configured_port(self):
         # ace2_link's default serial_port ("/dev/ttyACM0") is not "auto".
@@ -1943,10 +2250,14 @@ class TestACE2ConnectionPollExtras:
 
         conn._poll_extras()
 
+        # The second poll waits for the reply to the first.
+        assert conn._serial.frames == [Ace2Wire.frame(4, Ace2Wire.GET_TEMP)]
+        conn._handle_response({"id": 4, "result": {}})
+
         assert conn._serial.frames == [Ace2Wire.frame(4, Ace2Wire.GET_TEMP),
                                        Ace2Wire.frame(5, Ace2Wire.GET_SENSOR_STATE)]
-        assert list(conn._async_ids) == [4, 5]
-        assert conn._quiet_async_ids == {4, 5}
+        assert list(conn._async_ids) == [5]
+        assert conn._quiet_async_ids == {5}
         assert printer.logger.messages == []
 
 
@@ -2169,6 +2480,19 @@ class TestACE2ConnectionSendCommand:
         assert conn._pending_cmd == {}
         assert printer.logger.messages == [("debug", "ACE2 TX: id=20944 get_status {}")]
 
+    def test_timed_out_command_is_never_sent_late(self):
+        """A request whose caller already gave up must be dropped from the bus queue in
+        the finally block, or it would go out after the fact once the bus frees up."""
+        printer, conn = ace2_link()
+        conn.send_command_async("get_status", quiet=True)
+
+        with pytest.raises(ACETimeoutError):
+            conn.send_command("feed_filament", {"index": 0, "length": 60.0, "speed": 50.0},
+                              timeout=0.1)
+        conn._handle_response({"id": 0, "result": {}})
+
+        assert conn._serial.frames == [Ace2Wire.frame(0, Ace2Wire.GET_STATUS)]
+
 
 class TestACE2ConnectionStartRollbackAssist:
     def test_sends_rollback_assist_request_for_the_given_slot(self):
@@ -2197,6 +2521,50 @@ class TestACE2ConnectionStartRollbackAssist:
 
         assert str(excinfo.value) == (
             "ACE2 command 'start_rollback_assist' (id=7) timed out after 3.5s")
+
+
+class TestACE2ConnectionOneRequestAtATime:
+    """The link is half-duplex RS-485: a request must not be sent while the unit
+    still answers another one."""
+
+    def test_command_waits_for_the_poll_on_the_wire(self):
+        printer, conn = ace2_link()
+        conn.send_command_async("get_status", quiet=True)
+        conn._poll_extras()
+
+        conn._bus_submit(9, b"feed")
+
+        assert conn._serial.frames == [Ace2Wire.frame(0, Ace2Wire.GET_STATUS)]
+        # Its reply frees the bus. The command goes before the waiting polls.
+        conn._handle_response({"id": 0, "result": {}})
+        assert conn._serial.frames[1:] == [b"feed"]
+        conn._handle_response({"id": 9, "result": {}})
+        assert conn._serial.frames[2:] == [Ace2Wire.frame(1, Ace2Wire.GET_TEMP)]
+
+    def test_missing_reply_frees_the_bus_after_the_timeout(self):
+        """Proves the real reactor timer, not just a manually-expired deadline, actually
+        drives _bus_tick -> _bus_pump once BUS_REPLY_TIMEOUT elapses."""
+        printer, conn = ace2_link()
+        conn._bus_submit(1, b"one")
+        conn._bus_submit(2, b"two")
+
+        printer.reactor.advance(afc_ace2_module.BUS_REPLY_TIMEOUT - 0.1)
+        assert conn._serial.frames == [b"one"]
+        printer.reactor.advance(0.2)
+
+        assert conn._serial.frames == [b"one", b"two"]
+
+    def test_tx_log_is_deferred_until_the_frame_reaches_the_wire(self):
+        """The TX log line must describe when a frame actually goes out, not when it is
+        queued, or it would mislead debugging of the exact race this bus queue fixes."""
+        printer, conn = ace2_link()
+        conn.send_command_async("get_status", quiet=True)
+
+        conn._bus_submit(9, b"feed", log_msg="ACE2 TX: id=9 feed_filament {}")
+
+        assert printer.logger.messages == []
+        conn._handle_response({"id": 0, "result": {}})
+        assert printer.logger.messages == [("debug", "ACE2 TX: id=9 feed_filament {}")]
 
 
 class TestACE2ConnectionSendCommandAsync:
@@ -2541,13 +2909,14 @@ class TestACE2ConnectionEnableRfid:
 class TestACE2ConnectionSetIdentify:
     def test_on_for_every_slot(self):
         printer, conn = ace2_link()
+        ace2_link_answers(conn, result={})
 
         conn.set_identify(True)
 
         assert conn._serial.frames == [
             Ace2Wire.frame(slot, Ace2Wire.SET_RFID_ENABLE, bytes([0x08, slot, 0x10, 0x01]))
             for slot in range(4)]
-        assert list(conn._async_ids) == [0, 1, 2, 3]
+        assert list(conn._async_ids) == []
         assert printer.logger.messages == [
             ("debug", "ACE2 TX (async): id=0 set_rfid_enable"),
             ("debug", "ACE2 TX (async): id=1 set_rfid_enable"),
@@ -2556,6 +2925,7 @@ class TestACE2ConnectionSetIdentify:
 
     def test_follows_slot_count(self):
         printer, conn = ace2_link()
+        ace2_link_answers(conn, result={})
         conn.slot_count = 2
 
         conn.set_identify(True)
@@ -2563,17 +2933,18 @@ class TestACE2ConnectionSetIdentify:
         assert conn._serial.frames == [
             Ace2Wire.frame(0, Ace2Wire.SET_RFID_ENABLE, bytes([0x08, 0x00, 0x10, 0x01])),
             Ace2Wire.frame(1, Ace2Wire.SET_RFID_ENABLE, bytes([0x08, 0x01, 0x10, 0x01]))]
-        assert list(conn._async_ids) == [0, 1]
+        assert list(conn._async_ids) == []
 
     def test_off_for_every_slot(self):
         printer, conn = ace2_link()
+        ace2_link_answers(conn, result={})
 
         conn.set_identify(False)
 
         assert conn._serial.frames == [
             Ace2Wire.frame(slot, Ace2Wire.SET_RFID_ENABLE, bytes([0x08, slot, 0x10, 0x00]))
             for slot in range(4)]
-        assert list(conn._async_ids) == [0, 1, 2, 3]
+        assert list(conn._async_ids) == []
 
 
 class TestAfcACE2Init:
