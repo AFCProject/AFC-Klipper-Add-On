@@ -45,6 +45,8 @@ VERIFY_HELP = ("Record + verify: tool changes check here that the tool is {state
                "an error if it is not.")
 POSITION = "Position: {position}. Refresh to see new position"
 START_POSITION = POSITION.format(position="X: 100.0 Y: 120.0 Z: 300.0")
+DOCK_POSITION = "Dock position: X: 100.0 Y: 10.0 Z: 300.0"
+START_DELTA = "Delta from dock: X: 0.0 Y: 110.0 Z: 0.0"
 
 
 class FakeToolhead:
@@ -306,6 +308,18 @@ class TestAFCDockPathSessionReplayWarning:
     def test_equal_diagonal_jogs_are_replayed_as_jogged(self):
         trail = [[100.0, 20.0, 300.0], [101.0, 19.0, 300.0], [102.0, 18.0, 300.0]]
         assert self._session(trail, [1]).replay_warning() is None
+
+    def test_a_native_backend_tool_is_not_warned_about_the_first_point(self):
+        tool = SimpleNamespace(tc_unit_obj=SimpleNamespace(backend_name="native"))
+        session = AFCDockPathSession(tool, "pickup", START)
+        session.trail = [START, [105.0, 115.0, 300.0]]
+        assert session.replay_warning() is None
+
+    def test_an_atc_backend_tool_still_warns_about_the_first_point(self):
+        tool = SimpleNamespace(tc_unit_obj=SimpleNamespace(backend_name="atc"))
+        session = AFCDockPathSession(tool, "pickup", START)
+        session.trail = [START, [105.0, 115.0, 300.0]]
+        assert session.replay_warning() == WARN_FIRST
 
 
 class TestAFCDockPathCalibrationInit:
@@ -642,11 +656,24 @@ class TestCapitalize:
         assert _capitalize(name) == expected
 
 
+class TestFormatPosition:
+    def test_rounds_every_axis(self):
+        _, _, cal = _make()
+        assert cal._format_position([142.20049, -6.0, 308.1996]) == "X: 142.2 Y: -6.0 Z: 308.2"
+
+
 class TestPositionText:
     def test_rounds_the_actual_position(self):
         unit, _, cal = _make()
         unit.transform.next_transform.position = [142.20049, -6.0, 308.1996, 0.0]
         assert cal._position_text() == "X: 142.2 Y: -6.0 Z: 308.2"
+
+
+class TestDockPosition:
+    def test_reads_every_park_param_of_the_tool(self):
+        _, exts, cal = _make()
+        exts[0].params["params_park_x"] = "101.5"
+        assert cal._dock_position(exts[0]) == [101.5, 10.0, 300.0]
 
 
 class TestLogPosition:
@@ -667,7 +694,8 @@ class TestShowSession:
         cal._show_session(cal.session)
         title, text, buttons = _dialog(unit)
         assert title == "Extruder pickup path"
-        assert text == ["Jog step: 1 mm", "Detection pin sees no tool", START_POSITION, self.HINT,
+        assert text == ["Jog step: 1 mm", "Detection pin sees no tool", START_POSITION,
+                        DOCK_POSITION, START_DELTA, self.HINT,
                         VERIFY_HELP.format(state="mounted")]
         jog, record = "AFC_DOCK_PATH_JOG", "AFC_DOCK_PATH_RECORD"
         assert list(buttons.items()) == [
@@ -693,7 +721,7 @@ class TestShowSession:
         unit, _, cal = _make(pin=None)
         cal._show_session(cal.session)
         _, text, buttons = _dialog(unit)
-        assert text == ["Jog step: 1 mm", START_POSITION, self.HINT]
+        assert text == ["Jog step: 1 mm", START_POSITION, DOCK_POSITION, START_DELTA, self.HINT]
         assert [label for label in buttons if "verify" in label] == []
 
     def test_points_a_notice_and_the_ways_to_finish(self):
@@ -702,8 +730,8 @@ class TestShowSession:
         cal._show_session(cal.session, "careful")
         _, text, buttons = _dialog(unit)
         assert text == ["WARNING: careful", "Jog step: 1 mm",
-                        "Detection pin sees no tool", START_POSITION, SLOW_HELP,
-                        VERIFY_HELP.format(state="mounted"), "1: {'y': 2, 'z': -12}"]
+                        "Detection pin sees no tool", START_POSITION, DOCK_POSITION, START_DELTA,
+                        SLOW_HELP, VERIFY_HELP.format(state="mounted"), "1: {'y': 2, 'z': -12}"]
         assert list(buttons.items())[-4:] == [
             ("Save for all tools", ("AFC_DOCK_PATH_APPLY SAVE=all", "primary")),
             ("Save for extruder", ("AFC_DOCK_PATH_APPLY SAVE=tool", "primary")),
@@ -740,14 +768,15 @@ class TestSessionText:
         unit.transform.next_transform.position = [100.0, 10.0, 288.0, 7.0]
         assert cal._session_text(cal.session) == [
             "Jog step: 0.5 mm", "Detection pin sees a tool",
-            POSITION.format(position="X: 100.0 Y: 10.0 Z: 288.0"), SLOW_HELP,
+            POSITION.format(position="X: 100.0 Y: 10.0 Z: 288.0"), DOCK_POSITION,
+            "Delta from dock: X: 0.0 Y: 0.0 Z: -12.0", SLOW_HELP,
             VERIFY_HELP.format(state="released"),
             "1: {'y': 2, 'z': 3.5}", "2: {'y': 0, 'z': -12, 'f': 0.5}"]
 
     def test_without_points_or_a_pin_it_explains_the_first_point(self):
         _, _, cal = _make(pin=None)
-        assert cal._session_text(cal.session) == ["Jog step: 1 mm", START_POSITION,
-                                                  TestShowSession.HINT]
+        assert cal._session_text(cal.session) == ["Jog step: 1 mm", START_POSITION, DOCK_POSITION,
+                                                  START_DELTA, TestShowSession.HINT]
 
 
 class TestFindUnitTool:

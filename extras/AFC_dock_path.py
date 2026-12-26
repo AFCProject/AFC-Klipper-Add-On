@@ -180,12 +180,16 @@ class AFCDockPathSession:
     def replay_warning(self) -> Optional[str]:
         """
         Checks if a tool change reaches the current position along another line than it was
-        jogged. The first point is approached along Y, later points in a straight line.
+        jogged. The first point is approached along Y, later points in a straight line. Not
+        checked for the first point of a `backend: native` unit, whose dock is not shared and does
+        not need a straight Y approach.
 
         :return Optional[str]: Warning for the user, None if the lines match
         """
         target = self.trail[-1]
         if not self.marks:
+            if self.tool.tc_unit_obj.backend_name == "native":
+                return None
             start_y = self.trail[0][1]
             # A jog along Y has to start and end at the X and Z of the point
             for (x, y, z), (_, next_y, _) in zip(self.trail, self.trail[1:]):
@@ -221,14 +225,32 @@ class AFCDockCalibration:
         """
         return list(self.unit.transform.next_transform.get_position()[:3])
 
+    def _format_position(self, position: List[float]) -> str:
+        """
+        Formats an X, Y and Z position rounded to 3 decimals.
+
+        :param position: X, Y and Z position
+        :return str: Formatted position
+        """
+        x, y, z = (round(value, 3) for value in position)
+        return f"X: {x} Y: {y} Z: {z}"
+
     def _position_text(self) -> str:
         """
         Current position, rounded to 3 decimals.
 
         :return str: X, Y and Z position
         """
-        x, y, z = (round(value, 3) for value in self._position())
-        return f"X: {x} Y: {y} Z: {z}"
+        return self._format_position(self._position())
+
+    def _dock_position(self, tool: AFCExtruder) -> List[float]:
+        """
+        Dock position of a tool.
+
+        :param tool: Tool to read the dock position of
+        :return List[float]: X, Y and Z position
+        """
+        return [float(tool.params[option]) for option in PARK_PARAMS]
 
     def _move(self, target: List[float], speed: float) -> None:
         """
@@ -539,6 +561,10 @@ class AFCDockPathCalibration(AFCDockCalibration):
             state = "a tool" if session.tool_seen else "no tool"
             lines.append(f"Detection pin sees {state}")
         lines.append(f"Position: {self._position_text()}. Refresh to see new position")
+        dock = self._dock_position(session.tool)
+        delta = [current - target for current, target in zip(self._position(), dock)]
+        lines.append(f"Dock position: {self._format_position(dock)}")
+        lines.append(f"Delta from dock: {self._format_position(delta)}")
         if not session.points:
             lines.append("Line up with the dock in X and Z first. Then jog Y to where the head "
                          "enters the dock and record the first point. Tool changes move to it "
