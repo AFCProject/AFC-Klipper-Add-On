@@ -98,4 +98,4 @@ ASSERT TEST="{ printer.toolhead.position.x == 40 }"
 ASSERT TEST="{ printer.toolhead.position.y == 60.05 }"
 ASSERT TEST="{ printer.toolhead.position.z == 11 }"
 
-EXPECT_LOG extruder1 position: X: 40.0 Y: 60.05 Z: 11.0
+EXPECT_LOG Extruder1 position: X: 40.0 Y: 60.05 Z: 11.0
