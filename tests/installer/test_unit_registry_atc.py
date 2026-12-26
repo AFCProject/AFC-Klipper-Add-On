@@ -155,6 +155,16 @@ class TestTrimHydraConfig:
                      "######### LEDs "):
             assert kept in text, kept
 
+    @pytest.mark.parametrize("tools", [1, 2, 7])
+    def test_a_removed_fan_takes_its_comments_along(self, tmp_path: Path, tools: int) -> None:
+        text = self.trimmed(tmp_path, tools)
+        assert re.findall(r"^# tachometer_pin: Hydra:(\w+)$", text, re.M) == [
+            *[f"FAN{number}_TACH" for number in range(1, tools + 1)], "BOARD_FAN_TACH"]
+        assert text.count("3 pin TACH enabled hotend fan") == tools
+        assert text.count("3 pin TACH enabled controller fan") == 1
+        assert "\n\n\n" not in text
+        assert not text.endswith("\n\n")
+
     @pytest.mark.parametrize("tools", [8, 12])
     def test_a_full_board_is_the_shipped_template(self, tmp_path: Path, tools: int) -> None:
         assert HYDRA_HOTENDS == 8

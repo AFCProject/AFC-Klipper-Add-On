@@ -61,8 +61,19 @@ class TestHydraTemplate:
         fan = config[f"heater_fan he{number}_fan"]
         assert fan["heater"] == extruder
         assert fan["pin"] == f"Hydra:FAN{number}"
-        assert fan["tachometer_pin"] == f"Hydra:FAN{number}_TACH"
         assert config[f"neopixel th{number}"]["pin"] == f"Hydra:RGB{number}"
+
+    @pytest.mark.parametrize("header,alias", [
+        *[(f"[heater_fan he{n}_fan]", f"FAN{n}_TACH") for n in range(1, 9)],
+        ("[controller_fan hydra_fan]", "BOARD_FAN_TACH"),
+    ])
+    def test_the_tachometer_of_a_fan_is_commented_out(self, header, alias):
+        block = TEMPLATE.read_text().split(f"{header}\n")[1].split("\n\n")[0].splitlines()
+        assert [line for line in block if "tachometer" in line] == [
+            f"# tachometer_pin: Hydra:{alias}",
+            "# tachometer_ppr: 2",
+            "# tachometer_poll_interval: 0.0005",
+        ]
 
     def test_no_hotend_has_motor_options(self):
         config = read(TEMPLATE)

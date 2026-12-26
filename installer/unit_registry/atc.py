@@ -10,7 +10,7 @@ from pathlib import Path
 from string import Template
 from typing import List
 
-from installer.config_editor.blocks import set_key_in_section
+from installer.config_editor.blocks import remove_section_block, set_key_in_section
 from installer.config_editor.sections import delete_section
 
 TEMPLATE_DIR = Path(__file__).resolve().parent / "atc_templates"
@@ -76,6 +76,7 @@ def trim_hydra_config(path: Path, num_tools: int) -> None:
     names = hydra_extruder_names(num_tools)
     for index in range(len(names), HYDRA_HOTENDS):
         delete_section(path, tool_extruder_name(index))
-        delete_section(path, f"heater_fan he{index + 1}_fan")
+        # delete_section would leave the commented out tachometer options behind
+        remove_section_block(path, f"[heater_fan he{index + 1}_fan]")
         delete_section(path, f"neopixel th{index + 1}")
     set_key_in_section(path, "[controller_fan hydra_fan]", "heater", ", ".join(names))
