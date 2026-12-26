@@ -3,14 +3,18 @@
 # Copyright (C) 2026 AFCProject
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-"""Generate the ATC hardware file."""
+"""Generate the ATC hardware file and fit the Hydra board file to the tools."""
 from __future__ import annotations
 
 from pathlib import Path
 from string import Template
 from typing import List
 
+from installer.config_editor.blocks import remove_section_block, set_key_in_section
+from installer.config_editor.sections import delete_section
+
 TEMPLATE_DIR = Path(__file__).resolve().parent / "atc_templates"
+HYDRA_HOTENDS = 8
 
 
 def _render(name: str, **values: object) -> str:
@@ -35,18 +39,59 @@ def tool_extruder_name(index: int) -> str:
     return "extruder" if index == 0 else f"extruder{index}"
 
 
-def render_atc_config(unit_name: str, num_tools: int) -> str:
+def tool_led_options(index: int, hydra: bool) -> str:
+    """
+    The status LED options of a tool, commented out if the Hydra board has no LED for it.
+
+    :param index: 0 based tool number
+    :param hydra: True if the tools are connected to a Hydra board
+    :return str: the option lines, without a newline at the end
+    """
+    if hydra and index < HYDRA_HOTENDS:
+        return f"led_name: neopixel tool_{index}\nstatus_led_idx: 1"
+    return "#led_name: neopixel <name>\n#status_led_idx: 1"
+
+
+def render_atc_config(unit_name: str, num_tools: int, hydra: bool = False) -> str:
     """
     The text of `AFC_Hardware.cfg` for an ATC with the given number of tools.
 
     :param unit_name: name of the `[AFC_Toolchanger]` section the tools belong to
     :param num_tools: number of tools, each one gets an `[AFC_extruder]` section
+    :param hydra: True to use the LEDs of `AFC_Hydra.cfg` as the status LEDs of the tools
     :return str: the rendered hardware file
     """
     parts: List[str] = [_render("header"), _render("unit", unit_name=unit_name)]
     for index in range(num_tools):
         parts.append("\n")
         parts.append(
-            _render("tool", unit_name=unit_name, extruder_name=tool_extruder_name(index))
+            _render("tool", unit_name=unit_name, extruder_name=tool_extruder_name(index),
+                    led_options=tool_led_options(index, hydra))
         )
     return "".join(parts)
+
+
+def hydra_extruder_names(num_tools: int) -> List[str]:
+    """
+    The klipper extruder sections a Hydra board provides, at most one per heater output.
+
+    :param num_tools: number of tools
+    :return List[str]: the extruder section names
+    """
+    return [tool_extruder_name(index) for index in range(min(num_tools, HYDRA_HOTENDS))]
+
+
+def trim_hydra_config(path: Path, num_tools: int) -> None:
+    """
+    Remove the hotends without a tool, since Klipper stops at an unconnected thermistor.
+
+    :param path: copy of `AFC_Hydra.cfg`, edited in place
+    :param num_tools: number of tools
+    """
+    names = hydra_extruder_names(num_tools)
+    for index in range(len(names), HYDRA_HOTENDS):
+        delete_section(path, tool_extruder_name(index))
+        # delete_section would leave the commented out tachometer options behind
+        remove_section_block(path, f"[heater_fan he{index}_fan]")
+        delete_section(path, f"neopixel tool_{index}")
+    set_key_in_section(path, "[controller_fan hydra_fan]", "heater", ", ".join(names))

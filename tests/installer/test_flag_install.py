@@ -86,7 +86,7 @@ class TestFindUnit:
 
 class TestUnitFlags:
     def test_every_flag_some_unit_declares(self):
-        assert flag_install._unit_flags() == {"board", "motor", "lanes", "ace-type"}
+        assert flag_install._unit_flags() == {"board", "motor", "lanes", "tools", "ace-type"}
 
 
 class TestApplyUnitFlags:
@@ -102,12 +102,20 @@ class TestApplyUnitFlags:
         ("QuattroBox", {"board": "MMB_1.1", "motor": "NEMA_17"},
          {"qb_board_type": "MMB_1.1", "qb_motor_type": "NEMA_17"}),
         ("ACE", {"ace-type": "V2_Pro"}, {"ace_unit_type": "V2_Pro"}),
+        ("ATC", {"board": "None", "tools": "6"}, {"atc_board_type": "None", "atc_tools": 6}),
     ])
     def test_sets_what_the_unit_declares(self, make, key, flags, attrs):
         state, deps = make(flags)
         flag_install._apply_unit_flags(state, deps, unit(key))
         for attr, value in attrs.items():
             assert getattr(state.selection, attr) == value
+
+    @pytest.mark.parametrize("tools", ["0", "100", "two", ""])
+    def test_a_tool_count_out_of_range(self, make, tools):
+        state, deps = make({"tools": tools})
+        assert refused(flag_install._apply_unit_flags, state, deps, unit("ATC")) == [
+            "--tools for ATC must be a whole number from 1 to 99"]
+        assert state.selection.atc_tools == 1
 
     def test_no_flags_keeps_defaults(self, make):
         state, deps = make({})

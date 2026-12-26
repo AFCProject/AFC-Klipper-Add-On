@@ -195,7 +195,8 @@ class TestFlagNames:
     def test_flags_for_any_install(self) -> None:
         assert flag_names(SCOPE_ANY) == (
             "unit", "additional", "name", "existing", "extruder", "extruder-section", "buffer",
-            "advance-pin", "trailing-pin", "adc-pin", "board", "motor", "lanes", "ace-type")
+            "advance-pin", "trailing-pin", "adc-pin", "board", "motor", "lanes", "tools",
+            "ace-type")
 
 
 class TestFlagValues:

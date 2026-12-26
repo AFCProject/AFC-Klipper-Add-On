@@ -94,6 +94,8 @@ def install_options(self) -> List[UnitOption]:
 * `NameOption(label, additional_prompt=False)` asks for the unit name. Use
   `additional_prompt=True` for the prompt that offers the lowest free name (always for
   `additional_options()`).
+* For a whole number the user types in, use
+  `NumberOption(label, attr, minimum, maximum)`.
 * For anything else (a free text value, a yes / no), subclass `UnitOption` in
   `unit_registry/options.py` and implement `value(sel)` and `activate(...)`.
 
@@ -102,8 +104,8 @@ You also need to:
 1. Put the list of values in `unit_registry/options.py` (next to `HTLF_BOARD_TYPES` and friends).
 2. Add the field, with its default, to `UnitSelection` in `unit_registry/selection.py`.
 3. Use `sel.<field>` in the unit's `copy_files()` / `install_additional()`.
-4. To let a command line flag set it, pass `flag="<name>"` to the `ChoiceOption` and add the flag
-   to the flag table (see "Installing from the long flags").
+4. To let a command line flag set it, pass `flag="<name>"` to the `ChoiceOption` or `NumberOption`
+   and add the flag to the flag table (see "Installing from the long flags").
 
 ### A setting that applies to every install (like the macro toggles)
 
@@ -145,17 +147,17 @@ test fails if a toggle has no flag.
 
 ### A unit declaring a flag
 
-Pass `flag="<name>"` to a `ChoiceOption` in the unit's `install_options()`:
+Pass `flag="<name>"` to a `ChoiceOption` or `NumberOption` in the unit's `install_options()`:
 
 ```python
 ChoiceOption("MyUnit Board Type", "myunit_board_type", MYUNIT_BOARD_TYPES, flag="board")
 ```
 
-`UnitType.flag_options()` collects these, and `flag_install.py` checks the flag's value against
-the option's choices and stores it on the selection. Units can share a flag name, and a flag a
-unit does not declare is refused for it. The name needs a row in the flag table with
-`values=None`. When the allowed values depend on another choice, override `choices_for(sel)`, as
-`EmuLaneOption` does for the EMB-C lane limits.
+`UnitType.flag_options()` collects these, and `flag_install.py` checks the flag's value against the
+option's choices or range and stores it on the selection. Units can share a flag name, and a flag a
+unit does not declare is refused for it. The name needs a row in the flag table with `values=None`.
+When the allowed values depend on another choice, override `choices_for(sel)`, as `EmuLaneOption`
+does for the EMB-C lane limits.
 
 A unit that cannot take another unit of its type returns the reason from
 `additional_refusal(ctx)`. The flag install stops with it, where the menus show a warning.

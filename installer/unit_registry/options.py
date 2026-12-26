@@ -9,7 +9,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Callable, Tuple
 
-from installer.platform_core.console import Console, Prompter
+from installer.platform_core.console import Console, Prompter, ask_until
 from installer.platform_core.context import Context
 from installer.unit_registry.selection import UnitSelection
 
@@ -22,7 +22,9 @@ EMU_LANE_OPTIONS: Tuple[str, ...] = ("1", "2", "3", "4", "5", "6", "7", "8")
 EMU_EMB_C_LANE_OPTIONS: Tuple[str, ...] = ("2", "3", "4", "5")
 EMU_BOARD_TYPES: Tuple[str, ...] = ("EBB", "SLB", "EMB_C")
 ACE_UNIT_TYPES: Tuple[str, ...] = ("V1", "V2_Pro")
-ATC_TOOL_OPTIONS: Tuple[str, ...] = ("1", "2", "3", "4", "5", "6", "7", "8")
+# Klipper only loads the sections extruder to extruder98
+ATC_MAX_TOOLS = 99
+ATC_BOARD_TYPES: Tuple[str, ...] = ("Hydra", "None")
 
 
 class UnitOption(ABC):
@@ -54,7 +56,51 @@ class UnitOption(ABC):
         """
 
 
-class ChoiceOption(UnitOption):
+class ValueOption(UnitOption):
+    """An option stored in one `UnitSelection` attribute, which a command line flag can set."""
+
+    attr: str
+    flag: str = ""
+
+    def value(self, sel: UnitSelection) -> str:
+        """
+        The current value.
+
+        :param sel: the user's unit choices
+        :return str: the value as text
+        """
+        return str(getattr(sel, self.attr))
+
+    @abstractmethod
+    def store(self, sel: UnitSelection, answer: str) -> None:
+        """
+        Store a flag's value, or leave the selection alone when no selection allows it.
+
+        :param sel: the user's unit choices, updated in place
+        :param answer: the value given on the command line
+        """
+
+    @abstractmethod
+    def allows(self, sel: UnitSelection, answer: str) -> bool:
+        """
+        Is this value allowed with the choices already made?
+
+        :param sel: the user's unit choices
+        :param answer: the value given on the command line
+        :return bool: True if allowed
+        """
+
+    @abstractmethod
+    def allowed_text(self, sel: UnitSelection) -> str:
+        """
+        The allowed values as an error message shows them.
+
+        :param sel: the user's unit choices
+        :return str: for example `one of: ERB, MMB_1.0`
+        """
+
+
+class ChoiceOption(ValueOption):
     """A value that steps through a fixed list each time it is chosen."""
 
     def __init__(
@@ -89,15 +135,6 @@ class ChoiceOption(UnitOption):
         """
         return self.choices
 
-    def value(self, sel: UnitSelection) -> str:
-        """
-        The current value.
-
-        :param sel: the user's unit choices
-        :return str: the value as text
-        """
-        return str(getattr(sel, self.attr))
-
     def activate(
         self, ctx: Context, console: Console, prompter: Prompter, sel: UnitSelection
     ) -> str:
@@ -117,6 +154,36 @@ class ChoiceOption(UnitOption):
             following = self.choices[0]
         setattr(sel, self.attr, self.cast(following))
         return f"{self.label}: {following}"
+
+
+    def store(self, sel: UnitSelection, answer: str) -> None:
+        """
+        Store a flag's value if it is one of the choices.
+
+        :param sel: the user's unit choices, updated in place
+        :param answer: the value given on the command line
+        """
+        if answer in self.choices:
+            setattr(sel, self.attr, self.cast(answer))
+
+    def allows(self, sel: UnitSelection, answer: str) -> bool:
+        """
+        Is this one of the values allowed with the choices already made?
+
+        :param sel: the user's unit choices
+        :param answer: the value given on the command line
+        :return bool: True if allowed
+        """
+        return answer in self.choices_for(sel)
+
+    def allowed_text(self, sel: UnitSelection) -> str:
+        """
+        The allowed values as an error message shows them.
+
+        :param sel: the user's unit choices
+        :return str: `one of: <values>`
+        """
+        return f"one of: {', '.join(self.choices_for(sel))}"
 
 
 class EmuLaneOption(ChoiceOption):
@@ -166,6 +233,85 @@ class EmuBoardOption(ChoiceOption):
         if sel.emu_board_type == "EMB_C":
             sel.emu_num_lanes = max(2, min(5, sel.emu_num_lanes))
         return message
+
+
+class NumberOption(ValueOption):
+    """A whole number the user types in."""
+
+    def __init__(
+        self, label: str, attr: str, minimum: int, maximum: int, flag: str = ""
+    ) -> None:
+        """
+        Create the option.
+
+        :param label: row label, also used in the prompt and the status message
+        :param attr: the `UnitSelection` attribute that holds the number
+        :param minimum: the lowest number allowed
+        :param maximum: the highest number allowed
+        :param flag: the long command line flag that sets this option, empty for none
+        """
+        self.label = label
+        self.attr = attr
+        self.minimum = minimum
+        self.maximum = maximum
+        self.flag = flag
+
+    def store(self, sel: UnitSelection, answer: str) -> None:
+        """
+        Store a flag's value if it is a whole number in range.
+
+        :param sel: the user's unit choices, updated in place
+        :param answer: the value given on the command line
+        """
+        if self.allows(sel, answer):
+            setattr(sel, self.attr, int(answer))
+
+    def allowed_text(self, sel: UnitSelection) -> str:
+        """
+        The allowed range as an error message shows it.
+
+        :param sel: unused
+        :return str: `a whole number from <minimum> to <maximum>`
+        """
+        return f"a whole number from {self.minimum} to {self.maximum}"
+
+    def allows(self, sel: UnitSelection, answer: str) -> bool:
+        """
+        Is this a whole number in range?
+
+        :param sel: unused
+        :param answer: the trimmed answer
+        :return bool: True if allowed
+        """
+        return (answer.isascii()
+                and answer.isdigit()
+                and self.minimum <= int(answer) <= self.maximum)
+
+    def activate(
+        self, ctx: Context, console: Console, prompter: Prompter, sel: UnitSelection
+    ) -> str:
+        """
+        Ask for a number until it is in range and store it. An empty answer keeps the current one.
+
+        :param ctx: installer context
+        :param console: where a rejected answer is explained
+        :param prompter: where answers come from
+        :param sel: the user's unit choices, updated in place
+        :return str: `<label>: <number>`
+        """
+        def reject(answer: str) -> None:
+            console.print_msg(
+                "WARNING",
+                f"Invalid input. Enter {self.allowed_text(sel)}.",
+            )
+
+        prompt = (f"Enter {self.label} ({self.minimum}-{self.maximum}, "
+                  f"press enter to keep {self.value(sel)}): ")
+        answer = ask_until(prompter, prompt,
+                           lambda text: not text or self.allows(sel, text), reject)
+        if answer:
+            setattr(sel, self.attr, int(answer))
+        return f"{self.label}: {self.value(sel)}"
 
 
 class NameOption(UnitOption):

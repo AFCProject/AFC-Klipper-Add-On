@@ -59,9 +59,10 @@ class TestFirstInstallPerUnitType:
 class TestAtcInstall:
     ATC_INDEX = len(UNIT_TYPES) - 1
     COUNT_ROW = "11"
+    BOARD_ROW = "12"
 
-    def test_the_tool_count_chosen_in_the_menu_is_written(self, tmp_path: Path) -> None:
-        result = install(tmp_path, self.ATC_INDEX, self.COUNT_ROW, self.COUNT_ROW)
+    def test_the_tool_count_typed_in_the_menu_is_written(self, tmp_path: Path) -> None:
+        result = install(tmp_path, self.ATC_INDEX, self.COUNT_ROW, "3")
         assert result.code == 0, result.stdout + result.stderr
         text = tree_text(result, "AFC/AFC_Hardware.cfg")
         sections = [line for line in text.splitlines() if line.startswith("[AFC_")]
@@ -73,6 +74,38 @@ class TestAtcInstall:
         ]
         assert "Tool Count" in result.stdout
         assert result.stderr == ""
+
+    def test_the_hydra_files_are_written_for_the_chosen_tools(self, tmp_path: Path) -> None:
+        result = install(tmp_path, self.ATC_INDEX, self.COUNT_ROW, "2")
+        assert result.code == 0, result.stdout + result.stderr
+        assert "[board_pins Hydra]" in tree_text(result, "AFC/mcu/Hydra.cfg")
+        lines = tree_text(result, "AFC/AFC_Hydra.cfg").splitlines()
+        assert [line for line in lines if line.startswith("[extruder")] == [
+            "[extruder]", "[extruder1]"]
+        assert result.stderr == ""
+
+    def test_no_hydra_files_are_written_with_the_board_turned_off(self, tmp_path: Path) -> None:
+        result = install(tmp_path, self.ATC_INDEX, self.BOARD_ROW)
+        assert result.code == 0, result.stdout + result.stderr
+        assert f"{CONFIG}/AFC/AFC_Hardware.cfg" in result.tree
+        assert not [name for name in result.tree
+                    if name.startswith(CONFIG) and "Hydra" in name]
+
+    def test_the_board_flag_turns_the_hydra_off(self, tmp_path: Path) -> None:
+        case = Case(args=["-t", "--unit", "ATC", "--board", "None"], answers=[])
+        result = run_case(tmp_path, case)
+        assert result.code == 0, result.stdout + result.stderr
+        assert f"{CONFIG}/AFC/AFC_Hardware.cfg" in result.tree
+        assert not [name for name in result.tree
+                    if name.startswith(CONFIG) and "Hydra" in name]
+
+    def test_the_flags_set_the_tool_count_and_board(self, tmp_path: Path) -> None:
+        case = Case(args=["-t", "--unit", "ATC", "--tools", "3", "--board", "Hydra"], answers=[])
+        result = run_case(tmp_path, case)
+        assert result.code == 0, result.stdout + result.stderr
+        hardware = tree_text(result, "AFC/AFC_Hardware.cfg")
+        assert hardware.count("\n[AFC_extruder ") == 3
+        assert tree_text(result, "AFC/AFC_Hydra.cfg").count("\n[extruder") == 3
 
     def test_the_default_is_one_tool(self, tmp_path: Path) -> None:
         result = install(tmp_path, self.ATC_INDEX)

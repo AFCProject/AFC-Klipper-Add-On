@@ -1,5 +1,7 @@
 import re
+import shutil
 from pathlib import Path
+from typing import List
 
 import pytest
 
@@ -7,11 +9,15 @@ from installer.install_flow.install import InstallOptions, install_afc
 from installer.platform_core.context import Context
 from installer.ui_menus.install_options_menu import InstallOptionsMenu
 from installer.unit_registry.atc import (
+    HYDRA_HOTENDS,
     TEMPLATE_DIR,
-    tool_extruder_name,
+    hydra_extruder_names,
     render_atc_config,
+    tool_extruder_name,
+    tool_led_options,
+    trim_hydra_config,
 )
-from installer.unit_registry.options import ATC_TOOL_OPTIONS
+from installer.unit_registry.options import NumberOption
 from installer.unit_registry.registry import UNIT_TYPES, unit_for
 from installer.unit_registry.selection import UnitSelection
 from installer.unit_registry.units.atc import Atc
@@ -24,9 +30,11 @@ from tests.installer.fakes import (
 from tests.installer.sandbox import Scenario, sandbox
 from tests.installer.test_ui_menus_basic import fake_deps, row_texts
 from tests.installer.test_ui_menus_picker import build as build_picker
+from tests.installer.test_ui_menus_picker import listed
 from tests.installer.unit_rows import install_rows
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+HYDRA_TEMPLATE = REPO_ROOT / "templates" / "AFC_Hydra.cfg"
 ATC = "ATC"
 OVERWRITE_PROMPT = "  (o)verwrite / (s)kip / (b)ackup and copy? [o/s/b]: "
 DOCK_LINE = (
@@ -68,6 +76,20 @@ class TestToolExtruderName:
         assert tool_extruder_name(index) == "extruder" + str(index)
 
 
+class TestToolLedOptions:
+    COMMENTED = "#led_name: neopixel <name>\n#status_led_idx: 1"
+
+    @pytest.mark.parametrize("index,led", [(0, "tool_0"), (7, "tool_7")])
+    def test_a_hydra_tool_uses_the_led_of_its_port(self, index: int, led: str) -> None:
+        assert tool_led_options(index, True) == "led_name: neopixel " + led + "\nstatus_led_idx: 1"
+
+    def test_a_tool_past_the_hydra_outputs_is_commented_out(self) -> None:
+        assert tool_led_options(8, True) == self.COMMENTED
+
+    def test_without_a_hydra_it_is_commented_out(self) -> None:
+        assert tool_led_options(0, False) == self.COMMENTED
+
+
 class TestTemplates:
     def test_the_three_template_files_ship(self) -> None:
         assert sorted(p.name for p in TEMPLATE_DIR.iterdir()) == [
@@ -76,7 +98,8 @@ class TestTemplates:
     def test_only_the_known_placeholders_are_used_and_nothing_else_has_a_dollar(self) -> None:
         for path in TEMPLATE_DIR.iterdir():
             text = path.read_text()
-            assert set(re.findall(r"\$(\w+)", text)) <= {"unit_name", "extruder_name"}
+            assert set(re.findall(r"\$(\w+)", text)) <= {
+                "unit_name", "extruder_name", "led_options"}
             assert "$" not in re.sub(r"\$\w+", "", text), path.name
 
 
@@ -109,6 +132,72 @@ class TestRenderAtcConfig:
         text = render_atc_config("Tools", 8)
         assert text.count("[AFC_extruder ") == 8
 
+    def test_a_hydra_tool_has_an_led_that_the_board_file_defines(self) -> None:
+        text = render_atc_config("Tools", 9, hydra=True)
+        leds = re.findall(r"^led_name: (.+)\nstatus_led_idx: 1$", text, re.M)
+        assert leds == [name for name in hydra_sections(HYDRA_TEMPLATE.read_text())
+                        if name.startswith("neopixel")]
+        assert text.count("#led_name: ") == 1
+
+    def test_no_led_is_set_without_a_hydra(self) -> None:
+        text = render_atc_config("Tools", 2)
+        assert not re.search(r"^(led_name|status_led_idx)", text, re.M)
+        assert text.count("#led_name: ") == 2
+
+
+class TestHydraExtruderNames:
+    @pytest.mark.parametrize("tools,expected", [
+        (1, ["extruder"]),
+        (3, ["extruder", "extruder1", "extruder2"]),
+        (8, ["extruder"] + ["extruder" + str(n) for n in range(1, 8)]),
+        (9, ["extruder"] + ["extruder" + str(n) for n in range(1, 8)]),
+    ])
+    def test_one_per_tool_up_to_the_outputs_of_the_board(
+        self, tools: int, expected: List[str]
+    ) -> None:
+        assert hydra_extruder_names(tools) == expected
+
+
+def hydra_sections(text: str) -> List[str]:
+    return re.findall(r"^\[((?:extruder|heater_fan|neopixel)[^\]]*)\]", text, re.M)
+
+
+class TestTrimHydraConfig:
+    def trimmed(self, tmp_path: Path, tools: int) -> str:
+        board = tmp_path / "AFC_Hydra.cfg"
+        shutil.copy(HYDRA_TEMPLATE, board)
+        trim_hydra_config(board, tools)
+        return board.read_text()
+
+    def test_only_the_hotends_with_a_tool_are_left(self, tmp_path: Path) -> None:
+        text = self.trimmed(tmp_path, 2)
+        assert hydra_sections(text) == [
+            "extruder", "extruder1", "heater_fan he0_fan", "heater_fan he1_fan",
+            "neopixel tool_0", "neopixel tool_1"]
+        assert "\nheater: extruder, extruder1\n" in text
+
+    def test_the_rest_of_the_file_is_kept(self, tmp_path: Path) -> None:
+        text = self.trimmed(tmp_path, 1)
+        for kept in ("[include mcu/Hydra.cfg]", "[mcu Hydra]", "[temperature_sensor Hydra]",
+                     "[controller_fan hydra_fan]", "######### Fans ", "######### Sensors ",
+                     "######### LEDs "):
+            assert kept in text, kept
+
+    @pytest.mark.parametrize("tools", [1, 2, 7])
+    def test_a_removed_fan_takes_its_comments_along(self, tmp_path: Path, tools: int) -> None:
+        text = self.trimmed(tmp_path, tools)
+        assert re.findall(r"^# tachometer_pin: Hydra:(\w+)$", text, re.M) == [
+            *[f"TAC{number}" for number in range(tools)], "TAC8"]
+        assert text.count("3 pin TACH enabled hotend fan") == tools
+        assert text.count("3 pin TACH enabled controller fan") == 1
+        assert "\n\n\n" not in text
+        assert not text.endswith("\n\n")
+
+    @pytest.mark.parametrize("tools", [8, 12])
+    def test_a_full_board_is_the_shipped_template(self, tmp_path: Path, tools: int) -> None:
+        assert HYDRA_HOTENDS == 8
+        assert self.trimmed(tmp_path, tools) == HYDRA_TEMPLATE.read_text()
+
 
 class TestAtcDefaultName:
     def test_it_is_tools(self) -> None:
@@ -119,7 +208,8 @@ class TestAtcCopyFiles:
     def run(self, tree: PrinterTree, name: str, tools: int):  # type: ignore[no-untyped-def]
         ctx = make_ctx(tree)
         ctx.afc_config_dir.mkdir(parents=True, exist_ok=True)
-        sel = UnitSelection(installation_type=ATC, unit_name=name, atc_tools=tools)
+        sel = UnitSelection(installation_type=ATC, unit_name=name, atc_tools=tools,
+                            atc_board_type="None")
         console, prompter = RecordingConsole(), ScriptedPrompter([])
         tool_unit().copy_files(ctx, console, prompter, sel)
         return ctx, sel, console, prompter
@@ -142,7 +232,7 @@ class TestAtcCopyFiles:
         ctx.afc_config_dir.mkdir(parents=True, exist_ok=True)
         hardware = ctx.afc_config_dir / "AFC_Hardware.cfg"
         hardware.write_text("mine\n")
-        sel = UnitSelection(installation_type=ATC, unit_name="Tools")
+        sel = UnitSelection(installation_type=ATC, unit_name="Tools", atc_board_type="None")
         console, prompter = RecordingConsole(), ScriptedPrompter(["s"])
         tool_unit().copy_files(ctx, console, prompter, sel)
         assert hardware.read_text() == "mine\n"
@@ -159,7 +249,8 @@ class TestAtcCopyFiles:
         ctx.afc_config_dir.mkdir(parents=True, exist_ok=True)
         hardware = ctx.afc_config_dir / "AFC_Hardware.cfg"
         hardware.write_text("mine\n")
-        sel = UnitSelection(installation_type=ATC, unit_name="Tools", atc_tools=2)
+        sel = UnitSelection(installation_type=ATC, unit_name="Tools", atc_tools=2,
+                            atc_board_type="None")
         console, prompter = RecordingConsole(), ScriptedPrompter(["o"])
         tool_unit().copy_files(ctx, console, prompter, sel)
         assert hardware.read_text() == render_atc_config("Tools", 2)
@@ -169,14 +260,73 @@ class TestAtcCopyFiles:
         ]
 
 
+    def test_no_board_file_is_copied_without_a_board(self, printer_tree: PrinterTree) -> None:
+        ctx, _, _, _ = self.run(printer_tree, "Tools", 2)
+        assert [p.name for p in ctx.afc_config_dir.rglob("*Hydra*")] == []
+
+
+class TestAtcCopyHydra:
+    def run(self, tree: PrinterTree, answers: List[str]):  # type: ignore[no-untyped-def]
+        ctx = Context.create(REPO_ROOT, home=tree.home)
+        (ctx.afc_config_dir / "mcu").mkdir(parents=True, exist_ok=True)
+        sel = UnitSelection(installation_type=ATC, unit_name="Tools", atc_tools=2,
+                            atc_board_type="Hydra")
+        console, prompter = RecordingConsole(), ScriptedPrompter(answers)
+        return ctx, sel, console, prompter
+
+    def test_both_files_are_copied_for_the_chosen_tools(self, printer_tree: PrinterTree) -> None:
+        ctx, sel, console, prompter = self.run(printer_tree, [])
+        tool_unit().copy_files(ctx, console, prompter, sel)
+        cfg = ctx.afc_config_dir
+        assert (cfg / "AFC_Hardware.cfg").read_text() == render_atc_config("Tools", 2, hydra=True)
+        assert (cfg / "mcu" / "Hydra.cfg").read_text() == (
+            REPO_ROOT / "config" / "mcu" / "Hydra.cfg").read_text()
+        assert hydra_sections((cfg / "AFC_Hydra.cfg").read_text()) == [
+            "extruder", "extruder1", "heater_fan he0_fan", "heater_fan he1_fan",
+            "neopixel tool_0", "neopixel tool_1"]
+        assert console.messages == []
+
+    def test_existing_files_are_kept_when_the_user_skips(self, printer_tree: PrinterTree) -> None:
+        ctx, sel, console, prompter = self.run(printer_tree, ["s", "s"])
+        files = [ctx.afc_config_dir / "mcu" / "Hydra.cfg", ctx.afc_config_dir / "AFC_Hydra.cfg"]
+        for path in files:
+            path.write_text("mine\n")
+        tool_unit()._copy_hydra(ctx, console, prompter, sel)
+        assert [path.read_text() for path in files] == ["mine\n", "mine\n"]
+        assert prompter.prompts == [OVERWRITE_PROMPT] * 2
+        assert console.messages == [
+            message for path in files for message in (
+                ("WARNING", f"Destination already exists: {path}"), ("INFO", f"Skipped: {path}"))]
+
+
 class TestAtcMessage:
+    HYDRA_LINES = (
+        "\n- Set the serial or CAN bus id and the sensor_type of every hotend in "
+        "{cfg}/AFC_Hydra.cfg\n"
+        "\n- Keep only the motor options of [extruder] in your printer config, the Hydra "
+        "file has its heater and sensor. Remove any [extruder1] and up that it also has.\n"
+    )
+
+    @pytest.mark.parametrize("tools,missing", [(2, ""), (9, "extruder8")])
+    def test_a_hydra_provides_the_extruders_it_has_outputs_for(
+        self, printer_tree: PrinterTree, monkeypatch: pytest.MonkeyPatch, tools: int, missing: str
+    ) -> None:
+        monkeypatch.delenv("AFC_EXTRUDER_COUNT", raising=False)
+        ctx = make_ctx(printer_tree)
+        write_printer_cfg(ctx)
+        sel = UnitSelection(installation_type=ATC, atc_tools=tools, atc_board_type="Hydra")
+        expected = (DOCK_LINE + self.HYDRA_LINES).format(cfg=ctx.afc_config_dir)
+        if missing:
+            expected += missing_line(missing)
+        assert tool_unit().message(ctx, sel) == expected
+
     def test_every_tool_is_listed_when_the_printer_has_no_extruder_section(
         self, printer_tree: PrinterTree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv("AFC_EXTRUDER_COUNT", raising=False)
         ctx = make_ctx(printer_tree)
         write_printer_cfg(ctx)
-        sel = UnitSelection(installation_type=ATC, atc_tools=2)
+        sel = UnitSelection(installation_type=ATC, atc_tools=2, atc_board_type="None")
         expected = DOCK_LINE.format(cfg=ctx.afc_config_dir) + missing_line("extruder, extruder1")
         assert tool_unit().message(ctx, sel) == expected
 
@@ -186,7 +336,7 @@ class TestAtcMessage:
         monkeypatch.delenv("AFC_EXTRUDER_COUNT", raising=False)
         ctx = make_ctx(printer_tree)
         write_printer_cfg(ctx, "extruder")
-        sel = UnitSelection(installation_type=ATC, atc_tools=3)
+        sel = UnitSelection(installation_type=ATC, atc_tools=3, atc_board_type="None")
         expected = (DOCK_LINE.format(cfg=ctx.afc_config_dir)
                     + missing_line("extruder1, extruder2"))
         assert tool_unit().message(ctx, sel) == expected
@@ -197,7 +347,7 @@ class TestAtcMessage:
         monkeypatch.delenv("AFC_EXTRUDER_COUNT", raising=False)
         ctx = make_ctx(printer_tree)
         write_printer_cfg(ctx, "extruder", "extruder1")
-        sel = UnitSelection(installation_type=ATC, atc_tools=2)
+        sel = UnitSelection(installation_type=ATC, atc_tools=2, atc_board_type="None")
         assert tool_unit().message(ctx, sel) == DOCK_LINE.format(cfg=ctx.afc_config_dir)
 
     def test_extra_printer_extruders_are_not_a_problem(
@@ -206,7 +356,7 @@ class TestAtcMessage:
         monkeypatch.delenv("AFC_EXTRUDER_COUNT", raising=False)
         ctx = make_ctx(printer_tree)
         write_printer_cfg(ctx, "extruder", "extruder1", "extruder2")
-        sel = UnitSelection(installation_type=ATC, atc_tools=1)
+        sel = UnitSelection(installation_type=ATC, atc_tools=1, atc_board_type="None")
         assert tool_unit().message(ctx, sel) == DOCK_LINE.format(cfg=ctx.afc_config_dir)
 
 
@@ -214,22 +364,30 @@ class TestAtcInstallOptions:
     def test_the_rows_are_the_name_and_the_tool_count(self) -> None:
         sel = UnitSelection(installation_type=ATC, unit_name="Tools", atc_tools=3)
         assert install_rows(tool_unit(), sel) == [
-            "Toolchanger Name : Tools", "Tool Count : 3"]
+            "Toolchanger Name : Tools", "Tool Count : 3", "Heater Board : Hydra"]
 
-    def test_the_count_steps_through_one_to_eight_as_a_number(
-        self, printer_tree: PrinterTree
-    ) -> None:
+    def test_the_count_is_typed_in(self, printer_tree: PrinterTree) -> None:
         count = tool_unit().install_options()[1]
         sel = UnitSelection(installation_type=ATC, atc_tools=1)
-        seen = []
-        for _ in range(8):
-            count.activate(make_ctx(printer_tree), RecordingConsole(), ScriptedPrompter([]), sel)
-            seen.append(sel.atc_tools)
-        assert seen == [2, 3, 4, 5, 6, 7, 8, 1]
-        assert all(isinstance(n, int) for n in seen)
+        console, prompter = RecordingConsole(), ScriptedPrompter(["12"])
+        assert count.activate(make_ctx(printer_tree), console, prompter, sel) == "Tool Count: 12"
+        assert sel.atc_tools == 12
+        assert prompter.prompts == ["Enter Tool Count (1-99, press enter to keep 1): "]
+        assert console.messages == []
 
-    def test_the_choices_are_one_to_eight(self) -> None:
-        assert ATC_TOOL_OPTIONS == tuple(str(n) for n in range(1, 9))
+    def test_the_count_is_limited_to_the_extruders_klipper_loads(self) -> None:
+        count = tool_unit().install_options()[1]
+        assert isinstance(count, NumberOption)
+        assert (count.minimum, count.maximum) == (1, 99)
+
+    def test_the_board_starts_at_hydra_and_can_be_off(self, printer_tree: PrinterTree) -> None:
+        board = tool_unit().install_options()[2]
+        sel = UnitSelection(installation_type=ATC)
+        seen = [sel.atc_board_type]
+        for _ in range(2):
+            board.activate(make_ctx(printer_tree), RecordingConsole(), ScriptedPrompter([]), sel)
+            seen.append(sel.atc_board_type)
+        assert seen == ["Hydra", "None", "Hydra"]
 
     def test_it_has_no_additional_unit_options(self) -> None:
         assert tool_unit().additional_options() == []
@@ -273,7 +431,7 @@ class TestInstallAfcAtc:
         text = (ctx.afc_config_dir / "AFC_Hardware.cfg").read_text()
         # The tip cut servo example is not in this file, so only the generated text is left, and
         # neither the ramming pin, the extruder mapping nor a buffer was applied to it.
-        assert text == render_atc_config("Tools", 3)
+        assert text == render_atc_config("Tools", 3, hydra=True)
         assert "pin_tool_start" not in text
         assert "extruder_name" not in text
         assert console.messages == []
@@ -282,7 +440,8 @@ class TestInstallAfcAtc:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("AFC_EXTRUDER_COUNT", "2")
-        sel = UnitSelection(installation_type=ATC, unit_name="Tools", atc_tools=2)
+        sel = UnitSelection(installation_type=ATC, unit_name="Tools", atc_tools=2,
+                            atc_board_type="None")
         ctx, _, _ = self.run(tmp_path, sel)
         names = sorted(p.name for p in ctx.afc_config_dir.glob("*.cfg"))
         base_files = {"AFC_Hardware.cfg", "AFC_Macro_Vars.cfg"}
@@ -294,7 +453,8 @@ class TestInstallAfcAtc:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("AFC_EXTRUDER_COUNT", "2")
-        sel = UnitSelection(installation_type=ATC, unit_name="Tools", atc_tools=3)
+        sel = UnitSelection(installation_type=ATC, unit_name="Tools", atc_tools=3,
+                            atc_board_type="None")
         ctx, _, message = self.run(tmp_path, sel)
         expected = DOCK_LINE.format(cfg=ctx.afc_config_dir) + missing_line("extruder2")
         assert expected in message
@@ -312,17 +472,16 @@ class TestInstallAfcAtc:
 class TestUnitTypeMenuOfferedUnits:
     def test_the_install_picker_lists_every_type(self, tmp_path: Path) -> None:
         menu, _, _, _, _ = build_picker(tmp_path, "install", [])
-        rows = row_texts(menu.view())
-        assert rows[: len(UNIT_TYPES)] == [
-            f"{n}. {u.display_name}" for n, u in enumerate(UNIT_TYPES, 1)]
-        assert rows[len(UNIT_TYPES) - 1] == f"{len(UNIT_TYPES)}. {ATC}"
+        entries = listed(menu.view())
+        assert entries == [f"{n}. {u.display_name}" for n, u in enumerate(UNIT_TYPES, 1)]
+        assert entries[-1] == f"{len(UNIT_TYPES)}. {ATC}"
 
     def test_the_additional_picker_leaves_out_the_atc(self, tmp_path: Path) -> None:
         menu, _, _, _, _ = build_picker(tmp_path, "additional", [])
-        rows = row_texts(menu.view())
         offered = [u for u in UNIT_TYPES if u is not tool_unit()]
-        assert rows[: len(offered)] == [f"{n}. {u.display_name}" for n, u in enumerate(offered, 1)]
-        assert not [r for r in rows if ATC in r]
+        assert listed(menu.view()) == [
+            f"{n}. {u.display_name}" for n, u in enumerate(offered, 1)]
+        assert not [r for r in row_texts(menu.view()) if ATC in r]
 
     def test_its_number_is_not_a_valid_additional_choice(self, tmp_path: Path) -> None:
         number = str(len(UNIT_TYPES))
@@ -353,10 +512,11 @@ class TestInstallOptionsMenuAtc:
         deps, _, _ = fake_deps([])
         return InstallOptionsMenu(state, deps)
 
-    def test_only_the_name_and_count_follow_the_toggles(self, tmp_path: Path) -> None:
+    def test_only_the_name_count_and_board_follow_the_toggles(self, tmp_path: Path) -> None:
         rows = row_texts(self.build(tmp_path, atc_tools=2).view())
         unit_rows = [r for r in rows if r.startswith(("10.", "11.", "12.", "13."))]
-        assert unit_rows == ["10. Toolchanger Name : Tools", "11. Tool Count : 2"]
+        assert unit_rows == [
+            "10. Toolchanger Name : Tools", "11. Tool Count : 2", "12. Heater Board : Hydra"]
 
     def test_there_is_no_sensor_buffer_or_extruder_row_even_with_two_printer_extruders(
         self, tmp_path: Path
