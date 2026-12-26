@@ -48,9 +48,10 @@ SLOW_FACTOR = 0.5
 APPROACH_LIFT = 1.0  # mm
 POSITION_TOLERANCE = 0.001  # mm
 
+# Dock position of a tool in X, Y and Z order
+PARK_PARAMS = ("params_park_x", "params_park_y", "params_park_z")
 # Params the built-in dock moves need besides the path itself
-REQUIRED_PARAMS = ("params_park_x", "params_park_y", "params_park_z", "params_safe_y",
-                   "params_fast_speed", "params_path_speed")
+REQUIRED_PARAMS = PARK_PARAMS + ("params_safe_y", "params_fast_speed", "params_path_speed")
 
 
 def _same_position(first: List[float], second: List[float]) -> bool:
@@ -190,7 +191,86 @@ class AFCDockPathSession:
                 "straight to this point, record a point at every corner to avoid that.")
 
 
-class AFCDockPathCalibration:
+class AFCDockCalibration:
+    """
+    Base of the dock calibrations, moves the toolhead and builds the jog buttons.
+    """
+    def __init__(self, unit: AfcToolchanger) -> None:
+        """
+        :param unit: Toolchanger unit whose tools are calibrated
+        """
+        self.unit = unit
+        self.afc = unit.afc
+        self.logger = unit.logger
+
+    def _position(self) -> List[float]:
+        """
+        Toolhead position in the coordinates dock gcode moves in, without tool offsets.
+
+        :return List[float]: X, Y and Z position
+        """
+        return list(self.unit.transform.next_transform.get_position()[:3])
+
+    def _move(self, target: List[float], speed: float) -> None:
+        """
+        Moves in the coordinates dock gcode moves in and waits for the move to finish.
+
+        :param target: X, Y and Z position
+        :param speed: Speed in mm/s
+        """
+        transform = self.unit.transform.next_transform
+        position = list(transform.get_position())
+        position[:3] = target
+        transform.move(position, speed)
+        self.unit.gcode_move.reset_last_position()
+        self.afc.toolhead.wait_moves()
+
+    def _has_dock_position(self, tool: AFCExtruder) -> bool:
+        """
+        Checks that the dock position of a tool is set for every axis.
+
+        :param tool: Tool to check
+        :return bool: True if no axis is missing
+        """
+        return all(tool.params.get(option) is not None for option in PARK_PARAMS)
+
+    def _find_unit_tool(self, tool_key: str, gcmd: GCodeCommand) -> AFCExtruder:
+        """
+        Looks up a tool of this unit, raises when there is none with that name.
+
+        :param tool_key: Extruder name of the tool
+        :param gcmd: command the error is raised through
+        :return AFCExtruder: The tool
+        """
+        tool = self.unit._find_tool(tool_key)
+        if (tool is None
+            or tool.tc_unit_obj is not self.unit):
+            error_str = f"Key:{tool_key} invalid for EXTRUDER"
+            raise gcmd.error(error_str)
+        return tool
+
+    def _cross_buttons(self, command: str, step: float,
+                       center: PromptButton) -> List[List[PromptButton]]:
+        """
+        Buttons to set the step and to jog, in the shape of a cross with Y+ at the top.
+
+        :param command: Jog command that takes `STEP`, `X`, `Y` and `Z`
+        :param step: Distance a jog moves in mm
+        :param center: Button in the middle of the cross
+        :return List[List[PromptButton]]: Rows of buttons
+        """
+        steps = [(f"{size:g}", f"{command} STEP={size:g}",
+                  "primary" if size == step else "secondary") for size in STEP_SIZES]
+        return [steps,
+                [("Y+", f"{command} Y={step:g}", "info")],
+                [("X-", f"{command} X=-{step:g}", "info"), center,
+                 ("X+", f"{command} X={step:g}", "info")],
+                [("Y-", f"{command} Y=-{step:g}", "info")],
+                [("Z+", f"{command} Z={step:g}", "info"),
+                 ("Z-", f"{command} Z=-{step:g}", "info")]]
+
+
+class AFCDockPathCalibration(AFCDockCalibration):
     """
     Gcode commands and dialog that record a pickup or dropoff path of a toolchanger unit.
     """
@@ -200,9 +280,7 @@ class AFCDockPathCalibration:
 
         :param unit: Toolchanger unit whose tools are calibrated
         """
-        self.unit = unit
-        self.afc = unit.afc
-        self.logger = unit.logger
+        super().__init__(unit)
         self.session: Optional[AFCDockPathSession] = None
 
         register = unit.functions.register_commands
@@ -222,14 +300,6 @@ class AFCDockPathCalibration:
         register(False, "AFC_DOCK_PATH_CANCEL", self.cmd_AFC_DOCK_PATH_CANCEL,
                  self.cmd_AFC_DOCK_PATH_CANCEL_help)
 
-    def _position(self) -> List[float]:
-        """
-        Toolhead position in the coordinates dock gcode moves in, without tool offsets.
-
-        :return List[float]: X, Y and Z position
-        """
-        return list(self.unit.transform.next_transform.get_position()[:3])
-
     def _is_at(self, position: List[float]) -> bool:
         """
         Checks that the toolhead is homed and at a position.
@@ -239,20 +309,6 @@ class AFCDockPathCalibration:
         """
         return (self.unit.function.is_homed(for_move=True)
                 and _same_position(self._position(), position))
-
-    def _move(self, target: List[float], speed: float) -> None:
-        """
-        Moves in the coordinates dock gcode moves in and waits for the move to finish.
-
-        :param target: X, Y and Z position
-        :param speed: Speed in mm/s
-        """
-        transform = self.unit.transform.next_transform
-        position = list(transform.get_position())
-        position[:3] = target
-        transform.move(position, speed)
-        self.unit.gcode_move.reset_last_position()
-        self.afc.toolhead.wait_moves()
 
     def _require_session(self, gcmd: GCodeCommand) -> AFCDockPathSession:
         """
@@ -315,6 +371,12 @@ class AFCDockPathCalibration:
             error_str = f"{tool.name} uses custom_tool_swap, it has no dock path"
         elif missing:
             error_str = f"Set {', '.join(missing)} for {tool.name} before calibrating its path"
+            if any(option in PARK_PARAMS for option in missing):
+                error_str += ". AFC_CALIBRATE_DOCK finds the dock position"
+        # Reads the position, which fails unless AFC changes a tool of the unit itself
+        elif (occupied := self._occupied_dock()) is not None:
+            error_str = (f"The toolhead is still in the dock of {occupied.name}. Jog it clear "
+                         "before calibrating a path, which starts with a move to params_safe_y")
         elif f"params_{kind}_path" not in tool.gcode_text[f"{kind}_gcode"]:
             error_str = (f"The {kind}_gcode of {tool.name} does not use params_{kind}_path, a "
                          "recorded path would do nothing")
@@ -329,6 +391,21 @@ class AFCDockPathCalibration:
             error_str = "A tool is mounted. Dock it before calibrating a pickup"
         if error_str is not None:
             raise gcmd.error(error_str)
+
+    def _occupied_dock(self) -> Optional[AFCExtruder]:
+        """
+        Finds the tool whose saved dock position the toolhead is at. Leaving from there needs
+        the moves of the dock, a straight move out could damage it.
+
+        :return Optional[AFCExtruder]: Tool of that dock, None if the toolhead is at no dock
+        """
+        position = self._position()
+        for tool in self.unit._unit_tools():
+            if (self._has_dock_position(tool)
+                and _same_position(position, [float(tool.params[option])
+                                              for option in PARK_PARAMS])):
+                return tool
+        return None
 
     def _tool_seen(self) -> bool:
         """
@@ -465,20 +542,9 @@ class AFCDockPathCalibration:
         :param session: Running calibration
         :return List[List[PromptButton]]: Rows of buttons
         """
-        jog = "AFC_DOCK_PATH_JOG"
         record = "AFC_DOCK_PATH_RECORD"
-        groups = [[(f"{size:g}", f"{jog} STEP={size:g}",
-                    "primary" if size == session.step else "secondary")
-                   for size in STEP_SIZES]]
-        # Rows form a cross, with Y+ at the top
-        step = f"{session.step:g}"
-        groups.append([("Y+", f"{jog} Y={step}", "info")])
-        groups.append([("X-", f"{jog} X=-{step}", "info"),
-                       ("Undo jog", "AFC_DOCK_PATH_BACK", "warning"),
-                       ("X+", f"{jog} X={step}", "info")])
-        groups.append([("Y-", f"{jog} Y=-{step}", "info")])
-        groups.append([("Z+", f"{jog} Z={step}", "info"),
-                       ("Z-", f"{jog} Z=-{step}", "info")])
+        groups = self._cross_buttons("AFC_DOCK_PATH_JOG", session.step,
+                                     ("Undo jog", "AFC_DOCK_PATH_BACK", "warning"))
         plain = [("Record", record, "primary")]
         verified = [("Record + verify", f"{record} VERIFY=1", "primary")]
         if session.points:
@@ -552,11 +618,7 @@ class AFCDockPathCalibration:
         if kind not in (PICKUP, DROPOFF):
             error_str = f"PATH must be {PICKUP} or {DROPOFF}, not '{kind}'"
             raise gcmd.error(error_str)
-        tool = self.unit._find_tool(tool_key)
-        if (tool is None
-            or tool.tc_unit_obj is not self.unit):
-            error_str = f"Key:{tool_key} invalid for EXTRUDER"
-            raise gcmd.error(error_str)
+        tool = self._find_unit_tool(tool_key, gcmd)
         self._check_tool(tool, kind, gcmd)
 
         session = AFCDockPathSession(tool, kind, self._approach(tool, kind))

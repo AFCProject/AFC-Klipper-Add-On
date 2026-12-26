@@ -87,3 +87,15 @@ ASSERT TEST="{ printer.toolhead.position.z == 18.0 }"
 AFC_SELECT_TOOL TOOL=extruder RESTORE_AXIS=
 ASSERT TEST="{ printer.toolhead.position.y == 12.0 }"
 ASSERT TEST="{ printer.toolhead.position.z == 36.0 }"
+
+# The dock calibration jogs relative to the toolhead position
+G1 X50 Y60 Z10 F6000
+ASSERT TEST="{ 'gcode_macro AFC_CALIBRATE_DOCK' not in printer }"
+AFC_CALIBRATE_DOCK
+AFC_CALIBRATE_DOCK REPORT=1
+AFC_CALIBRATE_DOCK EXTRUDER=extruder1 X=-10 Y=0.05 Z=1
+ASSERT TEST="{ printer.toolhead.position.x == 40 }"
+ASSERT TEST="{ printer.toolhead.position.y == 60.05 }"
+ASSERT TEST="{ printer.toolhead.position.z == 11 }"
+
+EXPECT_LOG extruder1 position: X: 40.0 Y: 60.05 Z: 11.0

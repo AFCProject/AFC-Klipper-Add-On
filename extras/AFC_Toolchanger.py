@@ -42,6 +42,11 @@ except:
     err_str = ERROR_STR.format(import_lib="AFC_dock_path", trace=traceback.format_exc())
     raise error(err_str)
 
+try: from extras.AFC_dock_position import AFCDockPositionCalibration
+except:
+    err_str = ERROR_STR.format(import_lib="AFC_dock_position", trace=traceback.format_exc())
+    raise error(err_str)
+
 try: from extras.AFC_respond import AFCprompt
 except:
     err_str = ERROR_STR.format(import_lib="AFC_respond", trace=traceback.format_exc())
@@ -185,6 +190,7 @@ class AfcToolchanger(afcUnit):
                                          self.cmd_AFC_SET_ACTIVE_TOOL_help,
                                          self.cmd_AFC_SET_ACTIVE_TOOL_options)
         self.dock_path = AFCDockPathCalibration(self)
+        self.dock_position = AFCDockPositionCalibration(self)
 
         self.gcode_macro: PrinterGCodeMacro = self.printer.load_object(config, 'gcode_macro')
         self.gcode_move: GCodeMove = self.printer.load_object(config, 'gcode_move')

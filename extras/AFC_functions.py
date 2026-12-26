@@ -1621,7 +1621,7 @@ class afcFunction:
         Open a prompt to start AFC calibration by selecting a unit to calibrate.
 
         Creates buttons for each unit and allows calibrating all lanes across all units. The dock
-        path calibration is only offered with a toolchanger unit that changes tools itself, set
+        calibrations are only offered with a toolchanger unit that changes tools itself, set
         with `backend: atc` or `backend: native`. The tool Z calibration needs its `z_probe` set.
 
         Usage
@@ -1664,6 +1664,9 @@ class afcFunction:
                        "primary" if visible_count % 2 == 0 else "secondary"))
         visible_count += 1
         if any(unit.native_swap for unit in self.afc.units.values()):
+            buttons.append(("Dock Position Calibration", "AFC_CALIBRATE_DOCK",
+                           "primary" if visible_count % 2 == 0 else "secondary"))
+            visible_count += 1
             buttons.append(("Dock Path Calibration", "AFC_CALIBRATE_DOCK_PATH",
                            "primary" if visible_count % 2 == 0 else "secondary"))
             visible_count += 1

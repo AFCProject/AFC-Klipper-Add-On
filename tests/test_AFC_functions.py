@@ -1501,8 +1501,9 @@ class TestCmdAfcCalibration:
 
         assert self._menu_buttons(func) == [
             "Toolhead Calibration|AFC_TOOLHEAD_CALIBRATION|primary",
-            "Dock Path Calibration|AFC_CALIBRATE_DOCK_PATH|secondary",
-            "Button Calibration|AFC_BUTTON_CALIBRATION|primary"]
+            "Dock Position Calibration|AFC_CALIBRATE_DOCK|secondary",
+            "Dock Path Calibration|AFC_CALIBRATE_DOCK_PATH|primary",
+            "Button Calibration|AFC_BUTTON_CALIBRATION|secondary"]
 
     def test_dock_path_entry_style_continues_after_an_odd_number_of_units(self) -> None:
         func, _ = _make_calibration_func()
@@ -1514,7 +1515,8 @@ class TestCmdAfcCalibration:
         assert self._menu_buttons(func) == [
             "Tools|UNIT_CALIBRATION UNIT=Tools|primary",
             "Toolhead Calibration|AFC_TOOLHEAD_CALIBRATION|secondary",
-            "Dock Path Calibration|AFC_CALIBRATE_DOCK_PATH|primary"]
+            "Dock Position Calibration|AFC_CALIBRATE_DOCK|primary",
+            "Dock Path Calibration|AFC_CALIBRATE_DOCK_PATH|secondary"]
 
     def test_tool_z_entry_shown_with_a_z_probe_and_asks_for_confirmation(self) -> None:
         func, _ = _make_calibration_func()
@@ -1526,9 +1528,10 @@ class TestCmdAfcCalibration:
 
         assert self._menu_buttons(func) == [
             "Toolhead Calibration|AFC_TOOLHEAD_CALIBRATION|primary",
-            "Dock Path Calibration|AFC_CALIBRATE_DOCK_PATH|secondary",
-            "Tool Z Calibration|AFC_CALIBRATE_TOOL_Z PROMPT=1|primary",
-            "Button Calibration|AFC_BUTTON_CALIBRATION|secondary"]
+            "Dock Position Calibration|AFC_CALIBRATE_DOCK|secondary",
+            "Dock Path Calibration|AFC_CALIBRATE_DOCK_PATH|primary",
+            "Tool Z Calibration|AFC_CALIBRATE_TOOL_Z PROMPT=1|secondary",
+            "Button Calibration|AFC_BUTTON_CALIBRATION|primary"]
 
     def test_tool_z_entry_style_continues_after_an_odd_number_of_entries(self) -> None:
         func, _ = _make_calibration_func()

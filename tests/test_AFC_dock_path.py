@@ -397,6 +397,27 @@ class TestRequirePosition:
         _raises(cal._require_position, _build_gcmd(), PRINT_STARTED)
 
 
+class TestOccupiedDock:
+    def test_the_saved_position_of_a_tool_is_found(self):
+        unit, exts, cal = _make(start=False)
+        exts[0].params["params_park_x"] = 200.0
+        unit.transform.next_transform.position = [100.0, 10.0, 300.0, 0.0]
+        assert cal._occupied_dock() is exts[1]
+
+    @pytest.mark.parametrize("position", [[100.1, 10.0, 300.0, 0.0], [100.0, 10.1, 300.0, 0.0],
+                                          [100.0, 10.0, 300.1, 0.0]])
+    def test_a_toolhead_that_left_the_dock_on_any_axis_is_clear(self, position):
+        unit, _, cal = _make(start=False)
+        unit.transform.next_transform.position = position
+        assert cal._occupied_dock() is None
+
+    def test_a_tool_without_a_full_position_is_skipped(self):
+        unit, exts, cal = _make(start=False, tools=1)
+        del exts[0].params["params_park_z"]
+        unit.transform.next_transform.position = [100.0, 10.0, 300.0, 0.0]
+        assert cal._occupied_dock() is None
+
+
 class TestCheckTool:
     def _check(self, cal, tool, kind, message):
         _raises(lambda gcmd: cal._check_tool(tool, kind, gcmd), _build_gcmd(), message)
@@ -429,11 +450,35 @@ class TestCheckTool:
         self._check(cal, exts[0], "pickup",
                     "extruder uses custom_tool_swap, it has no dock path")
 
+    def test_a_unit_with_only_custom_swaps_is_refused(self):
+        unit, exts, cal = _make(start=False)
+        for ext in exts:
+            ext.uses_native_swap.return_value = False
+        # Only installed when a tool of the unit is changed by AFC itself
+        unit.transform.next_transform = None
+        self._check(cal, exts[0], "pickup",
+                    "extruder uses custom_tool_swap, it has no dock path")
+
     def test_missing_params_are_named(self):
         _, exts, cal = _make(start=False)
         del exts[0].params["params_park_x"], exts[0].params["params_safe_y"]
         self._check(cal, exts[0], "pickup",
-                    "Set params_park_x, params_safe_y for extruder before calibrating its path")
+                    "Set params_park_x, params_safe_y for extruder before calibrating its path. "
+                    "AFC_CALIBRATE_DOCK finds the dock position")
+
+    def test_the_dock_calibration_is_not_mentioned_when_the_position_is_set(self):
+        _, exts, cal = _make(start=False)
+        del exts[0].params["params_safe_y"]
+        self._check(cal, exts[0], "pickup",
+                    "Set params_safe_y for extruder before calibrating its path")
+
+    def test_a_toolhead_that_is_still_in_a_dock_is_refused(self):
+        unit, exts, cal = _make("dropoff", start=False)
+        exts[1].params["params_park_x"] = 200.0
+        unit.transform.next_transform.position = [200.0, 10.0, 300.0, 0.0]
+        self._check(cal, exts[0], "dropoff",
+                    "The toolhead is still in the dock of extruder1. Jog it clear before "
+                    "calibrating a path, which starts with a move to params_safe_y")
 
     @pytest.mark.parametrize("kind", ["pickup", "dropoff"])
     def test_gcode_that_does_not_use_the_path_is_refused(self, kind):
@@ -684,6 +729,50 @@ class TestSessionText:
         _, _, cal = _make(pin=None)
         assert cal._session_text(cal.session) == ["Jog step: 1 mm",
                                                   TestShowSession.HINT]
+
+
+class TestFindUnitTool:
+    def test_a_tool_of_the_unit_is_returned(self):
+        _, exts, cal = _make(start=False)
+        assert cal._find_unit_tool("extruder1", _build_gcmd()) is exts[1]
+
+    def test_an_unknown_name_is_refused(self):
+        _, _, cal = _make(start=False)
+        _raises(lambda gcmd: cal._find_unit_tool("bogus", gcmd), _build_gcmd(),
+                "Key:bogus invalid for EXTRUDER")
+
+    def test_a_tool_of_another_unit_is_refused(self):
+        _, exts, cal = _make(start=False)
+        exts[1].tc_unit_obj = MagicMock()
+        _raises(lambda gcmd: cal._find_unit_tool("extruder1", gcmd), _build_gcmd(),
+                "Key:extruder1 invalid for EXTRUDER")
+
+
+class TestHasDockPosition:
+    def test_zero_counts_as_set(self):
+        _, exts, cal = _make(start=False)
+        exts[0].params = {"params_park_x": 0, "params_park_y": 0, "params_park_z": 0}
+        assert cal._has_dock_position(exts[0]) is True
+
+    @pytest.mark.parametrize("missing", ["params_park_x", "params_park_y", "params_park_z"])
+    def test_every_axis_is_needed(self, missing):
+        _, exts, cal = _make(start=False)
+        del exts[0].params[missing]
+        assert cal._has_dock_position(exts[0]) is False
+
+
+class TestCrossButtons:
+    def test_every_button_uses_the_command_and_the_step(self):
+        _, _, cal = _make(start=False)
+        center = ("Middle", "M", "error")
+        assert cal._cross_buttons("JOG A=1", 0.5, center) == [
+            [("0.1", "JOG A=1 STEP=0.1", "secondary"), ("0.5", "JOG A=1 STEP=0.5", "primary"),
+             ("1", "JOG A=1 STEP=1", "secondary"), ("5", "JOG A=1 STEP=5", "secondary"),
+             ("25", "JOG A=1 STEP=25", "secondary")],
+            [("Y+", "JOG A=1 Y=0.5", "info")],
+            [("X-", "JOG A=1 X=-0.5", "info"), center, ("X+", "JOG A=1 X=0.5", "info")],
+            [("Y-", "JOG A=1 Y=-0.5", "info")],
+            [("Z+", "JOG A=1 Z=0.5", "info"), ("Z-", "JOG A=1 Z=-0.5", "info")]]
 
 
 class TestJogButtons:

@@ -208,12 +208,57 @@ param is missing stops the change with an error naming the param.
 To use your own moves, set `pickup_gcode` and `dropoff_gcode`. They replace the built-in ones.
 `AFC_LOG MSG=<text> LEVEL=<info|debug>` writes a message to `AFC.log` from any gcode.
 
-## Calibrating the pickup and dropoff paths
+## Calibrating the docks
+
+Calibrate each tool in two steps, in this order:
+
+1. `AFC_CALIBRATE_DOCK` finds the dock position, `params_park_x/y/z`.
+2. `AFC_CALIBRATE_DOCK_PATH` records the pickup and dropoff paths, which are relative to it.
+
+### Finding the dock positions
+
+`AFC_CALIBRATE_DOCK` finds `params_park_x/y/z` with `backend: native` and `backend: atc`. It is also
+in the `AFC_CALIBRATION` menu as `Dock Position Calibration`. It is refused while a dock path
+calibration is running.
+
+1. Home the printer with no print running, then mount the tool by hand.
+2. Run `AFC_CALIBRATE_DOCK` and select the tool, or run `AFC_CALIBRATE_DOCK EXTRUDER=extruder1`.
+3. Jog with the buttons until the tool is in its final resting place in the dock, with the toolhead
+   still attached. Include a slide that locks the tool in, but not one that releases the toolhead.
+   This is the `0` point of the paths. The buttons at the top set the step. Jogs run at 10 mm/s and
+   log the new position in the console, press `Refresh` to update the dialog. The controls of the
+   web interface work too. Keep the motors on, a toolhead moved by hand is not tracked.
+4. Press `Save`. The position is used from the next tool change on and is written to the
+   `[AFC_extruder]` section of the tool. If the options are commented out there, they are added to
+   `AFC_auto_vars.cfg` instead.
+5. Jog the toolhead clear of the dock, back the way it came in, then press `Dock paths` to go on
+   to the next step. Tool changes and the path calibration both start with a move to
+   `params_safe_y`, which would drag a seated tool through its dock. The path calibration refuses
+   to start while the toolhead is still at the saved position. This only catches the exact
+   position, it does not notice a toolhead that was jogged just a little.
+
+A slide goes in the paths. For a dock where the tool enters 8 mm to the side, slides to the saved X
+to lock and the toolhead then backs out in Y, the recorded paths look like this:
+
+```
+params_dropoff_path: [{'x': -8, 'y': 4}, {'x': -8, 'y': 0}, {'x': 0}, {'y': 40}]
+params_pickup_path: [{'x': 0, 'y': 40}, {'y': 0}, {'x': -8, 'verify': 1}, {'y': 40}]
+```
+
+`AFC_CALIBRATE_DOCK REPORT=1` logs the dock position of every tool. The paths, `params_safe_y` and
+the speeds depend on the toolhead and are not measured. Custom `pickup_gcode` and `dropoff_gcode`
+only follow the saved position if they read `params_park_x/y/z`.
+
+If Z is homed by touching the bed with the nozzle, the dock Z depends on the tool that was mounted
+while homing. Home with the same tool when calibrating and printing.
+
+### Recording the pickup and dropoff paths
 
 `AFC_CALIBRATE_DOCK_PATH` records `params_dropoff_path` and `params_pickup_path` while you jog the
-toolhead through the dock, with a dialog in Mainsail and Fluidd. First set `params_park_x/y/z`,
-`params_safe_y`, `params_fast_speed` and `params_path_speed`, and home the printer. Start with the
-dropoff, since it needs the tool mounted and leaves it in the dock for the pickup.
+toolhead through the dock, with a dialog in Mainsail and Fluidd. First find `params_park_x/y/z` with
+`AFC_CALIBRATE_DOCK`, set `params_safe_y`, `params_fast_speed` and `params_path_speed`, and home the
+printer. Start with the dropoff, since it needs the tool mounted and leaves it in the dock for the
+pickup.
 
 It works with `backend: atc` and `backend: native`. With your own `pickup_gcode` or `dropoff_gcode`
 the gcode has to use `params_pickup_path` or `params_dropoff_path`, otherwise the calibration
