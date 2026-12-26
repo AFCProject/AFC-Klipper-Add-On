@@ -12,6 +12,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   extruder's move is now queued when the BMCU's motor is driven.
 - BMCU: a pull-back no longer fails the moment its buffer reaches a stop. The buffer has to
   stay there for two seconds, so a tip that snags briefly in a bend or connector is pulled on.
+- BMCU: an unload from a Snapmaker U1 head left the tip pinched in the extruder's gears or
+  just past the head sensor. The extruder now retracts `tool_stn_unload` at
+  `tool_unload_speed` in one move, as AFC's own unload does, with the BMCU pulling the same
+  length beside it; the sensor is checked after the whole length, with
+  `tool_max_unload_attempts` further moves. Moves still queued are waited out first, so
+  the BMCU does not pull against gears that have not started.
+- BMCU: with `rewind_on_unload` off, an unload now pulls the tip `unload_head_retract`
+  (100 mm by default, 0 for none) back from the head instead of leaving it at the sensor.
+- BMCU: the two seconds a strand may be held run on from one pull-back to the next of the
+  same unload.
+- BMCU: a load into a Snapmaker U1 head failed on a low coil reading although the filament
+  had gone in. The load is now proven as Snapmaker's own is: by the BMCU measuring the
+  strand going in, or by the coil, read while the last push runs and against Snapmaker's
+  limits (`u1_coil_threshold_hard`, `u1_coil_threshold_soft`, no longer divided).
+- BMCU: another try of a load the gears did not take pushed again from where the strand
+  stuck. The BMCU now pulls it back and feeds it to the head sensor first.
 
 ## [12-13-2026]
 ### Fixed
