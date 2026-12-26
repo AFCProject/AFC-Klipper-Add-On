@@ -75,12 +75,13 @@ class Atc(UnitType):
         """
         if sel.unit_name == "Turtle_1":
             sel.unit_name = DEFAULT_UNIT_NAME
-        text = render_atc_config(sel.unit_name, sel.atc_tools)
+        hydra = sel.atc_board_type == "Hydra"
+        text = render_atc_config(sel.unit_name, sel.atc_tools, hydra)
         with tempfile.TemporaryDirectory() as workdir:
             generated = Path(workdir) / "AFC_Hardware.cfg"
             generated.write_text(text)
             safe_copy(ctx, console, prompter, generated, ctx.afc_config_dir / "AFC_Hardware.cfg")
-        if sel.atc_board_type == "Hydra":
+        if hydra:
             self._copy_hydra(ctx, console, prompter, sel)
 
     def _copy_hydra(

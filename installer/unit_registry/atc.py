@@ -39,19 +39,34 @@ def tool_extruder_name(index: int) -> str:
     return "extruder" if index == 0 else f"extruder{index}"
 
 
-def render_atc_config(unit_name: str, num_tools: int) -> str:
+def tool_led_options(index: int, hydra: bool) -> str:
+    """
+    The status LED options of a tool, commented out if the Hydra board has no LED for it.
+
+    :param index: 0 based tool number
+    :param hydra: True if the tools are connected to a Hydra board
+    :return str: the option lines, without a newline at the end
+    """
+    if hydra and index < HYDRA_HOTENDS:
+        return f"led_name: neopixel tool_{index}\nstatus_led_idx: 1"
+    return "#led_name: neopixel <name>\n#status_led_idx: 1"
+
+
+def render_atc_config(unit_name: str, num_tools: int, hydra: bool = False) -> str:
     """
     The text of `AFC_Hardware.cfg` for an ATC with the given number of tools.
 
     :param unit_name: name of the `[AFC_Toolchanger]` section the tools belong to
     :param num_tools: number of tools, each one gets an `[AFC_extruder]` section
+    :param hydra: True to use the LEDs of `AFC_Hydra.cfg` as the status LEDs of the tools
     :return str: the rendered hardware file
     """
     parts: List[str] = [_render("header"), _render("unit", unit_name=unit_name)]
     for index in range(num_tools):
         parts.append("\n")
         parts.append(
-            _render("tool", unit_name=unit_name, extruder_name=tool_extruder_name(index))
+            _render("tool", unit_name=unit_name, extruder_name=tool_extruder_name(index),
+                    led_options=tool_led_options(index, hydra))
         )
     return "".join(parts)
 
@@ -77,6 +92,6 @@ def trim_hydra_config(path: Path, num_tools: int) -> None:
     for index in range(len(names), HYDRA_HOTENDS):
         delete_section(path, tool_extruder_name(index))
         # delete_section would leave the commented out tachometer options behind
-        remove_section_block(path, f"[heater_fan he{index + 1}_fan]")
-        delete_section(path, f"neopixel th{index + 1}")
+        remove_section_block(path, f"[heater_fan he{index}_fan]")
+        delete_section(path, f"neopixel tool_{index}")
     set_key_in_section(path, "[controller_fan hydra_fan]", "heater", ", ".join(names))

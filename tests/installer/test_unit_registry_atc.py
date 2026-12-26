@@ -14,6 +14,7 @@ from installer.unit_registry.atc import (
     hydra_extruder_names,
     render_atc_config,
     tool_extruder_name,
+    tool_led_options,
     trim_hydra_config,
 )
 from installer.unit_registry.options import NumberOption
@@ -75,6 +76,20 @@ class TestToolExtruderName:
         assert tool_extruder_name(index) == "extruder" + str(index)
 
 
+class TestToolLedOptions:
+    COMMENTED = "#led_name: neopixel <name>\n#status_led_idx: 1"
+
+    @pytest.mark.parametrize("index,led", [(0, "tool_0"), (7, "tool_7")])
+    def test_a_hydra_tool_uses_the_led_of_its_port(self, index: int, led: str) -> None:
+        assert tool_led_options(index, True) == "led_name: neopixel " + led + "\nstatus_led_idx: 1"
+
+    def test_a_tool_past_the_hydra_outputs_is_commented_out(self) -> None:
+        assert tool_led_options(8, True) == self.COMMENTED
+
+    def test_without_a_hydra_it_is_commented_out(self) -> None:
+        assert tool_led_options(0, False) == self.COMMENTED
+
+
 class TestTemplates:
     def test_the_three_template_files_ship(self) -> None:
         assert sorted(p.name for p in TEMPLATE_DIR.iterdir()) == [
@@ -83,7 +98,8 @@ class TestTemplates:
     def test_only_the_known_placeholders_are_used_and_nothing_else_has_a_dollar(self) -> None:
         for path in TEMPLATE_DIR.iterdir():
             text = path.read_text()
-            assert set(re.findall(r"\$(\w+)", text)) <= {"unit_name", "extruder_name"}
+            assert set(re.findall(r"\$(\w+)", text)) <= {
+                "unit_name", "extruder_name", "led_options"}
             assert "$" not in re.sub(r"\$\w+", "", text), path.name
 
 
@@ -116,6 +132,18 @@ class TestRenderAtcConfig:
         text = render_atc_config("Tools", 8)
         assert text.count("[AFC_extruder ") == 8
 
+    def test_a_hydra_tool_has_an_led_that_the_board_file_defines(self) -> None:
+        text = render_atc_config("Tools", 9, hydra=True)
+        leds = re.findall(r"^led_name: (.+)\nstatus_led_idx: 1$", text, re.M)
+        assert leds == [name for name in hydra_sections(HYDRA_TEMPLATE.read_text())
+                        if name.startswith("neopixel")]
+        assert text.count("#led_name: ") == 1
+
+    def test_no_led_is_set_without_a_hydra(self) -> None:
+        text = render_atc_config("Tools", 2)
+        assert not re.search(r"^(led_name|status_led_idx)", text, re.M)
+        assert text.count("#led_name: ") == 2
+
 
 class TestHydraExtruderNames:
     @pytest.mark.parametrize("tools,expected", [
@@ -144,8 +172,8 @@ class TestTrimHydraConfig:
     def test_only_the_hotends_with_a_tool_are_left(self, tmp_path: Path) -> None:
         text = self.trimmed(tmp_path, 2)
         assert hydra_sections(text) == [
-            "extruder", "extruder1", "heater_fan he1_fan", "heater_fan he2_fan",
-            "neopixel th1", "neopixel th2"]
+            "extruder", "extruder1", "heater_fan he0_fan", "heater_fan he1_fan",
+            "neopixel tool_0", "neopixel tool_1"]
         assert "\nheater: extruder, extruder1\n" in text
 
     def test_the_rest_of_the_file_is_kept(self, tmp_path: Path) -> None:
@@ -159,7 +187,7 @@ class TestTrimHydraConfig:
     def test_a_removed_fan_takes_its_comments_along(self, tmp_path: Path, tools: int) -> None:
         text = self.trimmed(tmp_path, tools)
         assert re.findall(r"^# tachometer_pin: Hydra:(\w+)$", text, re.M) == [
-            *[f"FAN{number}_TACH" for number in range(1, tools + 1)], "BOARD_FAN_TACH"]
+            *[f"TAC{number}" for number in range(tools)], "TAC8"]
         assert text.count("3 pin TACH enabled hotend fan") == tools
         assert text.count("3 pin TACH enabled controller fan") == 1
         assert "\n\n\n" not in text
@@ -250,11 +278,12 @@ class TestAtcCopyHydra:
         ctx, sel, console, prompter = self.run(printer_tree, [])
         tool_unit().copy_files(ctx, console, prompter, sel)
         cfg = ctx.afc_config_dir
+        assert (cfg / "AFC_Hardware.cfg").read_text() == render_atc_config("Tools", 2, hydra=True)
         assert (cfg / "mcu" / "Hydra.cfg").read_text() == (
             REPO_ROOT / "config" / "mcu" / "Hydra.cfg").read_text()
         assert hydra_sections((cfg / "AFC_Hydra.cfg").read_text()) == [
-            "extruder", "extruder1", "heater_fan he1_fan", "heater_fan he2_fan",
-            "neopixel th1", "neopixel th2"]
+            "extruder", "extruder1", "heater_fan he0_fan", "heater_fan he1_fan",
+            "neopixel tool_0", "neopixel tool_1"]
         assert console.messages == []
 
     def test_existing_files_are_kept_when_the_user_skips(self, printer_tree: PrinterTree) -> None:
@@ -402,7 +431,7 @@ class TestInstallAfcAtc:
         text = (ctx.afc_config_dir / "AFC_Hardware.cfg").read_text()
         # The tip cut servo example is not in this file, so only the generated text is left, and
         # neither the ramming pin, the extruder mapping nor a buffer was applied to it.
-        assert text == render_atc_config("Tools", 3)
+        assert text == render_atc_config("Tools", 3, hydra=True)
         assert "pin_tool_start" not in text
         assert "extruder_name" not in text
         assert console.messages == []

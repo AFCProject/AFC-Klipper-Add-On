@@ -31,10 +31,14 @@ class TestHydraMcu:
         assert read(MCU_FILE)["board_pins Hydra"]["mcu"] == "Hydra"
 
     def test_every_port_has_an_alias(self):
-        per_hotend = ("HE", "TH", "SW", "FAN", "RGB")
-        expected = {f"{port}{n}" for port in per_hotend for n in range(1, 9)}
-        expected |= {f"FAN{n}_TACH" for n in range(1, 9)} | {"BOARD_FAN", "BOARD_FAN_TACH"}
+        per_hotend = ("HE", "TH", "ES", "FAN", "TAC", "RGB")
+        expected = {f"{port}{n}" for port in per_hotend for n in range(8)} | {"FAN8", "TAC8"}
         assert {name for name, _ in aliases()} == expected
+
+    def test_the_thermistors_are_on_consecutive_pins(self):
+        pins = dict(aliases())
+        assert [pins[f"TH{n}"] for n in range(8)] == [
+            "PA0", "PA1", "PA2", "PA3", "PA4", "PA5", "PA6", "PA7"]
 
     def test_no_alias_or_pin_is_used_twice(self):
         names, pins = zip(*aliases())
@@ -53,7 +57,7 @@ class TestHydraTemplate:
         assert used
         assert used <= {name for name, _ in aliases()}
 
-    @pytest.mark.parametrize("number,extruder", list(enumerate(EXTRUDERS, 1)))
+    @pytest.mark.parametrize("number,extruder", list(enumerate(EXTRUDERS)))
     def test_a_hotend_uses_the_ports_of_one_number(self, number, extruder):
         config = read(TEMPLATE)
         assert config[extruder]["heater_pin"] == f"Hydra:HE{number}"
@@ -61,11 +65,11 @@ class TestHydraTemplate:
         fan = config[f"heater_fan he{number}_fan"]
         assert fan["heater"] == extruder
         assert fan["pin"] == f"Hydra:FAN{number}"
-        assert config[f"neopixel th{number}"]["pin"] == f"Hydra:RGB{number}"
+        assert config[f"neopixel tool_{number}"]["pin"] == f"Hydra:RGB{number}"
 
     @pytest.mark.parametrize("header,alias", [
-        *[(f"[heater_fan he{n}_fan]", f"FAN{n}_TACH") for n in range(1, 9)],
-        ("[controller_fan hydra_fan]", "BOARD_FAN_TACH"),
+        *[(f"[heater_fan he{n}_fan]", f"TAC{n}") for n in range(8)],
+        ("[controller_fan hydra_fan]", "TAC8"),
     ])
     def test_the_tachometer_of_a_fan_is_commented_out(self, header, alias):
         block = TEMPLATE.read_text().split(f"{header}\n")[1].split("\n\n")[0].splitlines()
