@@ -229,8 +229,8 @@ calibration is running.
    log the new position in the console, press `Refresh` to update the dialog. The controls of the
    web interface work too. Keep the motors on, a toolhead moved by hand is not tracked.
 4. Press `Save`. The dialog confirms it at the top. The position is used from the next tool change
-   on and is written to the `[AFC_extruder]` section of the tool. If the options are commented out
-   there, they are added to `AFC_auto_vars.cfg` instead.
+   on and is written to the `[AFC_extruder]` section of the tool. Options that are
+   commented out there are uncommented. Options that are missing are added to `AFC_auto_vars.cfg`.
 5. Jog the toolhead clear of the dock, back the way it came in, before you go on to the paths. Tool
    changes and the path calibration start with a small Z lift and a move to `params_safe_y`, which
    can damage the dock while the tool is still in it. The path calibration refuses to start while

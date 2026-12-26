@@ -104,7 +104,8 @@ class AFCDockPositionCalibration(AFCDockCalibration):
             value = round(position, 3)
             change_msg = f"\n {tool.name} {option}: New: {value} Old: {tool.params.get(option)}"
             tool.params[option] = value
-            self.afc.function.ConfigRewrite(tool.fullname, option, value, change_msg)
+            self.afc.function.ConfigRewrite(tool.fullname, option, value, change_msg,
+                                            uncomment=True)
 
     def _saved_text(self, tool: AFCExtruder) -> str:
         """

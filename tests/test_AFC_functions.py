@@ -110,13 +110,13 @@ class TestConfigRewrite:
     SECTION = "AFC_Toolchanger Tools"
     KEY = "params_pickup_path"
 
-    def _rewrite(self, tmp_path, text, value="[1]", msg=""):
+    def _rewrite(self, tmp_path, text, value="[1]", msg="", **kwargs):
         func = _make_real_func()
         func.afc.cfgloc = str(tmp_path)
         func.auto_var_file = str(tmp_path / "AFC_auto_vars.cfg")
         config = tmp_path / "AFC_Hardware.cfg"
         config.write_text(text)
-        func.ConfigRewrite(self.SECTION, self.KEY, value, msg)
+        func.ConfigRewrite(self.SECTION, self.KEY, value, msg, **kwargs)
         return func, config.read_text()
 
     def test_every_line_of_the_old_value_is_replaced(self, tmp_path):
@@ -171,6 +171,83 @@ class TestConfigRewrite:
         assert func.logger.messages == [
             ("info", "\n<span class=info--text>Key params_pickup_path not found in section "
                      "AFC_Toolchanger Tools added to AFC_auto_vars.cfg file</span>")]
+
+    def test_a_commented_option_is_uncommented_on_request(self, tmp_path):
+        func, text = self._rewrite(
+            tmp_path, "[AFC_Toolchanger Tools]\n#params_pickup_path: 0\nbackend: atc\n",
+            msg="done", uncomment=True)
+        assert text == "[AFC_Toolchanger Tools]\nparams_pickup_path: [1]\nbackend: atc\n"
+        assert not (tmp_path / "AFC_auto_vars.cfg").exists()
+        assert func.logger.messages == [
+            ("info", "done\n<span class=info--text>Saved params_pickup_path:[1] in "
+                     "AFC_Toolchanger Tools section to configuration file</span>")]
+
+    @pytest.mark.parametrize("option, uncomment", [("#params_pickup_path: 0\n", False),
+                                                   ("backend: atc\n", True)])
+    def test_the_auto_vars_file_is_used_without_request_or_comment(self, tmp_path, option,
+                                                                   uncomment):
+        original = f"[AFC_Toolchanger Tools]\n{option}"
+        func, text = self._rewrite(tmp_path, original, uncomment=uncomment)
+        assert text == original
+        saved = (tmp_path / "AFC_auto_vars.cfg").read_text()
+        assert "[AFC_Toolchanger Tools]\nparams_pickup_path : [1]\n" in saved
+        assert func.logger.messages == [
+            ("info", "\n<span class=info--text>Key params_pickup_path not found in section "
+                     "AFC_Toolchanger Tools added to AFC_auto_vars.cfg file</span>")]
+
+    def test_an_active_option_in_another_file_wins_over_a_commented_one(self, tmp_path):
+        auto_vars = tmp_path / "AFC_auto_vars.cfg"
+        auto_vars.write_text("[AFC_Toolchanger Tools]\nparams_pickup_path : 5\n")
+        original = "[AFC_Toolchanger Tools]\n#params_pickup_path: 0\n"
+        func, text = self._rewrite(tmp_path, original, uncomment=True)
+        assert text == original
+        assert auto_vars.read_text() == "[AFC_Toolchanger Tools]\nparams_pickup_path: [1] \n"
+        assert func.logger.messages == [
+            ("info", "\n<span class=info--text>Saved params_pickup_path:[1] in "
+                     "AFC_Toolchanger Tools section to configuration file</span>")]
+
+
+class TestUncommentOption:
+    HEADER = "[AFC_extruder extruder1]\n"
+
+    def _uncomment(self, tmp_path, text, filename="AFC_Hardware.cfg"):
+        func = _make_real_func()
+        func.afc.cfgloc = str(tmp_path)
+        config = tmp_path / filename
+        config.write_text(text)
+        found = func._uncomment_option("AFC_extruder extruder1", "params_park_x", 142.2)
+        assert func.logger.messages == []
+        return found, config.read_text()
+
+    @pytest.mark.parametrize("line, expected", [
+        ("#params_park_x: 0\n", "params_park_x: 142.2\n"),
+        ("# params_park_x = 0\n", "params_park_x: 142.2\n"),
+        ("#params_park_x:", "params_park_x: 142.2\n"),
+        ("#params_park_x: 0 # dock\n", "params_park_x: 142.2 # dock\n"),
+    ])
+    def test_the_line_is_replaced(self, tmp_path, line, expected):
+        assert self._uncomment(tmp_path, self.HEADER + line) == (True, self.HEADER + expected)
+
+    def test_only_the_first_match_in_the_section_is_replaced(self, tmp_path):
+        before = f"[AFC_extruder extruder]\n#params_park_x: 0\n{self.HEADER}#params_park_y: 0\n"
+        after = "#params_park_x: 1\n[other]\n#params_park_x: 0\n"
+        assert self._uncomment(tmp_path, f"{before}#params_park_x: 0\n{after}") == (
+            True, f"{before}params_park_x: 142.2\n{after}")
+
+    @pytest.mark.parametrize("text", [
+        "[AFC_extruder extruder10]\n#params_park_x: 0\n",
+        "[AFC_extruder extruder1]\n#params_park_x_max: 0\n",
+        "[AFC_extruder extruder1]\n# Set params_park_x: first\n",
+        "[AFC_extruder extruder1]\n#[AFC_extruder extruder2]\n#params_park_x: 0\n",
+        "#[AFC_extruder extruder1]\n#params_park_x: 0\n",
+    ])
+    def test_other_lines_are_kept(self, tmp_path, text):
+        assert self._uncomment(tmp_path, text) == (False, text)
+
+    def test_only_cfg_files_are_changed(self, tmp_path):
+        (tmp_path / "folder.cfg").mkdir()
+        text = f"{self.HEADER}#params_park_x: 0\n"
+        assert self._uncomment(tmp_path, text, "AFC_Hardware.cfg.bak") == (False, text)
 
 
 # ── log_toolhead_pos ──────────────────────────────────────────────────────────

@@ -172,11 +172,11 @@ class TestSavePosition:
                                   "params_park_z": 308.2, "params_safe_y": 120}
         assert unit.afc.function.ConfigRewrite.call_args_list == [
             call("AFC_extruder extruder1", "params_park_x", 142.2,
-                 "\n extruder1 params_park_x: New: 142.2 Old: 140"),
+                 "\n extruder1 params_park_x: New: 142.2 Old: 140", uncomment=True),
             call("AFC_extruder extruder1", "params_park_y", -6.0,
-                 "\n extruder1 params_park_y: New: -6.0 Old: None"),
+                 "\n extruder1 params_park_y: New: -6.0 Old: None", uncomment=True),
             call("AFC_extruder extruder1", "params_park_z", 308.2,
-                 "\n extruder1 params_park_z: New: 308.2 Old: None")]
+                 "\n extruder1 params_park_z: New: 308.2 Old: None", uncomment=True)]
         assert unit.logger.messages == []
 
 
