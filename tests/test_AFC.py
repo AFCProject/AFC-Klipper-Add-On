@@ -2159,6 +2159,60 @@ class TestCmdChangeTool_NewExtruderTempParsing:
         assert "PURGE_LENGTH" in error_msg
         obj.CHANGE_TOOL.assert_not_called()
 
+def _calibrating_unit(running=True):
+    """Unit that refuses while its dock path calibration is running."""
+    unit = MagicMock()
+    unit.refuse_during_calibration.return_value = running
+    return unit
+
+
+class TestRefuseDuringCalibration:
+    def test_without_units_nothing_is_refused(self):
+        assert _make_afc()._refuse_during_calibration(MagicMock()) is False
+
+    @pytest.mark.parametrize("running, expected", [
+        ((False, False), False), ((True, False), True), ((False, True), True)])
+    def test_any_unit_with_a_calibration_refuses(self, running, expected):
+        obj = _make_afc()
+        obj.units = {str(i): _calibrating_unit(state) for i, state in enumerate(running)}
+        gcmd = MagicMock()
+        assert obj._refuse_during_calibration(gcmd) is expected
+        obj.units["0"].refuse_during_calibration.assert_called_once_with(gcmd)
+
+
+class TestMovesDuringCalibration:
+    """Homing or a lift would move the toolhead inside the dock, so nothing may run before the
+    calibration check."""
+    def _make(self):
+        obj, _, _ = _make_afc_for_change_tool()
+        obj.units = {"Tools": _calibrating_unit()}
+        obj.CHANGE_TOOL = MagicMock()
+        obj.move_z_pos = MagicMock()
+        return obj
+
+    def _assert_nothing_ran(self, obj):
+        obj._check_bypass.assert_not_called()
+        obj.function.check_homed.assert_not_called()
+        obj.move_z_pos.assert_not_called()
+
+    def test_change_tool_is_refused(self):
+        obj = self._make()
+        obj.cmd_CHANGE_TOOL(_build_gcmd(commandline="T0"))
+        self._assert_nothing_ran(obj)
+        obj.CHANGE_TOOL.assert_not_called()
+
+    def test_tool_load_is_refused(self):
+        obj = self._make()
+        # The helper replaces these with mocks on the instance
+        assert afc.TOOL_LOAD(obj, MagicMock(), gcmd=MagicMock()) is False
+        self._assert_nothing_ran(obj)
+
+    def test_tool_unload_is_refused(self):
+        obj = self._make()
+        assert afc.TOOL_UNLOAD(obj, MagicMock(), gcmd=MagicMock()) is False
+        self._assert_nothing_ran(obj)
+
+
 class TestCmdChange_ToolCheckBypass_CheckHomed():
     def _make_gcmd(self):
         # Use a T0 command line so cmd_CHANGE_TOOL takes the simple else-branch

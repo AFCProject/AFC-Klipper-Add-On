@@ -992,6 +992,16 @@ class afc:
 
         return bypass_state
 
+    def _refuse_during_calibration(self, gcmd: AFCGcmd) -> bool:
+        """
+        Reports an error while a dock path calibration has the toolhead in a dock, where homing
+        or a lift could damage it.
+
+        :param gcmd: command context the error is reported through
+        :return bool: True if a calibration is running and the toolhead must not be moved
+        """
+        return any(unit.refuse_during_calibration(gcmd) for unit in self.units.values())
+
     def _check_bypass(self, unload: bool=False, *, gcmd: AFCGcmd) -> bool:
         """
         Helper function that checks if bypass has filament loaded
@@ -1739,6 +1749,8 @@ class afc:
         :param gcmd: command context to run load macros through, if any
         :return bool: True if load was successful, False if an error occurred.
         """
+        if self._refuse_during_calibration(gcmd): return False
+
         if not self.function.check_homed(gcmd=gcmd):
             return False
 
@@ -2295,6 +2307,8 @@ class afc:
         :param gcmd: command context to run unload macros through, if any
         :return bool: True if unloading was successful, False if an error occurred.
         """
+        if self._refuse_during_calibration(gcmd): return False
+
         # Check if the bypass filament sensor detects filament; if so unload filament and abort the tool load.
         if self._check_bypass(unload=True, gcmd=gcmd): return False
 
@@ -2764,6 +2778,8 @@ class afc:
                 self.logger.info(f"Calling snapmakers T(n) command: {sm_command}")
                 self.run_script(sm_command, gcmd=gcmd)
                 return
+
+        if self._refuse_during_calibration(gcmd): return
 
         # Check if the bypass filament sensor detects filament; if so, abort the tool change.
         if self._check_bypass(unload=False, gcmd=gcmd): return

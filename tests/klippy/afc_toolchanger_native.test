@@ -49,3 +49,53 @@ AFC_SELECT_TOOL TOOL=extruder RESTORE_AXIS=
 ASSERT TEST="{ printer.gcode_move.gcode_position.x == 100 }"
 ASSERT TEST="{ printer.gcode_move.gcode_position.y == 100 }"
 ASSERT TEST="{ printer.gcode_move.gcode_position.z == 20 }"
+
+# Dock path calibration of a dropoff and a pickup, without detection pins
+AFC_SET_ACTIVE_TOOL EXTRUDER=extruder
+# The calibrations are in the menu, they add no macro button to the web gui
+ASSERT TEST="{ 'gcode_macro AFC_CALIBRATION' in printer }"
+ASSERT TEST="{ 'gcode_macro AFC_CALIBRATE_DOCK_PATH' not in printer }"
+ASSERT TEST="{ 'gcode_macro AFC_CALIBRATE_TOOL_Z' not in printer }"
+AFC_CALIBRATION
+AFC_CALIBRATE_DOCK_PATH
+AFC_CALIBRATE_DOCK_PATH EXTRUDER=extruder PATH=dropoff
+ASSERT TEST="{ printer.toolhead.position.y == 50.0 }"
+AFC_DOCK_PATH_JOG Y=-36
+AFC_DOCK_PATH_RECORD
+AFC_DOCK_PATH_JOG Z=-12
+AFC_DOCK_PATH_RECORD F=0.5
+AFC_DOCK_PATH_APPLY SAVE=none
+ASSERT TEST="{ printer.toolhead.position.y == 50.0 }"
+ASSERT TEST="{ printer.toolhead.position.z == 18.0 }"
+ASSERT TEST="{ printer['AFC_Toolchanger Tools'].tool is none }"
+
+AFC_CALIBRATE_DOCK_PATH EXTRUDER=extruder PATH=pickup
+AFC_DOCK_PATH_JOG Z=-10
+AFC_DOCK_PATH_JOG Y=-38
+AFC_DOCK_PATH_RECORD
+AFC_DOCK_PATH_JOG Z=16
+AFC_DOCK_PATH_RECORD
+AFC_DOCK_PATH_APPLY SAVE=none
+ASSERT TEST="{ printer.toolhead.position.y == 50.0 }"
+ASSERT TEST="{ printer.toolhead.position.z == 36.0 }"
+ASSERT TEST="{ printer['AFC_Toolchanger Tools'].tool == 'extruder' }"
+
+# Tool changes follow the recorded paths, each ends at the last point of its path
+AFC_UNSELECT_TOOL RESTORE_AXIS=
+ASSERT TEST="{ printer.toolhead.position.y == 14.0 }"
+ASSERT TEST="{ printer.toolhead.position.z == 18.0 }"
+AFC_SELECT_TOOL TOOL=extruder RESTORE_AXIS=
+ASSERT TEST="{ printer.toolhead.position.y == 12.0 }"
+ASSERT TEST="{ printer.toolhead.position.z == 36.0 }"
+
+# The dock calibration jogs relative to the toolhead position
+G1 X50 Y60 Z10 F6000
+ASSERT TEST="{ 'gcode_macro AFC_CALIBRATE_DOCK' not in printer }"
+AFC_CALIBRATE_DOCK
+AFC_CALIBRATE_DOCK REPORT=1
+AFC_CALIBRATE_DOCK EXTRUDER=extruder1 X=-10 Y=0.05 Z=1
+ASSERT TEST="{ printer.toolhead.position.x == 40 }"
+ASSERT TEST="{ printer.toolhead.position.y == 60.05 }"
+ASSERT TEST="{ printer.toolhead.position.z == 11 }"
+
+EXPECT_LOG Extruder1 position: X: 40.0 Y: 60.05 Z: 11.0

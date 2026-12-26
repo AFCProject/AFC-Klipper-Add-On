@@ -251,6 +251,26 @@ class TestAfcToolchangerInit:
         names = [c.args[1] for c in calls]
         assert "AFC_UNSELECT_TOOL" in names
 
+    def test_the_tool_z_calibration_gets_no_macro_button(self):
+        config = _make_config_for_init()
+        config.get_printer()._afc.show_macros = True
+        tool = AfcToolchanger(config)
+        calls = [c for c in tool.functions.register_commands.call_args_list
+                 if c.args[1] == "AFC_CALIBRATE_TOOL_Z"]
+        assert [c.args for c in calls] == [
+            (False, "AFC_CALIBRATE_TOOL_Z", tool.cmd_AFC_CALIBRATE_TOOL_Z,
+             tool.cmd_AFC_CALIBRATE_TOOL_Z_help)]
+
+    def test_registers_set_active_tool_command(self):
+        tool = AfcToolchanger(_make_config_for_init())
+        names = [c.args[1] for c in tool.functions.register_commands.call_args_list]
+        assert names.count("AFC_SET_ACTIVE_TOOL") == 1
+
+    def test_the_dock_path_calibration_belongs_to_the_unit(self):
+        tool = AfcToolchanger(_make_config_for_init())
+        assert tool.dock_path.unit is tool
+        assert tool.dock_path.session is None
+
     def test_registers_set_toolhead_led_command(self):
         config = _make_config_for_init()
         tool = AfcToolchanger(config)
@@ -373,6 +393,21 @@ class TestcmdAFCSelectTool:
         gcmd.error.assert_called_once_with("Printer is not homed")
         tool.tool_swap.assert_not_called()
 
+    @pytest.mark.parametrize("custom_swap", [None, "MY_SWAP"])
+    def test_a_running_calibration_refuses_before_homing(self, custom_swap):
+        tool = _make_toolchanger()
+        tool.tool_swap = MagicMock(return_value=True)
+        tool.dock_path.session = MagicMock()
+        extruder = _make_extruder_for_toolchanger(tool)
+        extruder.custom_tool_swap = custom_swap
+        gcmd = _build_gcmd({"TOOL": "extruder"})
+        with pytest.raises(Exception):
+            tool.cmd_AFC_SELECT_TOOL(gcmd)
+        gcmd.error.assert_called_once_with("Tool change to extruder failed")
+        assert tool.afc.error.AFC_error.call_count == 1
+        tool.afc.function.check_homed.assert_not_called()
+        tool.tool_swap.assert_not_called()
+
     def test_homed_printer_swaps(self):
         tool = _make_toolchanger()
         tool.tool_swap = MagicMock(return_value=True)
@@ -449,6 +484,25 @@ def _make_toolchanger_for_unselect(current_extruder=None, current_lane=None):
 
 
 class TestCmdAFCUnselectTool:
+    @pytest.mark.parametrize("custom_unselect", [None, "MY_UNSELECT"])
+    def test_a_running_calibration_refuses_before_homing(self, custom_unselect):
+        extruder = _make_extruder_obj()
+        extruder.custom_unselect = custom_unselect
+        extruder.status = State.IDLE
+        tool = _make_toolchanger_for_unselect(current_extruder=extruder)
+        tool.afc.current_state = State.IDLE
+        tool.afc.run_script = MagicMock()
+        tool.dock_path.session = MagicMock()
+        gcmd = _build_gcmd()
+        with pytest.raises(Exception):
+            tool.cmd_AFC_UNSELECT_TOOL(gcmd)
+        gcmd.error.assert_called_once_with("Unselecting the tool failed")
+        assert tool.afc.error.AFC_error.call_count == 1
+        tool.afc.function.check_homed.assert_not_called()
+        tool.afc.run_script.assert_not_called()
+        assert tool.active_tool is extruder
+        assert (tool.afc.current_state, extruder.status) == (State.IDLE, State.IDLE)
+
     def test_calls_increase_unselect(self):
         extruder = _make_extruder_obj()
         tool = _make_toolchanger_for_unselect(current_extruder=extruder)
@@ -750,6 +804,24 @@ class TestCmdAFCUnselectTool:
 
 # ── tool_swap ────────────────────────────────────────────────────────────────
 
+class TestRefuseDuringCalibration:
+    def test_without_a_calibration_nothing_is_refused(self):
+        tool = _make_toolchanger()
+        assert tool.refuse_during_calibration(_build_gcmd()) is False
+        tool.afc.error.AFC_error.assert_not_called()
+
+    @pytest.mark.parametrize("printing", [True, False])
+    def test_a_running_calibration_is_reported(self, printing):
+        tool = _make_toolchanger()
+        tool.function.in_print.return_value = printing
+        tool.dock_path.session = MagicMock()
+        gcmd = _build_gcmd()
+        assert tool.refuse_during_calibration(gcmd) is True
+        tool.afc.error.AFC_error.assert_called_once_with(
+            "my_tc: a dock path calibration is running. Apply it or run AFC_DOCK_PATH_CANCEL "
+            "before changing tools.", pause=printing, gcmd=gcmd)
+
+
 def _make_toolchanger_for_tool_swap():
     # Real __init__ already wires self.function = self.afc.function (see
     # afcUnit.__init__), so both tool_swap()'s own current-extruder lookup
@@ -777,6 +849,22 @@ def _make_lane_for_tool_swap(extruder_name="extruder1"):
 
 
 class TestToolSwap:
+    @pytest.mark.parametrize("custom_swap", [None, "MY_SWAP"])
+    def test_a_running_calibration_refuses_native_and_custom_swaps(self, custom_swap):
+        tool = _make_toolchanger_for_tool_swap()
+        tool.function.get_current_extruder_obj.return_value = None
+        tool._custom_swap = MagicMock()
+        tool.dock_path.session = MagicMock()
+        lane = _make_lane_for_tool_swap()
+        lane.extruder_obj.custom_tool_swap = custom_swap
+        assert tool.tool_swap(lane, gcmd=_build_gcmd()) is False
+        assert tool.afc.error.AFC_error.call_count == 1
+        tool._native_swap.assert_not_called()
+        tool._custom_swap.assert_not_called()
+        assert lane.extruder_obj.next_pickup is False
+        assert lane.extruder_obj.status == State.IDLE
+        assert tool.afc.current_state == State.IDLE
+
     def test_lane_extruder_status_pickup_and_next_pickup_during_swap(self):
         """lane.extruder_obj.status is TOOL_PICKUP and next_pickup is True
         while the dock/pickup sequence runs."""
@@ -1753,6 +1841,32 @@ class TestAdoptTool:
         assert tool.pending_fan_speed == 0.5
 
 
+class TestActivateMountedTool:
+    def _setup(self):
+        tool = _make_toolchanger()
+        order = []
+        tool.afc.run_script = MagicMock(side_effect=lambda script, gcmd: order.append(script))
+        tool.afc.toolhead.wait_moves.side_effect = lambda: order.append("wait_moves")
+        tool.afc.function.handle_activate_extruder.side_effect = (
+            lambda eventtime, gcmd: order.append("refresh"))
+        return tool, order
+
+    def test_a_tool_is_activated_and_its_lane_refreshed(self):
+        tool, order = self._setup()
+        gcmd = _build_gcmd()
+        tool._activate_mounted_tool(_make_native_tool(tool, "e1", "extruder1", 1), gcmd)
+        assert order == ["ACTIVATE_EXTRUDER EXTRUDER=extruder1", "wait_moves", "refresh"]
+        assert tool.afc.run_script.call_args.kwargs == {"gcmd": gcmd}
+        tool.afc.function.handle_activate_extruder.assert_called_once_with(0, gcmd=gcmd)
+
+    def test_no_tool_only_refreshes_the_lanes(self):
+        tool, order = self._setup()
+        gcmd = _build_gcmd()
+        tool._activate_mounted_tool(None, gcmd)
+        assert order == ["wait_moves", "refresh"]
+        tool.afc.function.handle_activate_extruder.assert_called_once_with(0, gcmd=gcmd)
+
+
 class TestAdoptDetectedTool:
     def _setup(self):
         tool = _make_toolchanger()
@@ -2045,6 +2159,67 @@ class TestRunTemplate:
 
 
 # _verify_detected
+
+class TestSeesTool:
+    @pytest.mark.parametrize("state, seen", [(DETECT_PRESENT, True), (DETECT_ABSENT, False),
+                                             (DETECT_UNAVAILABLE, False)])
+    def test_the_pin_of_that_tool_decides(self, state, seen):
+        tool = _make_toolchanger()
+        _make_native_tool(tool, "e1", "extruder1", 1, detect_state=DETECT_PRESENT)
+        ext = _make_native_tool(tool, detect_state=state)
+        assert tool._sees_tool(ext) is seen
+
+
+class TestCmdAFCSetActiveTool:
+    """The checks shared with an ATC are tested there, these are the ones on the pins per tool."""
+
+    def _setup(self, *states):
+        tool = _make_native_toolchanger()
+        exts = [_make_native_tool(tool, f"e{i}", f"extruder{i or ''}", i, detect_state=state)
+                for i, state in enumerate(states)]
+        for ext in exts:
+            ext.fan_name = None
+        tool.has_detection = states[0] != DETECT_UNAVAILABLE
+        tool.afc.run_script = MagicMock()
+        return tool, exts
+
+    def test_the_tool_its_pin_sees_becomes_active(self):
+        tool, exts = self._setup(DETECT_ABSENT, DETECT_PRESENT)
+        gcmd = _build_gcmd({"EXTRUDER": "extruder1"})
+        tool.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
+        assert tool.active_tool is exts[1]
+        tool.afc.run_script.assert_called_once_with("ACTIVATE_EXTRUDER EXTRUDER=extruder1",
+                                                    gcmd=gcmd)
+        assert tool.logger.messages == [("info", "my_tc tool e1 set as mounted")]
+
+    def test_a_tool_is_refused_when_only_another_pin_sees_one(self):
+        tool, _ = self._setup(DETECT_ABSENT, DETECT_PRESENT)
+        with pytest.raises(Exception) as exc:
+            tool.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "extruder"}))
+        assert str(exc.value) == "e0 is not mounted, the detection pin does not see it"
+        assert tool.active_tool is None
+
+    def test_a_tool_is_refused_when_other_pins_see_one_too(self):
+        tool, _ = self._setup(DETECT_PRESENT, DETECT_PRESENT, DETECT_ABSENT, DETECT_PRESENT)
+        with pytest.raises(Exception) as exc:
+            tool.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "extruder"}))
+        assert str(exc.value) == ("Can't set e0 as mounted, the detection pins also see e1, e3")
+        assert tool.active_tool is None
+        tool.afc.run_script.assert_not_called()
+
+    def test_none_is_refused_when_any_pin_sees_a_tool(self):
+        tool, exts = self._setup(DETECT_ABSENT, DETECT_PRESENT)
+        tool.active_tool = exts[1]
+        with pytest.raises(Exception) as exc:
+            tool.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "none"}))
+        assert str(exc.value) == "A tool is mounted, the detection pin of my_tc sees one"
+        assert tool.active_tool is exts[1]
+
+    def test_without_pins_the_user_is_trusted(self):
+        tool, exts = self._setup(DETECT_UNAVAILABLE, DETECT_UNAVAILABLE)
+        tool.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "extruder"}))
+        assert tool.active_tool is exts[0]
+
 
 class TestVerifyDetected:
     """Covers the behavior shared across detection backends: waiting, the sensor-settle pause,
@@ -3237,6 +3412,28 @@ class TestModuleImportGuard:
             "Error trying to import AFC_lane, please rerun install-afc.sh"
         )
 
+    def test_afc_dock_path_import_failure_raises_configparser_error(self):
+        with pytest.raises(configparser.Error) as exc_info:
+            _exec_afc_toolchanger_with_blocked_dependency("extras.AFC_dock_path")
+        assert str(exc_info.value).startswith(
+            "Error trying to import AFC_dock_path, please rerun install-afc.sh"
+        )
+
+    def test_afc_dock_position_import_failure_raises_configparser_error(self):
+        with pytest.raises(configparser.Error) as exc_info:
+            _exec_afc_toolchanger_with_blocked_dependency("extras.AFC_dock_position")
+        assert str(exc_info.value).startswith(
+            "Error trying to import AFC_dock_position, please rerun install-afc.sh"
+        )
+
+    def test_afc_respond_import_failure_raises_configparser_error(self):
+        # AFC_dock_path is already imported, so this reaches the guard of this module
+        with pytest.raises(configparser.Error) as exc_info:
+            _exec_afc_toolchanger_with_blocked_dependency("extras.AFC_respond")
+        assert str(exc_info.value).startswith(
+            "Error trying to import AFC_respond, please rerun install-afc.sh"
+        )
+
     def test_afc_z_probe_import_failure_raises_configparser_error(self):
         with pytest.raises(configparser.Error) as exc_info:
             _exec_afc_toolchanger_with_blocked_dependency("extras.AFC_z_probe")
@@ -3574,7 +3771,57 @@ class TestSetToolZOffset:
             ("info", "my_tc e1 gcode_z_offset: New: -0.01 Old: 0.02 (not saved)")]
 
 
+class TestConfirmToolZ:
+    def test_tells_what_will_happen_and_offers_both_ways_to_start(self):
+        tool, exts = _make_z_tool()
+        tool._confirm_tool_z(exts, 162.5, _build_gcmd())
+        assert tool.logger.messages == [("raw", f"// action:{line}") for line in (
+            "prompt_begin Tool Z calibration",
+            "prompt_text This picks up e0, e1 in turn, heats each to 162.5C and touches the bed "
+            "at X175 Y160.",
+            "prompt_text The Z offsets are set relative to e0.",
+            "prompt_text Make sure the bed is clear and the nozzles are clean before starting.",
+            "prompt_button Start and save|AFC_CALIBRATE_TOOL_Z TEMP=162.5 SAVE=1|primary",
+            "prompt_button Start without saving|AFC_CALIBRATE_TOOL_Z TEMP=162.5 SAVE=0|secondary",
+            "prompt_footer_button Back|AFC_CALIBRATION|info",
+            "prompt_footer_button Cancel|RESPOND TYPE=command MSG=action:prompt_end|warning",
+            "prompt_show")]
+
+
 class TestCmdAFCCalibrateToolZ:
+    def test_prompt_only_asks_and_neither_heats_nor_moves(self):
+        tool, exts = _make_z_tool()
+        exts[0].tool_number, exts[1].tool_number = 1, 0
+        tool._confirm_tool_z = MagicMock()
+        gcmd = _build_gcmd({"PROMPT": "1", "TEMP": "170"})
+        tool.cmd_AFC_CALIBRATE_TOOL_Z(gcmd)
+        tool._confirm_tool_z.assert_called_once_with([exts[1], exts[0]], 170.0, gcmd)
+        tool.afc.run_script.assert_not_called()
+        tool.afc.toolhead.manual_move.assert_not_called()
+        tool.z_probe.probe.assert_not_called()
+        assert tool.logger.messages == []
+
+    def test_prompt_is_refused_like_the_calibration_itself(self):
+        tool, _ = _make_z_tool(homed=False)
+        with pytest.raises(Exception) as exc:
+            tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd({"PROMPT": "1"}))
+        assert str(exc.value) == "Home the printer before calibrating the tool Z offsets"
+        assert tool.logger.messages == []
+
+    @pytest.mark.parametrize("params", [{}, {"PROMPT": "0"}])
+    def test_without_prompt_it_closes_the_dialog_and_starts(self, params):
+        tool, _ = _make_z_tool()
+        self._probe_results(tool, [0.0, 0.05])
+        tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd(params))
+        assert tool.logger.messages == [
+            ("raw", "// action:prompt_end"),
+            ("info", "my_tc measuring Z of e0"),
+            ("info", "my_tc waiting for e0 to reach 150C before probing"),
+            ("info", "my_tc measuring Z of e1"),
+            ("info", "my_tc waiting for e1 to reach 150C before probing"),
+            ("info", "my_tc docking e1")]
+        assert tool.z_probe.probe.call_count == 2
+
     def _probe_results(self, tool, results):
         tool.z_probe.probe.side_effect = results
 
@@ -3708,9 +3955,6 @@ class TestCmdAFCCalibrateToolZ:
             tool.cmd_AFC_CALIBRATE_TOOL_Z(_build_gcmd())
         assert [e.gcode_z_offset for e in exts] == [0.0, 0.05]
         assert tool.afc.function.ConfigRewrite.call_count == 2
-
-    def test_the_temp_option_shows_a_default_of_150(self):
-        assert AfcToolchanger.cmd_AFC_CALIBRATE_TOOL_Z_options["TEMP"]["default"] == 150
 
     def test_each_tool_is_given_the_tool_measured_after_it(self):
         tool, exts = _make_z_tool(tools=3, values={**Z_PROBE_VALUES, "z_probe_preheat_next": True})

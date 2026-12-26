@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from extras.AFC_extruder import AFCExtruder
     from gcode import GCodeCommand
     from extras.AFC_utils import AFCGcmd
+    from extras.AFC_z_probe import AfcZProbe
     from configfile import ConfigWrapper
 
 try: from extras.AFC_utils import ERROR_STR, section_in_config, get_led_color
@@ -49,6 +50,10 @@ class afcUnit:
                         # command move distance.
     # True for units that save the mounted tool to the vars file and restore it during PREP
     persist_active_tool: bool = False
+    # True for toolchanger units where AFC docks and picks up the tools itself
+    native_swap: bool = False
+    # Probe that measures the Z offsets of the tools, only toolchanger units can have one
+    z_probe: Optional[AfcZProbe] = None
     def __init__(self, config: ConfigWrapper) -> None:
         self.printer        = config.get_printer()
         self.gcode          = self.printer.load_object(config, 'gcode')
@@ -270,6 +275,15 @@ class afcUnit:
 
         :param saved_name: Name of the tool saved as mounted, None if none was saved
         """
+
+    def refuse_during_calibration(self, gcmd: AFCGcmd) -> bool:
+        """
+        Reports an error while a calibration of the unit has the toolhead in a dock.
+
+        :param gcmd: command context the error is reported through
+        :return bool: True if the toolhead must not be moved, never without docks
+        """
+        return False
 
     def handle_moonraker_connect(self):
         """

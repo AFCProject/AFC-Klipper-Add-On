@@ -1637,3 +1637,10 @@ class TestCmdUnitLaneCalibration:
         title, text, all_lanes, cancel, groups, back = self._run(unit, monkeypatch).args
 
         assert groups == [[("lane1", "CALIBRATE_AFC LANE=lane1", "primary")]]
+
+
+class TestRefuseDuringCalibration:
+    def test_a_unit_without_docks_never_refuses(self):
+        unit = _make_unit()
+        assert unit.refuse_during_calibration(MagicMock()) is False
+        assert unit.logger.messages == []

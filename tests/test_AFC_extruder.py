@@ -2739,8 +2739,15 @@ class TestLoadToolConfigParams:
                                          {"params_park_y": "5.0", "params_safe_y": "120"})
         assert ext.params == {"params_safe_y": 120, "params_park_y": 2.1, "params_park_x": -1.0}
 
+    def test_own_params_are_the_ones_set_in_the_extruder_section(self):
+        ext = _make_tool_config_extruder({"params_park_y": "2.1"},
+                                         {"params_park_y": "5.0", "params_safe_y": "120"})
+        assert ext.own_params == {"params_park_y"}
+
     def test_no_params(self):
-        assert _make_tool_config_extruder().params == {}
+        ext = _make_tool_config_extruder()
+        assert ext.params == {}
+        assert ext.own_params == set()
 
     def test_other_options_are_not_params(self):
         ext = _make_tool_config_extruder({"gcode_x_offset": "1", "params_a": "1"})
@@ -2875,6 +2882,13 @@ class TestToolTemplate:
     def test_toolchanger_text_is_the_default(self):
         ext, config, template, gcode_macro = self._call({"pickup_gcode": "G0 X1"})
         gcode_macro.load_template.assert_called_with(config, "pickup_gcode", "G0 X1")
+        assert ext.gcode_text["pickup_gcode"] == "G0 X1"
+
+    def test_the_text_of_the_extruder_section_is_kept_over_the_toolchanger_one(self):
+        ext = _make_tool_config_extruder({"pickup_gcode": "G0 X5"}, {"pickup_gcode": "G0 X1",
+                                                                     "dropoff_gcode": "G0 X2"})
+        assert ext.gcode_text == {"pickup_gcode": "G0 X5", "dropoff_gcode": "G0 X2",
+                                  "before_change_gcode": "", "after_change_gcode": ""}
 
     def test_toolchanger_section_without_option_defaults_to_empty(self):
         ext, config, template, gcode_macro = self._call({})

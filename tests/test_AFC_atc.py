@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from extras.AFC_atc import AfcAtc
+from extras.AFC_dock_path import AFCDockPathCalibration
 from extras.AFC_Toolchanger import AfcToolchanger
 from extras.AFC_utils import DETECT_PRESENT, VirtualFilamentSensor
 from tests.test_AFC_Toolchanger import (_build_gcmd, _make_config_for_init,
@@ -44,6 +45,12 @@ class TestAfcAtcInit:
     def test_is_a_toolchanger_unit(self):
         unit = AfcAtc(_make_config_for_init())
         assert isinstance(unit, AfcToolchanger)
+
+    def test_the_dock_path_calibration_belongs_to_the_unit(self):
+        unit = AfcAtc(_make_config_for_init())
+        assert isinstance(unit.dock_path, AFCDockPathCalibration)
+        assert unit.dock_path.unit is unit
+        assert unit.dock_path.session is None
 
     def test_motor_extruder_defaults_to_extruder(self):
         unit = AfcAtc(_make_config_for_init())
@@ -391,6 +398,15 @@ class TestAfcAtcUpdateDetectedTool:
         assert unit.detected_tool is None
 
 
+class TestAfcAtcSeesTool:
+    @pytest.mark.parametrize("mounted", [True, False])
+    def test_the_unit_pin_answers_for_every_tool(self, mounted):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit.tool_mounted = mounted
+        assert unit._sees_tool(MagicMock(detect_state=DETECT_PRESENT)) is mounted
+        assert unit._sees_tool(MagicMock(detect_state="absent")) is mounted
+
+
 class TestAfcAtcCheckDetected:
     def _setup(self):
         return _make_atc(values={"detection_pin": PIN})
@@ -700,7 +716,7 @@ class TestAfcAtcCmdAFCSetActiveTool:
         with pytest.raises(Exception):
             unit.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
         gcmd.error.assert_called_once_with(
-            "No tool is mounted, the detection pin of my_tc sees none")
+            "e1 is not mounted, the detection pin does not see it")
         assert unit.active_tool is None
         unit.afc.save_vars.assert_not_called()
 
@@ -720,6 +736,7 @@ class TestAfcAtcCmdAFCSetActiveTool:
         stepper.sync_to_extruder.assert_called_once_with("extruder1")
         unit.afc.run_script.assert_called_once_with("ACTIVATE_EXTRUDER EXTRUDER=extruder1",
                                                     gcmd=gcmd)
+        unit.afc.function.handle_activate_extruder.assert_called_once_with(0, gcmd=gcmd)
         unit.afc.save_vars.assert_called_once_with()
         assert unit.logger.messages == [("info", "my_tc tool e1 set as mounted")]
 
@@ -734,13 +751,15 @@ class TestAfcAtcCmdAFCSetActiveTool:
         unit, stepper, exts = self._setup(mounted=False)
         unit.active_tool = exts[1]
         unit.transform.tool = exts[1]
-        unit.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "None"}))
+        gcmd = _build_gcmd({"EXTRUDER": "None"})
+        unit.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
         assert unit.active_tool is None
         assert unit.transform.tool is None
         unit.gcode_move.reset_last_position.assert_called_once_with()
         stepper.sync_to_extruder.assert_not_called()
         unit.afc.run_script.assert_not_called()
         unit.afc.save_vars.assert_called_once_with()
+        unit.afc.function.handle_activate_extruder.assert_called_once_with(0, gcmd=gcmd)
         assert unit.logger.messages == [("info", "my_tc no tool is mounted")]
 
     def test_none_is_refused_while_the_pin_sees_a_tool(self):

@@ -20,7 +20,6 @@ from extras.AFC_utils import DETECT_UNAVAILABLE, VirtualFilamentSensor
 
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
-    from gcode import GCodeCommand
     from extras.AFC_extruder import AFCExtruder
     from extras.AFC_lane import AFCLane
     from extras.AFC_utils import AFCGcmd
@@ -69,11 +68,6 @@ class AfcAtc(AfcToolchanger):
                                                        self.logger,
                                                        show_in_gui=self.enable_sensors_in_gui)
             self.detect_sensor.runout_helper.filament_present = self.tool_mounted
-
-        self.functions.register_commands(self.afc.show_macros, "AFC_SET_ACTIVE_TOOL",
-                                         self.cmd_AFC_SET_ACTIVE_TOOL,
-                                         self.cmd_AFC_SET_ACTIVE_TOOL_help,
-                                         self.cmd_AFC_SET_ACTIVE_TOOL_options)
 
     def _handle_detect(self, eventtime: float, is_triggered: bool) -> None:
         """
@@ -163,6 +157,15 @@ class AfcAtc(AfcToolchanger):
             return False
         return super()._native_swap(lane, gcmd, restore_axes)
 
+    def _sees_tool(self, tool: AFCExtruder) -> bool:
+        """
+        Checks the unit's detection pin, which reads the same for every tool.
+
+        :param tool: Tool to look for, unused since the pin can't tell the tools apart
+        :return bool: True if the pin sees a tool
+        """
+        return self.tool_mounted
+
     def _check_detected(self, expected: Optional[AFCExtruder]) -> None:
         """
         Raises if the detection pin disagrees that a tool is mounted, or that none is. The pin
@@ -206,65 +209,6 @@ class AfcAtc(AfcToolchanger):
             return
         self._adopt_tool(tool)
         self.logger.info(f"{self.name} restored saved tool {tool.name} as mounted")
-
-    cmd_AFC_SET_ACTIVE_TOOL_help = "Tell AFC which tool is mounted on the toolhead"
-    cmd_AFC_SET_ACTIVE_TOOL_options = {
-        "EXTRUDER": {"type": "string", "default": ""}
-    }
-    def cmd_AFC_SET_ACTIVE_TOOL(self, gcmd: GCodeCommand) -> None:
-        """
-        Sets the active tool without moving. Use it when AFC lost track of the mounted tool, for
-        example after a tool was swapped by hand. A tool can only be set while the detection pin
-        sees one mounted. During a print the print must be paused first.
-
-        `EXTRUDER` - extruder of the mounted tool, `none` when no tool is mounted
-
-        Usage
-        -----
-        `AFC_SET_ACTIVE_TOOL EXTRUDER=<extruder_name or none>`
-
-        Example
-        -----
-        ```
-        AFC_SET_ACTIVE_TOOL EXTRUDER=extruder1
-        ```
-        """
-        tool_key = gcmd.get("EXTRUDER", "")
-        no_tool = tool_key.lower() == "none"
-        tool = None
-        if not no_tool:
-            tool = self._find_tool(tool_key)
-        if self.swapping:
-            error_str = "Can't set the active tool during a tool change"
-            raise gcmd.error(error_str)
-        if (self.function.in_print()
-            and not self.function.is_paused()):
-            error_str = "Pause the print before setting the active tool"
-            raise gcmd.error(error_str)
-        if (not no_tool
-            and (tool is None
-                 or tool.tc_unit_obj is not self)):
-            error_str = f"Key:{tool_key} invalid for EXTRUDER"
-            raise gcmd.error(error_str)
-        if (self.has_detection
-            and no_tool
-            and self.tool_mounted):
-            error_str = f"A tool is mounted, the detection pin of {self.name} sees one"
-            raise gcmd.error(error_str)
-        if (self.has_detection
-            and not no_tool
-            and not self.tool_mounted):
-            error_str = f"No tool is mounted, the detection pin of {self.name} sees none"
-            raise gcmd.error(error_str)
-        if tool is None:
-            self._adopt_tool(None)
-            self.logger.info(f"{self.name} no tool is mounted")
-            self.afc.save_vars()
-            return
-        self._adopt_tool(tool)
-        self.afc.run_script(f"ACTIVATE_EXTRUDER EXTRUDER={tool.th_extruder_name}", gcmd=gcmd)
-        self.logger.info(f"{self.name} tool {tool.name} set as mounted")
-        self.afc.save_vars()
 
     def _set_active_tool(self, tool: Optional[AFCExtruder]) -> None:
         """
