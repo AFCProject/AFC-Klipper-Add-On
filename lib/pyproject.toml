@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "afc_lib"
+version = "0.1.0"
+description = "Implementation library for the AFC Klipper Add-On, installed into Klipper's venv."
+requires-python = ">=3.8"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+afc_lib = ["py.typed"]

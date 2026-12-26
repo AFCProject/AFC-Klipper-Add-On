@@ -8,6 +8,9 @@ markers = [
     "manual: not run as part of the normal suite; run explicitly with -m manual",
 ]
 
+[tool.coverage.run]
+omit = ["*/__init__.py"]
+
 [tool.ruff]
 force-exclude = true  # respect exclude list even when files are passed explicitly (e.g. changed-files in CI)
 # Only lint this project's own code in extras/ and installer/. `include` scopes

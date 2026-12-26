@@ -19,7 +19,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 COPY_ITEMS = ["install-afc.sh", "update-afc.sh", "include", "config", "templates", "extras",
-              "installer"]
+              "installer", "lib"]
 IDLE = json.dumps({"result": {"status": {"idle_timeout": {"state": "Idle"}}}})
 PRINTING = json.dumps({"result": {"status": {"idle_timeout": {"state": "Printing"}}}})
 
@@ -56,6 +56,14 @@ PYTHON_WRAPPER = (
     'if [ "$1" = "-m" ] && [ "$2" = "installer" ]; then\n'
     "  shift 2\n"
     '  exec {real} -c "' + _RUN_INSTALLER + '" "$@"\n'
+    "fi\n"
+    # Logged rather than actually run: a real `pip install -e` would land in
+    # whichever interpreter this wrapper execs, i.e. the dev venv running these
+    # tests, not an isolated one. See test_afc_lib_real_install.py for the one
+    # test that exercises the real command, in its own throwaway venv.
+    'if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then\n'
+    '  echo "python -m pip $*" >> "$AFC_CALLS_LOG"\n'
+    "  exit 0\n"
     "fi\n"
     'exec {real} "$@"\n'
 )

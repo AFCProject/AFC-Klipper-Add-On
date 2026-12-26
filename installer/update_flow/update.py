@@ -7,10 +7,11 @@
 from __future__ import annotations
 
 import re
-from typing import List
+from typing import List, Optional
 
 from installer.config_editor.document import ConfigDocument
 from installer.config_editor.sections import delete_key, delete_section
+from installer.platform_core.afc_lib_install import install_afc_lib
 from installer.platform_core.console import Console, Prompter
 from installer.platform_core.context import Context
 from installer.platform_core.errors import InstallerExit
@@ -134,6 +135,7 @@ def update_afc(
     prompter: Prompter,
     runner: CommandRunner,
     afc_version: str,
+    euid: Optional[int] = None,
 ) -> str:
     """
     Update AFC: optionally refresh the macros, then relink and clean up old config.
@@ -143,10 +145,12 @@ def update_afc(
     :param prompter: where answers come from
     :param runner: command runner (used to repair a bad `__init__.py` link)
     :param afc_version: version text for the success message (git installs only)
+    :param euid: effective user id, defaults to the current process's (Snapmaker only)
     :return str: the update message
     """
     message = _refresh_macros(ctx, console, prompter)
     check_init_symlink(ctx, runner)
+    install_afc_lib(ctx, console, runner, euid)
     link_extensions(ctx)
     remove_t_macros(ctx)
     message += "".join(remove_velocity(ctx))

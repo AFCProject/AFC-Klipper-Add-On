@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Updating Snapmaker purge logic to break purge lengths into smaller segements to not exceede extruders max_extrude_only_distance value.
 
+## [12-10-2026]
+### Changed
+- AFC's logging module now ships as part of a new `afc_lib` package, installed automatically
+  into Klipper's venv on install and update. No config or behavior changes.
+
 ## [12-09-2026]
 ### Added
 - `finish_tail_on_runout`, `tail_size` and `purge_tail` options, set in `[AFC]` or per unit.
@@ -34,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [12-06-2026]
 ### Fixed
 - Fixed issue with toolchanger cartesian moves introduced in klipper(f7e0207c4)
+
 ## [12-05-2026]
 ### Fixed
 - Fixed breaking change from klipper(f7e0207c4)

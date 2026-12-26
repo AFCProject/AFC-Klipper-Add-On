@@ -162,6 +162,11 @@ _HELP_LINES = (
     "                              removes any checks for python and does not attempt to clone "
     "or update the repository. There",
     "                              is NO support provided when this is used.",
+    "  -u                          Snapmaker U1 only: install/update afc_lib, upgrading pip "
+    "first. Without this,",
+    "                              afc_lib is skipped on the U1 since its shipped pip is too "
+    "old to build it",
+    "                              reliably on every install.",
     "  -h                          Display this help message",
     "",
     "Install a unit without the menu (install-afc.sh only):",
@@ -187,6 +192,7 @@ class CliArgs:
     printer_config_dir: Optional[str] = None
     klipper_venv: Optional[str] = None
     test_mode: bool = False
+    force_pip_upgrade: bool = False
     options: Dict[str, str] = field(default_factory=dict)    # long flags by name
 
 
@@ -204,9 +210,9 @@ def _getopts(argv: List[str]) -> Iterator[Tuple[str, str]]:
     """
     Walk the flags as `getopts` would, yielding `(flag, value)` pairs.
 
-    `value` is empty for `t`, `h` and a long flag without a value. An unknown flag yields
-    `("?", flag)` and a flag missing its value yields `(":", flag)`; the walk stops after
-    either.
+    `value` is empty for `t`, `u`, `h` and a long flag without a value. An unknown flag
+    yields `("?", flag)` and a flag missing its value yields `(":", flag)`; the walk stops
+    after either.
 
     :param argv: arguments without the program name
     :return Iterator[Tuple[str, str]]: the flags in order
@@ -237,7 +243,7 @@ def _getopts(argv: List[str]) -> Iterator[Tuple[str, str]]:
         while position < len(word):
             flag = word[position]
             position += 1
-            if flag in ("t", "h"):
+            if flag in ("t", "u", "h"):
                 yield flag, ""
             elif flag in _VALUE_FLAGS:
                 value = word[position:]
@@ -258,7 +264,7 @@ def parse_args(
     argv: List[str], prog: str, out: Optional[TextIO] = None, err: Optional[TextIO] = None
 ) -> CliArgs:
     """
-    Parse the flags `-a -k -s -m -n -b -p -y -t -h` and the long install flags.
+    Parse the flags `-a -k -s -m -n -b -p -y -t -u -h` and the long install flags.
 
     Flags are handled in order and may be clustered (`-ty /path`). Parsing stops at
     the first non-flag argument or `--`. `-h` prints the help and exits 0 on the spot.
@@ -281,6 +287,8 @@ def parse_args(
             raise InstallerExit(0)
         if flag == "t":
             args.test_mode = True
+        elif flag == "u":
+            args.force_pip_upgrade = True
         elif flag == "?":
             err.write(f"{prog}: illegal option -- {value}\n")
             raise InstallerExit(1)
@@ -351,6 +359,7 @@ def build_context(args: CliArgs, script_dir: Path, home: Path, argv: List[str]) 
         moonraker_port=_pick(args.moonraker_port, defaults.moonraker_port),
         branch=_pick(args.branch, defaults.branch),
         test_mode=args.test_mode,
+        force_pip_upgrade=args.force_pip_upgrade,
         original_args=list(argv),
     )
     ctx.answers = dict(args.options)
