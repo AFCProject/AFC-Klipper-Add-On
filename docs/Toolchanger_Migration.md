@@ -221,29 +221,34 @@ Calibrate each tool in two steps, in this order:
 in the `AFC_CALIBRATION` menu as `Dock Position Calibration`. It is refused while a dock path
 calibration is running.
 
-1. Home the printer with no print running, then mount the tool by hand.
+1. Mount the tool on the carriage by hand and home the printer, with no print running.
 2. Run `AFC_CALIBRATE_DOCK` and select the tool, or run `AFC_CALIBRATE_DOCK EXTRUDER=extruder1`.
-3. Jog with the buttons until the tool is in its final resting place in the dock, with the toolhead
-   still attached. Include a slide that locks the tool in, but not one that releases the toolhead.
+3. Line up X and Z while the toolhead is clear of the dock, then jog in on Y until the tool is in
+   its dock, with the toolhead still attached. If the tool slides to lock, stop before the slide.
    This is the `0` point of the paths. The buttons at the top set the step. Jogs run at 10 mm/s and
    log the new position in the console, press `Refresh` to update the dialog. The controls of the
    web interface work too. Keep the motors on, a toolhead moved by hand is not tracked.
 4. Press `Save`. The position is used from the next tool change on and is written to the
    `[AFC_extruder]` section of the tool. If the options are commented out there, they are added to
    `AFC_auto_vars.cfg` instead.
-5. Jog the toolhead clear of the dock, back the way it came in, then press `Dock paths` to go on
-   to the next step. Tool changes and the path calibration both start with a move to
-   `params_safe_y`, which would drag a seated tool through its dock. The path calibration refuses
-   to start while the toolhead is still at the saved position. This only catches the exact
-   position, it does not notice a toolhead that was jogged just a little.
+5. Jog the toolhead clear of the dock, back the way it came in, before you go on to the paths. Tool
+   changes and the path calibration start with a small Z lift and a move to `params_safe_y`, which
+   can damage the dock while the tool is still in it. The path calibration refuses to start while
+   the toolhead is still at the saved position. This only catches the exact position, it does not
+   notice a toolhead that was jogged just a little.
 
-A slide goes in the paths. For a dock where the tool enters 8 mm to the side, slides to the saved X
-to lock and the toolhead then backs out in Y, the recorded paths look like this:
+The slide that locks the tool goes in the paths. For a dock where the tool moves in on Y, slides
+4 mm in X to lock and the toolhead then backs out in Y, the recorded paths look like this:
 
 ```
-params_dropoff_path: [{'x': -8, 'y': 4}, {'x': -8, 'y': 0}, {'x': 0}, {'y': 40}]
-params_pickup_path: [{'x': 0, 'y': 40}, {'y': 0}, {'x': -8, 'verify': 1}, {'y': 40}]
+params_dropoff_path: [{'x': 0, 'y': 15}, {'x': 0, 'y': 0}, {'x': 4, 'y': 0, 'f': 0.5},
+    {'x': 4, 'y': 15, 'verify': 1}, {'x': 4, 'y': 45}]
+params_pickup_path: [{'x': 4, 'y': 15}, {'x': 4, 'y': 0}, {'x': 0, 'y': 0, 'f': 0.5},
+    {'x': 0, 'y': 15, 'verify': 1}]
 ```
+
+The paths and the dock position belong together. If your paths have their `0` point somewhere else,
+for example after the slide, save that point instead.
 
 `AFC_CALIBRATE_DOCK REPORT=1` logs the dock position of every tool. The paths, `params_safe_y` and
 the speeds depend on the toolhead and are not measured. Custom `pickup_gcode` and `dropoff_gcode`

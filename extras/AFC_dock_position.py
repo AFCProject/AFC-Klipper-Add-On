@@ -133,8 +133,8 @@ class AFCDockPositionCalibration(AFCDockCalibration):
         :param tools: Tools to list
         :param gcmd: command context of the dialog
         """
-        text = (f"{self._report(tools)}\nMount a tool by hand and select it to calibrate its "
-                "dock.")
+        text = (f"{self._report(tools)}\nMount a tool on the carriage by hand and select it "
+                "to calibrate its dock.")
         buttons = [(tool.name, f"AFC_CALIBRATE_DOCK EXTRUDER={tool.th_extruder_name}", "primary")
                    for tool in tools if tool.uses_native_swap()]
         AFCprompt(gcmd, self.logger).create_custom_p("Dock position calibration", text, buttons,
@@ -143,28 +143,23 @@ class AFCDockPositionCalibration(AFCDockCalibration):
 
     def _show_jog(self, tool: AFCExtruder, gcmd: GCodeCommand) -> None:
         """
-        Shows the dialog to jog and save. Once a position is saved it leads on to the dock paths,
-        which are relative to it.
+        Shows the dialog to jog and save, with the saved position once every axis is set.
 
         :param tool: Tool being calibrated
         :param gcmd: command context of the dialog
         """
         command = f"AFC_CALIBRATE_DOCK EXTRUDER={tool.th_extruder_name}"
         lines = [f"Jog step: {self.step:g} mm",
-                 f"Jog until {tool.name} is in its final resting place in the dock, with the "
-                 "toolhead still attached. Include a slide that locks the tool in, but not one "
-                 "that releases the toolhead. Keep the motors on, a toolhead moved by hand is not "
-                 "tracked.",
+                 f"Jog until {tool.name} is in its dock at the 0 point of its paths, with the "
+                 "toolhead still attached. If the tool slides to lock, save before the slide. "
+                 "Keep the motors on, a toolhead moved by hand is not tracked.",
                  f"Position: {self._position_text()}. A jog logs the new position in the console, "
                  "Refresh updates it here."]
         groups = self._cross_buttons(command, self.step, ("Refresh", command, "info"))
         groups.append([("All tools", "AFC_CALIBRATE_DOCK", "info")])
         footer = [("Save", f"{command} SAVE=1", "primary")]
         if self._has_dock_position(tool):
-            lines += [f"Saved: {self._saved_text(tool)}",
-                      "Next: jog clear of the dock, then press Dock paths to record how the "
-                      "toolhead moves in and out."]
-            footer.append(("Dock paths", "AFC_CALIBRATE_DOCK_PATH", "info"))
+            lines.append(f"Saved: {self._saved_text(tool)}")
         AFCprompt(gcmd, self.logger).create_custom_p(f"{tool.name} dock position",
                                                      "\n".join(lines), None, True, groups, footer)
 
@@ -172,10 +167,11 @@ class AFCDockPositionCalibration(AFCDockCalibration):
     def cmd_AFC_CALIBRATE_DOCK(self, gcmd: GCodeCommand) -> None:
         """
         Finds the dock position of a tool. Opens a dialog to jog the toolhead until the mounted
-        tool is seated in its dock, then saves that position as `params_park_x`, `params_park_y`
-        and `params_park_z` of the tool. Mount the tool by hand and home the printer first. The
-        toolhead can also be jogged with the controls of the web interface. Record the paths
-        afterwards with `AFC_CALIBRATE_DOCK_PATH`, it needs the dock position.
+        tool is in its dock, then saves that position as `params_park_x`, `params_park_y` and
+        `params_park_z` of the tool. If the tool slides to lock, save before the slide. Mount the
+        tool on the carriage by hand and home the printer first. The toolhead can also be jogged
+        with the controls of the web interface. Record the paths afterwards with
+        `AFC_CALIBRATE_DOCK_PATH`, it needs the dock position.
 
         `EXTRUDER` - extruder of the mounted tool, leave out to pick one from a list
 

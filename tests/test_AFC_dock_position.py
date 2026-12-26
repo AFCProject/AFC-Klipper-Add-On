@@ -43,8 +43,8 @@ def _make_position(saved=False, tools=2):
 def _selection_messages(report_lines, buttons):
     return [("raw", "// action:prompt_begin Dock position calibration"),
             *[("raw", f"// action:prompt_text {line}") for line in report_lines],
-            ("raw", "// action:prompt_text Mount a tool by hand and select it to calibrate its "
-                    "dock."),
+            ("raw", "// action:prompt_text Mount a tool on the carriage by hand and select it "
+                    "to calibrate its dock."),
             *[("raw", f"// action:prompt_button {button}|primary") for button in buttons],
             ("raw", "// action:prompt_footer_button Back|AFC_CALIBRATION|info"), CANCEL, SHOW]
 
@@ -59,17 +59,14 @@ def _jog_messages(position, saved=None, step="1"):
             [f"Z+|{COMMAND} Z={step}|info", f"Z-|{COMMAND} Z=-{step}|info"],
             ["All tools|AFC_CALIBRATE_DOCK|info"]]
     lines = [f"Jog step: {step} mm",
-             "Jog until extruder1 is in its final resting place in the dock, with the toolhead "
-             "still attached. Include a slide that locks the tool in, but not one that releases "
-             "the toolhead. Keep the motors on, a toolhead moved by hand is not tracked.",
+             "Jog until extruder1 is in its dock at the 0 point of its paths, with the toolhead "
+             "still attached. If the tool slides to lock, save before the slide. Keep the motors "
+             "on, a toolhead moved by hand is not tracked.",
              f"Position: {position}. A jog logs the new position in the console, Refresh updates "
              "it here."]
     footer = [f"Save|{COMMAND} SAVE=1|primary"]
     if saved is not None:
-        lines += [f"Saved: {saved}",
-                  "Next: jog clear of the dock, then press Dock paths to record how the toolhead "
-                  "moves in and out."]
-        footer.append("Dock paths|AFC_CALIBRATE_DOCK_PATH|info")
+        lines.append(f"Saved: {saved}")
     messages = ["prompt_begin extruder1 dock position", *[f"prompt_text {ln}" for ln in lines]]
     for row in rows:
         messages += ["prompt_button_group_start", *[f"prompt_button {button}" for button in row],
@@ -207,19 +204,19 @@ class TestShowSelection:
 
 
 class TestShowJog:
-    def test_an_unsaved_position_does_not_lead_on(self):
+    def test_an_unsaved_position_is_left_out(self):
         unit, exts, cal = _make_position()
         cal._show_jog(exts[1], _build_gcmd())
         assert unit.logger.messages == _jog_messages(START_TEXT)
 
-    def test_a_saved_position_leads_on_to_the_paths(self):
+    def test_a_saved_position_is_shown(self):
         unit, exts, cal = _make_position(saved=True)
         cal.step = 0.5
         cal._show_jog(exts[1], _build_gcmd())
         assert unit.logger.messages == _jog_messages(START_TEXT, PARK_TEXT, step="0.5")
 
     @pytest.mark.parametrize("missing", ["params_park_x", "params_park_y", "params_park_z"])
-    def test_an_incomplete_position_does_not_lead_on(self, missing):
+    def test_an_incomplete_position_is_left_out(self, missing):
         unit, exts, cal = _make_position(saved=True)
         del exts[1].params[missing]
         cal._show_jog(exts[1], _build_gcmd())
@@ -297,7 +294,7 @@ class TestCmdAFCCalibrateDock:
         assert unit.transform.next_transform.moves == []
         assert cal.step == 1.0
 
-    def test_save_stores_the_position_and_leads_on_without_moving(self):
+    def test_save_stores_and_shows_the_position_without_moving(self):
         unit, exts, cal = _make_position()
         self._run(cal, EXTRUDER="extruder1", SAVE=1, X=1)
         assert exts[0].params == {}
