@@ -25,7 +25,7 @@ except:
     raise error(err_str)
 
 try: from extras.AFC_dock_path import (DEFAULT_STEP, JOG_SPEED, MAX_JOG, PARK_PARAMS,
-                                       AFCDockCalibration)
+                                       AFCDockCalibration, _capitalize)
 except:
     err_str = ERROR_STR.format(import_lib="AFC_dock_path", trace=traceback.format_exc())
     raise error(err_str)
@@ -83,15 +83,6 @@ class AFCDockPositionCalibration(AFCDockCalibration):
             error_str = "Home the printer before calibrating a dock position"
             raise gcmd.error(error_str)
         return tool
-
-    def _position_text(self) -> str:
-        """
-        Current position, rounded like it is saved.
-
-        :return str: X, Y and Z position
-        """
-        x, y, z = (round(value, 3) for value in self._position())
-        return f"X: {x} Y: {y} Z: {z}"
 
     def _save_position(self, tool: AFCExtruder) -> None:
         """
@@ -157,14 +148,13 @@ class AFCDockPositionCalibration(AFCDockCalibration):
                   f"Jog until {tool.name} is in its dock at the 0 point of its paths, with the "
                   "toolhead still attached. If the tool slides to lock, save before the slide. "
                   "Keep the motors on, a toolhead moved by hand is not tracked.",
-                  f"Position: {self._position_text()}. A jog logs the new position in the console, "
-                  "Refresh updates it here."]
+                  f"Position: {self._position_text()}. Refresh to see new position"]
         groups = self._cross_buttons(command, self.step, ("Refresh", command, "info"))
         groups.append([("Back to tools", "AFC_CALIBRATE_DOCK", "info")])
         footer = [("Save", f"{command} SAVE=1", "primary")]
         if self._has_dock_position(tool):
             lines.append(f"Saved: {self._saved_text(tool)}")
-        AFCprompt(gcmd, self.logger).create_custom_p(f"{tool.name} dock position",
+        AFCprompt(gcmd, self.logger).create_custom_p(f"{_capitalize(tool.name)} dock position",
                                                      "\n".join(lines), None, True, groups, footer)
 
     cmd_AFC_CALIBRATE_DOCK_help = "Jog a mounted tool into its dock and save the position"
@@ -218,7 +208,7 @@ class AFCDockPositionCalibration(AFCDockCalibration):
         jog = [gcmd.get_float(axis, 0.0, minval=-MAX_JOG, maxval=MAX_JOG) for axis in "XYZ"]
         if any(jog):
             self._move([start + dist for start, dist in zip(self._position(), jog)], JOG_SPEED)
-            self.logger.info(f"{tool.name} position: {self._position_text()}")
+            self.logger.info(f"{_capitalize(tool.name)} position: {self._position_text()}")
             # Showing the dialog again on every jog would make it flicker
             if step == self.step:
                 return

@@ -291,13 +291,15 @@ before you start.
 | `Record slow` | Records the point with `f` 0.5. Tool changes move to it at half of `params_path_speed`, use it where the tool latches or releases. Not offered for the first point, which is reached at `params_fast_speed` |
 | `Record + verify` | Records the point with `verify`. Tool changes check there that the tool is mounted for a pickup or released for a dropoff, and stop with an error if not. The pin must already read as expected when you record it |
 | `Undo jog` | Moves back the way the toolhead came, up to the last recorded point |
+| `Refresh` | Updates the position in the dialog. It is the actual position, the points are relative to the park position |
 | `Remove last point` | Drops the last point without moving, `Undo jog` can then go back further |
 | `Save for all tools` | Writes the path to `[AFC_Toolchanger]`. Not offered if the tool has its own path |
 | `Save for <tool>` | Writes the path to the `[AFC_extruder]` of this tool |
 | `Cancel` | Drops the points and leaves the toolhead where it is. With detection the active tool follows the pins |
 
 Jogs run at 10 mm/s and log the new position in the console. The dialog does not refresh on a jog,
-only when the detection pin changes, and when you change the step or the points. Tool changes and
+only when you press `Refresh`, when the detection pin changes, and when you change the step or the
+points. Tool changes and
 loading or unloading a lane are refused while a calibration is running, also with
 `custom_tool_swap` or `custom_unselect`. If a print is started, only `Cancel` and
 `Remove last point` work until it is done. If the dialog was closed, run

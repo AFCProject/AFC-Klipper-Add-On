@@ -18,8 +18,8 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 
 from extras import AFC_dock_path
-from extras.AFC_dock_path import (AFCDockPathCalibration, AFCDockPathSession, _on_line,
-                                  _same_position, _tidy)
+from extras.AFC_dock_path import (AFCDockPathCalibration, AFCDockPathSession, _capitalize,
+                                  _on_line, _same_position, _tidy)
 from extras.AFC_utils import (ATC_DEFAULT_TEMPLATES, ATC_DROPOFF_GCODE, ATC_PICKUP_GCODE,
                               DETECT_ABSENT, DETECT_PRESENT)
 from tests.conftest import CommandError
@@ -43,6 +43,8 @@ SLOW_HELP = ("Record slow: tool changes move to this point at 0.5 times params_p
              "where the tool latches or releases.")
 VERIFY_HELP = ("Record + verify: tool changes check here that the tool is {state}, and stop with "
                "an error if it is not.")
+POSITION = "Position: {position}. Refresh to see new position"
+START_POSITION = POSITION.format(position="X: 100.0 Y: 120.0 Z: 300.0")
 
 
 class FakeToolhead:
@@ -633,13 +635,27 @@ class TestNoteDetectChange:
         assert unit.logger.messages == []
 
 
+class TestCapitalize:
+    @pytest.mark.parametrize("name, expected", [("extruder1", "Extruder1"), ("T0", "T0"),
+                                                ("leftTool", "LeftTool"), ("", "")])
+    def test_only_the_first_letter_changes(self, name, expected):
+        assert _capitalize(name) == expected
+
+
+class TestPositionText:
+    def test_rounds_the_actual_position(self):
+        unit, _, cal = _make()
+        unit.transform.next_transform.position = [142.20049, -6.0, 308.1996, 0.0]
+        assert cal._position_text() == "X: 142.2 Y: -6.0 Z: 308.2"
+
+
 class TestLogPosition:
-    def test_logs_the_last_jogged_position_from_park(self):
+    def test_logs_the_actual_position(self):
         unit, _, cal = _make("dropoff")
-        cal.session.trail.append([101.5, 12.0, 288.0])
+        unit.transform.next_transform.position = [101.5, 12.0, 288.0, 7.0]
         cal._log_position(cal.session)
         assert unit.logger.messages == [
-            ("info", "extruder dropoff path position from park: X1.5 Y2 Z-12")]
+            ("info", "Extruder dropoff path position: X: 101.5 Y: 12.0 Z: 288.0")]
 
 
 class TestShowSession:
@@ -650,8 +666,8 @@ class TestShowSession:
         unit, _, cal = _make()
         cal._show_session(cal.session)
         title, text, buttons = _dialog(unit)
-        assert title == "extruder pickup path"
-        assert text == ["Jog step: 1 mm", "Detection pin sees no tool", self.HINT,
+        assert title == "Extruder pickup path"
+        assert text == ["Jog step: 1 mm", "Detection pin sees no tool", START_POSITION, self.HINT,
                         VERIFY_HELP.format(state="mounted")]
         jog, record = "AFC_DOCK_PATH_JOG", "AFC_DOCK_PATH_RECORD"
         assert list(buttons.items()) == [
@@ -664,6 +680,7 @@ class TestShowSession:
             ("Z-", (f"{jog} Z=-1", "info")),
             ("Record", (record, "primary")),
             ("Record + verify", (f"{record} VERIFY=1", "primary")),
+            ("Refresh", (jog, "info")),
             ("Remove last point", ("AFC_DOCK_PATH_REMOVE", "warning")),
             ("Cancel", ("AFC_DOCK_PATH_CANCEL", "error"))]
 
@@ -676,7 +693,7 @@ class TestShowSession:
         unit, _, cal = _make(pin=None)
         cal._show_session(cal.session)
         _, text, buttons = _dialog(unit)
-        assert text == ["Jog step: 1 mm", self.HINT]
+        assert text == ["Jog step: 1 mm", START_POSITION, self.HINT]
         assert [label for label in buttons if "verify" in label] == []
 
     def test_points_a_notice_and_the_ways_to_finish(self):
@@ -685,7 +702,7 @@ class TestShowSession:
         cal._show_session(cal.session, "careful")
         _, text, buttons = _dialog(unit)
         assert text == ["WARNING: careful", "Jog step: 1 mm",
-                        "Detection pin sees no tool", SLOW_HELP,
+                        "Detection pin sees no tool", START_POSITION, SLOW_HELP,
                         VERIFY_HELP.format(state="mounted"), "1: {'y': 2, 'z': -12}"]
         assert list(buttons.items())[-4:] == [
             ("Save for all tools", ("AFC_DOCK_PATH_APPLY SAVE=all", "primary")),
@@ -716,18 +733,20 @@ class TestShowSession:
 
 class TestSessionText:
     def test_step_pin_and_points(self):
-        _, _, cal = _make("dropoff")
+        unit, _, cal = _make("dropoff")
         cal.session.step = 0.5
         cal.session.tool_seen = True
         cal.session.points = [{"x": 0, "y": 2, "z": 3.5}, {"x": 0, "y": 0, "z": -12, "f": 0.5}]
+        unit.transform.next_transform.position = [100.0, 10.0, 288.0, 7.0]
         assert cal._session_text(cal.session) == [
-            "Jog step: 0.5 mm", "Detection pin sees a tool", SLOW_HELP,
+            "Jog step: 0.5 mm", "Detection pin sees a tool",
+            POSITION.format(position="X: 100.0 Y: 10.0 Z: 288.0"), SLOW_HELP,
             VERIFY_HELP.format(state="released"),
             "1: {'y': 2, 'z': 3.5}", "2: {'y': 0, 'z': -12, 'f': 0.5}"]
 
     def test_without_points_or_a_pin_it_explains_the_first_point(self):
         _, _, cal = _make(pin=None)
-        assert cal._session_text(cal.session) == ["Jog step: 1 mm",
+        assert cal._session_text(cal.session) == ["Jog step: 1 mm", START_POSITION,
                                                   TestShowSession.HINT]
 
 
@@ -834,8 +853,8 @@ class TestCmdAFCCalibrateDockPath:
         assert (cal.session.tool, cal.session.kind) == (exts[0], "pickup")
         assert cal.session.trail == [START]
         assert _logs(unit) == [
-            ("info", "extruder pickup path calibration started, current path: None")]
-        assert _dialog(unit)[0] == "extruder pickup path"
+            ("info", "Extruder pickup path calibration started, current path: None")]
+        assert _dialog(unit)[0] == "Extruder pickup path"
 
     @pytest.mark.parametrize("params", [{}, {"EXTRUDER": "extruder"}, {"PATH": "pickup"}])
     def test_asks_for_a_missing_tool_or_path(self, params):
@@ -850,7 +869,7 @@ class TestCmdAFCCalibrateDockPath:
         session = cal.session
         cal.cmd_AFC_CALIBRATE_DOCK_PATH(_build_gcmd({"EXTRUDER": "extruder1", "PATH": "pickup"}))
         assert cal.session is session
-        assert _dialog(unit)[0] == "extruder pickup path"
+        assert _dialog(unit)[0] == "Extruder pickup path"
         assert unit.transform.next_transform.moves == []
 
     def test_an_unknown_path_raises(self):
@@ -891,7 +910,7 @@ class TestCmdAFCDockPathJog:
         assert cal.session.step == 1.0
         # No dialog is shown, a new one would flicker on every jog
         assert unit.logger.messages == [
-            ("info", "extruder pickup path position from park: X0 Y105 Z2")]
+            ("info", "Extruder pickup path position: X: 100.0 Y: 115.0 Z: 302.0")]
 
     def test_a_step_alone_does_not_move(self):
         unit, _, cal = _make()
@@ -902,10 +921,25 @@ class TestCmdAFCDockPathJog:
         assert _dialog(unit)[2]["X-"] == ("AFC_DOCK_PATH_JOG X=-0.5", "info")
         assert _logs(unit) == []
 
-    def test_the_step_it_already_has_shows_no_dialog(self):
+    def test_a_jog_with_a_new_step_logs_and_shows_the_dialog(self):
         unit, _, cal = _make()
-        _jog(cal, STEP=1.0)
-        assert unit.logger.messages == []
+        _jog(cal, Y=-5, STEP=0.5)
+        assert cal.session.step == 0.5
+        assert _logs(unit) == [
+            ("info", "Extruder pickup path position: X: 100.0 Y: 115.0 Z: 300.0")]
+        assert _dialog(unit)[1][2] == POSITION.format(position="X: 100.0 Y: 115.0 Z: 300.0")
+
+    def test_without_a_distance_the_dialog_shows_the_new_position(self):
+        unit, _, cal = _make()
+        _jog(cal, Y=-5)
+        unit.transform.next_transform.moves.clear()
+        unit.logger.messages.clear()
+        _jog(cal)
+        assert unit.transform.next_transform.moves == []
+        assert cal.session.trail == [START, [100.0, 115.0, 300.0]]
+        assert cal.session.step == 1.0
+        assert _dialog(unit)[1][2] == POSITION.format(position="X: 100.0 Y: 115.0 Z: 300.0")
+        assert _logs(unit) == []
 
     @pytest.mark.parametrize("params", [{"X": 50.1}, {"Y": -50.1}, {"STEP": 0}, {"STEP": 51}])
     def test_values_out_of_range_change_nothing(self, params):
@@ -951,8 +985,8 @@ class TestCmdAFCDockPathBack:
                                                        ([100.0, 120.0, 300.0, 7.0], 10.0)]
         assert cal.session.trail == [START]
         assert unit.logger.messages == [
-            ("info", "extruder pickup path position from park: X0 Y105 Z0"),
-            ("info", "extruder pickup path position from park: X0 Y110 Z0")]
+            ("info", "Extruder pickup path position: X: 100.0 Y: 115.0 Z: 300.0"),
+            ("info", "Extruder pickup path position: X: 100.0 Y: 120.0 Z: 300.0")]
 
     def test_nothing_to_undo_raises(self):
         _, _, cal = _make()
@@ -979,7 +1013,7 @@ class TestCmdAFCDockPathRecord:
         _record(cal)
         assert cal.session.points == [{"x": 0, "y": 60, "z": 0}]
         assert cal.session.marks == [1]
-        assert _logs(unit) == [("info", "extruder pickup path point 1: {'x': 0, 'y': 60, "
+        assert _logs(unit) == [("info", "Extruder pickup path point 1: {'x': 0, 'y': 60, "
                                         "'z': 0}")]
 
     def test_a_slow_verified_point(self):
@@ -1020,7 +1054,7 @@ class TestCmdAFCDockPathRecord:
         unit.logger.messages.clear()
         _record(cal)
         assert cal.session.marks == [0, 2]
-        assert _logs(unit) == [("info", "extruder pickup path point 2: {'x': 0, 'y': 105, "
+        assert _logs(unit) == [("info", "Extruder pickup path point 2: {'x': 0, 'y': 105, "
                                         "'z': 2}"), ("warning", WARN_NOT_STRAIGHT)]
         assert _dialog(unit)[1][0] == f"WARNING: {WARN_NOT_STRAIGHT}"
 
@@ -1222,7 +1256,7 @@ class TestLeaveDock:
 
 
 class TestCmdAFCDockPathCancel:
-    MESSAGE = "extruder {} path calibration cancelled, the toolhead was left where it is"
+    MESSAGE = "Extruder {} path calibration cancelled, the toolhead was left where it is"
 
     @pytest.mark.parametrize("kind", ["pickup", "dropoff"])
     @pytest.mark.parametrize("mounted", [True, False])

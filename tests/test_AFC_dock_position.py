@@ -62,14 +62,13 @@ def _jog_messages(position, saved=None, step="1", notice=None):
              "Jog until extruder1 is in its dock at the 0 point of its paths, with the toolhead "
              "still attached. If the tool slides to lock, save before the slide. Keep the motors "
              "on, a toolhead moved by hand is not tracked.",
-             f"Position: {position}. A jog logs the new position in the console, Refresh updates "
-             "it here."]
+             f"Position: {position}. Refresh to see new position"]
     footer = [f"Save|{COMMAND} SAVE=1|primary"]
     if notice is not None:
         lines.insert(0, notice)
     if saved is not None:
         lines.append(f"Saved: {saved}")
-    messages = ["prompt_begin extruder1 dock position", *[f"prompt_text {ln}" for ln in lines]]
+    messages = ["prompt_begin Extruder1 dock position", *[f"prompt_text {ln}" for ln in lines]]
     for row in rows:
         messages += ["prompt_button_group_start", *[f"prompt_button {button}" for button in row],
                      "prompt_button_group_end"]
@@ -270,7 +269,7 @@ class TestCmdAFCCalibrateDock:
         unit, _, cal = _make_position()
         self._run(cal, EXTRUDER="extruder1", X=-10, Z=0.5)
         assert unit.transform.next_transform.moves == [([40.0, 60.0, 5.5, 7.0], 10.0)]
-        assert unit.logger.messages == [("info", "extruder1 position: X: 40.0 Y: 60.0 Z: 5.5")]
+        assert unit.logger.messages == [("info", "Extruder1 position: X: 40.0 Y: 60.0 Z: 5.5")]
 
     def test_a_new_step_is_kept_and_shown(self):
         unit, _, cal = _make_position()
@@ -284,7 +283,7 @@ class TestCmdAFCCalibrateDock:
         self._run(cal, EXTRUDER="extruder1", Y=2, STEP=0.1)
         assert cal.step == 0.1
         assert unit.logger.messages == [
-            ("info", "extruder1 position: X: 50.0 Y: 62.0 Z: 5.0"),
+            ("info", "Extruder1 position: X: 50.0 Y: 62.0 Z: 5.0"),
             *_jog_messages("X: 50.0 Y: 62.0 Z: 5.0", step="0.1")]
 
     @pytest.mark.parametrize("name, value", [("X", 50.1), ("Y", -50.1), ("Z", 50.1),

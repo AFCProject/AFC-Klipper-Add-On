@@ -83,6 +83,16 @@ def _on_line(start: List[float], end: List[float], position: List[float]) -> boo
     return _same_position(offset, [along * a for a in line])
 
 
+def _capitalize(name: str) -> str:
+    """
+    Makes the first letter upper case and keeps the rest, unlike `str.capitalize`.
+
+    :param name: Name that starts a title or message
+    :return str: Capitalized name
+    """
+    return name[:1].upper() + name[1:]
+
+
 def _tidy(value: float) -> float:
     """
     Rounds a coordinate for the config, whole numbers are returned as int.
@@ -210,6 +220,15 @@ class AFCDockCalibration:
         :return List[float]: X, Y and Z position
         """
         return list(self.unit.transform.next_transform.get_position()[:3])
+
+    def _position_text(self) -> str:
+        """
+        Current position, rounded to 3 decimals.
+
+        :return str: X, Y and Z position
+        """
+        x, y, z = (round(value, 3) for value in self._position())
+        return f"X: {x} Y: {y} Z: {z}"
 
     def _move(self, target: List[float], speed: float) -> None:
         """
@@ -487,9 +506,8 @@ class AFCDockPathCalibration(AFCDockCalibration):
 
         :param session: Running calibration
         """
-        offset = session.from_park(session.trail[-1])
-        self.logger.info(f"{session.tool.name} {session.kind} path position from park: "
-                         f"X{offset['x']} Y{offset['y']} Z{offset['z']}")
+        self.logger.info(f"{_capitalize(session.tool.name)} {session.kind} path position: "
+                         f"{self._position_text()}")
 
     def _show_session(self, session: AFCDockPathSession, notice: Optional[str] = None) -> None:
         """
@@ -504,13 +522,14 @@ class AFCDockPathCalibration(AFCDockCalibration):
         groups = self._jog_buttons(session)
         if session.points:
             groups.append(self._save_buttons(session))
-        AFCprompt(None, self.logger).create_custom_p(f"{session.tool.name} {session.kind} path",
-                                                     "\n".join(lines), None, False,
+        title = f"{_capitalize(session.tool.name)} {session.kind} path"
+        AFCprompt(None, self.logger).create_custom_p(title, "\n".join(lines), None, False,
                                                      groups, self._finish_buttons(session))
 
     def _session_text(self, session: AFCDockPathSession) -> List[str]:
         """
-        Text of the dialog: jog step, detection pin, what the record buttons do and the points.
+        Text of the dialog: jog step, detection pin, position, what the record buttons do and the
+        points.
 
         :param session: Running calibration
         :return List[str]: Lines of text
@@ -519,6 +538,7 @@ class AFCDockPathCalibration(AFCDockCalibration):
         if self.unit.has_detection:
             state = "a tool" if session.tool_seen else "no tool"
             lines.append(f"Detection pin sees {state}")
+        lines.append(f"Position: {self._position_text()}. Refresh to see new position")
         if not session.points:
             lines.append("Line up with the dock in X and Z first. Then jog Y to where the head "
                          "enters the dock and record the first point. Tool changes move to it "
@@ -554,7 +574,8 @@ class AFCDockPathCalibration(AFCDockCalibration):
         groups.append(plain)
         if self.unit.has_detection:
             groups.append(verified)
-        groups.append([("Remove last point", "AFC_DOCK_PATH_REMOVE", "warning")])
+        groups.append([("Refresh", "AFC_DOCK_PATH_JOG", "info"),
+                       ("Remove last point", "AFC_DOCK_PATH_REMOVE", "warning")])
         return groups
 
     def _save_buttons(self, session: AFCDockPathSession) -> List[PromptButton]:
@@ -623,7 +644,7 @@ class AFCDockPathCalibration(AFCDockCalibration):
 
         session = AFCDockPathSession(tool, kind, self._approach(tool, kind))
         self.session = session
-        self.logger.info(f"{tool.name} {kind} path calibration started, current path: "
+        self.logger.info(f"{_capitalize(tool.name)} {kind} path calibration started, current path: "
                          f"{tool.params.get(session.option)}")
         self._show_session(session)
 
@@ -631,7 +652,8 @@ class AFCDockPathCalibration(AFCDockCalibration):
     def cmd_AFC_DOCK_PATH_JOG(self, gcmd: GCodeCommand) -> None:
         """
         Moves the toolhead by a distance during a dock path calibration. One command is one
-        straight move and can move at most 50 mm per axis. The new position is logged.
+        straight move and can move at most 50 mm per axis. The new position is logged. Without a
+        distance the dialog is shown again with the current position.
 
         `X`, `Y`, `Z` - distance to move in mm
 
@@ -655,9 +677,10 @@ class AFCDockPathCalibration(AFCDockCalibration):
             self._move(target, JOG_SPEED)
             session.trail.append(target)
             self._log_position(session)
-        if step != session.step:
-            session.step = step
-            self._show_session(session)
+            if step == session.step:
+                return
+        session.step = step
+        self._show_session(session)
 
     cmd_AFC_DOCK_PATH_BACK_help = "Undo the last jog of a dock path calibration"
     def cmd_AFC_DOCK_PATH_BACK(self, gcmd: GCodeCommand) -> None:
@@ -726,8 +749,8 @@ class AFCDockPathCalibration(AFCDockCalibration):
         warning = session.replay_warning()
         session.points.append(point)
         session.marks.append(len(session.trail) - 1)
-        self.logger.info(f"{session.tool.name} {session.kind} path point {len(session.points)}: "
-                         f"{point}")
+        self.logger.info(f"{_capitalize(session.tool.name)} {session.kind} path point "
+                         f"{len(session.points)}: {point}")
         if warning is not None:
             self.logger.warning(warning)
         self._show_session(session, warning)
@@ -868,8 +891,8 @@ class AFCDockPathCalibration(AFCDockCalibration):
         session = self._require_session(gcmd)
         self.session = None
         AFCprompt(gcmd, self.logger).p_end()
-        message = (f"{session.tool.name} {session.kind} path calibration cancelled, the toolhead "
-                   "was left where it is")
+        message = (f"{_capitalize(session.tool.name)} {session.kind} path calibration cancelled, "
+                   "the toolhead was left where it is")
         if self.unit.has_detection:
             mounted = self.unit.detected_tool
             # The pin of an ATC can see a tool without knowing which one
