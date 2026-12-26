@@ -340,6 +340,7 @@ on. The first `[extruder]` has the motor pins. The others need a heater and a se
 `step_pin`, `dir_pin` or `rotation_distance`, so Klipper gives them no stepper.
 
 The installer has an ATC unit type that writes this config for the number of tools you choose.
+With a Hydra board it also sets `led_name` and `status_led_idx` of each tool to the LED of its port.
 
 ### Measuring the tool Z offsets
 

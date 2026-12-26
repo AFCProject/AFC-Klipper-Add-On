@@ -17,6 +17,7 @@ from installer.ui_menus.view import (
     MenuView,
     Row,
     row,
+    two_columns,
 )
 from installer.unit_registry.base import UnitType
 from installer.unit_registry.naming import check_existing_unit_installed
@@ -34,7 +35,7 @@ _ENTER = "Press Enter to return to the main menu..."
 
 
 class UnitTypeMenu:
-    """A numbered list of unit types; choosing one opens that type's options screen."""
+    """A numbered two column list of unit types; choosing one opens that type's options screen."""
 
     def __init__(self, state: MenuState, deps: MenuDeps, mode: str) -> None:
         """
@@ -67,10 +68,10 @@ class UnitTypeMenu:
 
         :return MenuView: the screen
         """
-        rows: List[Row] = [
-            row(f"{number}. {unit.display_name}")
+        rows: List[Row] = two_columns([
+            f"{number}. {unit.display_name}"
             for number, unit in enumerate(self._offered_units(), 1)
-        ]
+        ])
         rows += [row(), row("M. Return to Main Menu"), row("Q. Quit"), row()]
         box = PICKER_INSTALL_BOX if self._mode == INSTALL else PICKER_ADDITIONAL_BOX
         return MenuView(

@@ -7,9 +7,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Tuple, Union
+from itertools import zip_longest
+from typing import List, Sequence, Tuple, Union
 
 BOX_WIDTH = 87
+_COLUMN_GAP = 8
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,20 @@ def row(*parts: Union[str, Tuple[str, str]]) -> Row:
     return tuple(
         Segment(part) if isinstance(part, str) else Segment(part[0], part[1]) for part in parts
     )
+
+
+def two_columns(entries: Sequence[str]) -> List[Row]:
+    """
+    Lay entries out in two columns, down the left one first. An odd entry goes left.
+
+    :param entries: the text of each entry
+    :return List[Row]: the rows
+    """
+    height = (len(entries) + 1) // 2
+    left, right = entries[:height], entries[height:]
+    width = max(map(len, left), default=0) + _COLUMN_GAP
+    return [row(f"{first:<{width}}{second}".rstrip())
+            for first, second in zip_longest(left, right, fillvalue="")]
 
 
 @dataclass(frozen=True)
