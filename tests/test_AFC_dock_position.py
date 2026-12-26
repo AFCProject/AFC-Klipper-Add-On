@@ -49,7 +49,7 @@ def _selection_messages(report_lines, buttons):
             ("raw", "// action:prompt_footer_button Back|AFC_CALIBRATION|info"), CANCEL, SHOW]
 
 
-def _jog_messages(position, saved=None, step="1"):
+def _jog_messages(position, saved=None, step="1", notice=None):
     rows = [[f"{size}|{COMMAND} STEP={size}|{'primary' if size == step else 'secondary'}"
              for size in ("0.1", "0.5", "1", "5", "25")],
             [f"Y+|{COMMAND} Y={step}|info"],
@@ -65,6 +65,8 @@ def _jog_messages(position, saved=None, step="1"):
              f"Position: {position}. A jog logs the new position in the console, Refresh updates "
              "it here."]
     footer = [f"Save|{COMMAND} SAVE=1|primary"]
+    if notice is not None:
+        lines.insert(0, notice)
     if saved is not None:
         lines.append(f"Saved: {saved}")
     messages = ["prompt_begin extruder1 dock position", *[f"prompt_text {ln}" for ln in lines]]
@@ -301,4 +303,12 @@ class TestCmdAFCCalibrateDock:
         assert exts[1].params == {"params_park_x": 50.0, "params_park_y": 60.0,
                                   "params_park_z": 5.0}
         assert unit.transform.next_transform.moves == []
+        assert unit.logger.messages == _jog_messages(
+            START_TEXT, START_TEXT, notice="SUCCESS: extruder1 dock position saved")
+
+    def test_the_confirmation_is_gone_when_the_dialog_is_refreshed(self):
+        unit, _, cal = _make_position()
+        self._run(cal, EXTRUDER="extruder1", SAVE=1)
+        unit.logger.messages.clear()
+        self._run(cal, EXTRUDER="extruder1")
         assert unit.logger.messages == _jog_messages(START_TEXT, START_TEXT)

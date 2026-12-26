@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import traceback
 from configparser import Error as error
-from typing import TYPE_CHECKING, List
+from typing import TYPE_CHECKING, List, Optional
 
 if TYPE_CHECKING:
     from gcode import GCodeCommand
@@ -141,20 +141,23 @@ class AFCDockPositionCalibration(AFCDockCalibration):
                                                      True, None,
                                                      [("Back", "AFC_CALIBRATION", "info")])
 
-    def _show_jog(self, tool: AFCExtruder, gcmd: GCodeCommand) -> None:
+    def _show_jog(self, tool: AFCExtruder, gcmd: GCodeCommand,
+                  notice: Optional[str] = None) -> None:
         """
         Shows the dialog to jog and save, with the saved position once every axis is set.
 
         :param tool: Tool being calibrated
         :param gcmd: command context of the dialog
+        :param notice: Extra line at the top of the dialog
         """
         command = f"AFC_CALIBRATE_DOCK EXTRUDER={tool.th_extruder_name}"
-        lines = [f"Jog step: {self.step:g} mm",
-                 f"Jog until {tool.name} is in its dock at the 0 point of its paths, with the "
-                 "toolhead still attached. If the tool slides to lock, save before the slide. "
-                 "Keep the motors on, a toolhead moved by hand is not tracked.",
-                 f"Position: {self._position_text()}. A jog logs the new position in the console, "
-                 "Refresh updates it here."]
+        lines = [notice] if notice else []
+        lines += [f"Jog step: {self.step:g} mm",
+                  f"Jog until {tool.name} is in its dock at the 0 point of its paths, with the "
+                  "toolhead still attached. If the tool slides to lock, save before the slide. "
+                  "Keep the motors on, a toolhead moved by hand is not tracked.",
+                  f"Position: {self._position_text()}. A jog logs the new position in the console, "
+                  "Refresh updates it here."]
         groups = self._cross_buttons(command, self.step, ("Refresh", command, "info"))
         groups.append([("All tools", "AFC_CALIBRATE_DOCK", "info")])
         footer = [("Save", f"{command} SAVE=1", "primary")]
@@ -208,7 +211,7 @@ class AFCDockPositionCalibration(AFCDockCalibration):
 
         if gcmd.get_int("SAVE", 0):
             self._save_position(tool)
-            self._show_jog(tool, gcmd)
+            self._show_jog(tool, gcmd, f"SUCCESS: {tool.name} dock position saved")
             return
         step = gcmd.get_float("STEP", self.step, above=0.0, maxval=MAX_JOG)
         jog = [gcmd.get_float(axis, 0.0, minval=-MAX_JOG, maxval=MAX_JOG) for axis in "XYZ"]
