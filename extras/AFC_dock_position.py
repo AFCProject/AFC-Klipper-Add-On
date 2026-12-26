@@ -159,7 +159,7 @@ class AFCDockPositionCalibration(AFCDockCalibration):
                   f"Position: {self._position_text()}. A jog logs the new position in the console, "
                   "Refresh updates it here."]
         groups = self._cross_buttons(command, self.step, ("Refresh", command, "info"))
-        groups.append([("All tools", "AFC_CALIBRATE_DOCK", "info")])
+        groups.append([("Back to tools", "AFC_CALIBRATE_DOCK", "info")])
         footer = [("Save", f"{command} SAVE=1", "primary")]
         if self._has_dock_position(tool):
             lines.append(f"Saved: {self._saved_text(tool)}")

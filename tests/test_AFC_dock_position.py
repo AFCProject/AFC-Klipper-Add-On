@@ -57,7 +57,7 @@ def _jog_messages(position, saved=None, step="1", notice=None):
              f"X+|{COMMAND} X={step}|info"],
             [f"Y-|{COMMAND} Y=-{step}|info"],
             [f"Z+|{COMMAND} Z={step}|info", f"Z-|{COMMAND} Z=-{step}|info"],
-            ["All tools|AFC_CALIBRATE_DOCK|info"]]
+            ["Back to tools|AFC_CALIBRATE_DOCK|info"]]
     lines = [f"Jog step: {step} mm",
              "Jog until extruder1 is in its dock at the 0 point of its paths, with the toolhead "
              "still attached. If the tool slides to lock, save before the slide. Keep the motors "
