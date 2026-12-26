@@ -5712,6 +5712,34 @@ class TestToolLoadDisplayStatusLifecycle:
         assert events == [
             ('display', 'pushing', True), 'load_sequence', ('display', 'pushing', False)]
 
+    def test_retract_reset_after_purge(self):
+        gcmd = MagicMock()
+        afc, lane, events = self._make()
+        afc.load_sequence = MagicMock(return_value=True)
+        afc.do_poop_kick_wipe.side_effect = _recorder(events, 'purge')
+        afc.function.reset_snapmaker_retract.side_effect = _recorder(events, 'reset')
+
+        assert afc.TOOL_LOAD(lane, gcmd=gcmd)
+
+        afc.function.reset_snapmaker_retract.assert_called_once_with(lane)
+        assert events[-2:] == ['purge', 'reset']
+
+    def test_retract_not_reset_when_load_fails(self):
+        afc, lane, _ = self._make()
+        afc.load_sequence = MagicMock(return_value=False)
+
+        assert not afc.TOOL_LOAD(lane, gcmd=MagicMock())
+
+        afc.function.reset_snapmaker_retract.assert_not_called()
+
+    def test_load_to_gears_does_not_reset_retract(self):
+        afc, lane, _ = self._make()
+        afc.load_sequence = MagicMock(return_value=True)
+
+        assert afc.TOOL_LOAD(lane, load_to_gears=True, gcmd=MagicMock())
+
+        afc.function.reset_snapmaker_retract.assert_not_called()
+
     def test_load_to_gears_skips_purge_post_load_and_statistics(self):
         gcmd = MagicMock()
         afc, lane, events = self._make()

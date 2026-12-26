@@ -60,7 +60,7 @@ except: raise error(ERROR_STR.format(import_lib="AFC_utils", trace=traceback.for
 try: from extras.AFC_stats import AFCStats
 except: raise error(ERROR_STR.format(import_lib="AFC_stats", trace=traceback.format_exc()))
 
-AFC_VERSION="1.3.6"
+AFC_VERSION="1.3.7"
 
 # Class for holding different states so its clear what all valid states are
 class State(str, Enum):
@@ -1838,6 +1838,7 @@ class afc:
                         cur_lane.espooler.do_assist_move()
                         self.do_poop_kick_wipe(cur_lane=cur_lane, cur_extruder=cur_extruder,
                                                purge_length=purge_length, gcmd=gcmd)
+                        self.function.reset_snapmaker_retract(cur_lane)
 
                     cur_lane.enable_fault_detection()
                     # Update lane and extruder state for tracking.
