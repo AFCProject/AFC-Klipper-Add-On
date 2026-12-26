@@ -2659,6 +2659,7 @@ class AFCLane:
         self.enable_buffer()
         self.afc.save_vars()
         self.unit_obj.select_lane(self, gcmd=gcmd)
+        self.afc.function.reset_snapmaker_retract(self)
         self.logger.info("Manually set {} loaded to toolhead".format(self.name))
 
     cmd_SET_LONG_MOVE_SPEED_help = "Gives ability to set long_moves_speed or rev_long_moves_speed_factor values without having to update config and restart"

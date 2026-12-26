@@ -3609,6 +3609,24 @@ class TestCmdSetLaneLoaded:
         lane.afc.save_vars.assert_not_called()
         lane.unit_obj.select_lane.assert_not_called()
  
+    # Snapmaker retract counter
+
+    def test_resets_snapmaker_retract_when_set_loaded(self):
+        lane = _make_lane_for_set_loaded()
+        lane.cmd_SET_LANE_LOADED(MagicMock())
+        lane.afc.function.reset_snapmaker_retract.assert_called_once_with(lane)
+        assert lane.logger.messages == [("info", "Manually set lane1 loaded to toolhead")]
+
+    def test_no_snapmaker_retract_reset_when_not_loaded(self):
+        lane = _make_lane_for_set_loaded(load_state=False)
+        lane.cmd_SET_LANE_LOADED(MagicMock())
+        lane.afc.function.reset_snapmaker_retract.assert_not_called()
+
+    def test_no_snapmaker_retract_reset_when_bypass_active(self):
+        lane = _make_lane_for_set_loaded(bypass_active=True)
+        lane.cmd_SET_LANE_LOADED(MagicMock())
+        lane.afc.function.reset_snapmaker_retract.assert_not_called()
+
     # ── early-exit: bypass active (normal, non-virtual) ───────────────────────
  
     def test_logger_error_called_when_bypass_active(self):

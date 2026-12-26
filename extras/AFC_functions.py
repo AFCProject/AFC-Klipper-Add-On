@@ -565,6 +565,29 @@ class afcFunction:
         pause_resume = self.printer.lookup_object("pause_resume")
         return bool(pause_resume.get_status(eventtime)["is_paused"])
 
+    def reset_snapmaker_retract(self, lane: AFCLane) -> None:
+        """
+        Clear the retract distance a Snapmaker tracks for a lane's extruder after a paused load.
+
+        Snapmaker only updates `printing_e_pos` while printing, so an unload's retract stays in
+        it after a paused reload and RESUME pulls the filament back out. The counter is written
+        directly since `G92 E0` would also move the print's E origin.
+
+        :param lane: lane that is now loaded to its toolhead
+        """
+        if (not self.afc.snapmaker_printer
+            or not self.is_paused()):
+            return
+
+        extruder = lane.extruder_obj.toolhead_extruder
+        name = lane.extruder_obj.th_extruder_name
+        if not hasattr(extruder, "printing_e_pos"):
+            self.logger.debug(f"{name} has no printing_e_pos, not resetting retract distance")
+            return
+
+        self.logger.debug(f"Resetting {name} printing_e_pos from {extruder.printing_e_pos} to 0")
+        extruder.printing_e_pos = 0.0
+
     def get_lane_by_map(self, map_name) -> Optional[AFCLane]:
         """
         Helper function to lookup lane by map name
