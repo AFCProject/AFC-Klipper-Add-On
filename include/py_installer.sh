@@ -20,7 +20,7 @@ afc_short_takes_next() {
     rest="${rest:1}"
     case "${flag}" in
       [akmnsbpy]) [ -z "${rest}" ]; return ;;
-      [th]) ;;
+      [thu]) ;;
       *) return 1 ;;
     esac
   done

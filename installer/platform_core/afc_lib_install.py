@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import shlex
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from installer.platform_core.console import Console
 from installer.platform_core.context import Context
@@ -19,6 +19,10 @@ _NOT_INSTALLED_ERROR = (
     "afc_lib is not installed on this Snapmaker U1 and AFC cannot load without it; "
     "rerun install-afc.sh with -u to install it."
 )
+
+# afc_lib has only a pyproject.toml, no setup.py, so its editable install relies on the
+# PEP 660 build hook pip added in 21.3.
+_MIN_PIP_VERSION = (21, 3)
 
 
 def _run_pip(runner: CommandRunner, argv: List[str], escalate: bool) -> None:
@@ -45,6 +49,47 @@ def _afc_lib_present(runner: CommandRunner, python: str) -> bool:
     """
     result = runner.run([python, "-c", "import afc_lib"], capture=True)
     return result.returncode == 0
+
+
+def _pip_version(runner: CommandRunner, python: str) -> Optional[Tuple[int, ...]]:
+    """
+    Query the venv's pip version.
+
+    :param runner: command runner
+    :param python: path to the venv's `python`
+    :return tuple[int, ...]: parsed version, or `None` if it couldn't be determined
+    """
+    result = runner.run([python, "-c", "import pip; print(pip.__version__)"], capture=True)
+    if result.returncode != 0:
+        return None
+    try:
+        return tuple(int(part) for part in result.stdout.strip().split("."))
+    except ValueError:
+        return None
+
+
+def _check_pip_version(console: Console, runner: CommandRunner, python: str) -> None:
+    """
+    Stop the installer if the venv's pip is too old for afc_lib's editable install.
+
+    A version that can't be determined is not treated as too old; pip itself will raise
+    a clearer error if the install actually fails.
+
+    :param console: where the error message goes
+    :param runner: command runner
+    :param python: path to the venv's `python`
+    """
+    version = _pip_version(runner, python)
+    if version is None or version >= _MIN_PIP_VERSION:
+        return
+    version_str = ".".join(str(part) for part in version)
+    min_str = ".".join(str(part) for part in _MIN_PIP_VERSION)
+    error_str = (
+        f"pip {version_str} is too old to install afc_lib; pip {min_str} or newer is "
+        f"required. Upgrade it with '{python} -m pip install --upgrade pip'."
+    )
+    console.print_msg("ERROR", error_str)
+    raise InstallerExit(1)
 
 
 def uninstall_afc_lib(
@@ -81,7 +126,8 @@ def install_afc_lib(
     `lava`, so a non-root install escalates with `su` to reach the real site-packages.
     The U1's shipped pip is old enough that this step is opt-in there via `-u`; without
     it, an already-installed `afc_lib` is left alone, but a never-installed one stops
-    with an error instead of a silent skip, since AFC can't load without it.
+    with an error instead of a silent skip, since AFC can't load without it. Stops with
+    an error if pip itself is still too old for an editable install once reached.
 
     :param ctx: installer context
     :param console: where the progress message goes
@@ -104,5 +150,6 @@ def install_afc_lib(
         console.print_msg("INFO", "Upgrading pip before installing afc_lib...")
         _run_pip(runner, [str(python), "-m", "pip", "install", "--disable-pip-version-check",
                           "--upgrade", "pip"], escalate)
+    _check_pip_version(console, runner, str(python))
     _run_pip(runner, [str(python), "-m", "pip", "install", "--disable-pip-version-check",
                       "-e", str(package_dir)], escalate)
