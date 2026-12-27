@@ -106,6 +106,7 @@ initial_WHITE: 0.0
 [controller_fan CustomName2_fan]
 pin:     CustomName2:CONTROLLER_FAN   # Fan control pin
 stepper: AFC_stepper CustomName2_drive, AFC_stepper CustomName2_selector   # Monitored steppers
+heater:                           # Empty: don't turn on just because the hotend is heating
 
 #--------------------------- Temperature Sensors ---------------------------#
 [temperature_sensor CustomName2_PTC_temp]
