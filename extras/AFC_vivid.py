@@ -306,13 +306,14 @@ class AFC_vivid(afcBoxTurtle):
     def unselect_lane(self, move_distance: float=50, *, gcmd: AFCGcmd) -> None:
         """
         Move the selector by a configurable distance to free filament in a lane, e.g. when
-        ejecting filament.
+        ejecting filament, then disable the selector motor.
 
         :param move_distance: Distance in millimeters to move the selector. Defaults to 50 mm.
         :param gcmd: command context the move is run through
         """
         self.selector_stepper_obj.move(move_distance, self.selector_homing_speed,
                                        self.selector_homing_accel, False, gcmd=gcmd)
+        self.selector_stepper_obj.do_enable(False)
 
     def eject_lane(self, lane: AFCLane, gcmd: AFCGcmd) -> None:
         """
@@ -338,7 +339,6 @@ class AFC_vivid(afcBoxTurtle):
                      endstop=lane.prep_endstop_name,
                      assist_active=AssistActive.NO, use_homing=True, gcmd=gcmd)
         self.unselect_lane(gcmd=gcmd)
-        self.selector_stepper_obj.do_enable(False)
         self.drive_stepper_obj.do_enable(False)
 
     def move_to_hub(self, lane: AFCLane, dist: float,
