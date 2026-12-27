@@ -1741,6 +1741,25 @@ class TestChangeTool_LoadPath:
         obj.CHANGE_TOOL(cur_lane, gcmd=gcmd)
         obj.restore_pos.assert_not_called()
 
+    def test_restore_pos_suppressed_when_still_paused_after_load(self):
+        """restore_pos is skipped while still paused, so AFC_RESUME can still restore it.
+        increase_toolcount_change still fires, proving the toolchange itself succeeded."""
+        gcmd = MagicMock()
+        obj, cur_lane, _ = _make_afc_for_change_tool()
+        obj.function.is_paused.return_value = True
+        obj.CHANGE_TOOL(cur_lane, gcmd=gcmd)
+        obj.restore_pos.assert_not_called()
+        cur_lane.extruder_obj.estats.increase_toolcount_change.assert_called_once()
+
+    def test_restore_pos_called_on_success_when_not_paused(self):
+        """Confirms the is_paused() check alone can't account for a successful, non-paused
+        restore: restore_pos still runs when every other condition for it holds."""
+        gcmd = MagicMock()
+        obj, cur_lane, _ = _make_afc_for_change_tool()
+        obj.function.is_paused.return_value = False
+        obj.CHANGE_TOOL(cur_lane, gcmd=gcmd)
+        obj.restore_pos.assert_called_once()
+
     def test_in_toolchange_cleared_after_successful_load(self):
         """in_toolchange is False after a successful TOOL_LOAD."""
         gcmd = MagicMock()
@@ -3355,14 +3374,66 @@ class TestSavePos:
         assert not hasattr(obj, "last_toolhead_position")
         obj.function.log_toolhead_pos.assert_called_once()
 
-    def test_does_not_save_when_position_already_saved(self):
-        """Covers the `position_saved` half of the condition being falsy on its
-        own, with error_state and is_paused() still passing."""
+    def test_discards_stale_position_and_saves_current_when_pause_abandoned(self):
+        """A pause cleared without going through AFC_RESUME leaves position_saved stuck
+        True. The next save_pos() call must discard that stale snapshot and save the
+        current position instead of leaving the abandoned one in place."""
         obj = _make_afc_for_save_pos()
         obj.in_toolchange = False
         obj.error_state = False
         obj.function.is_paused.return_value = False
         obj.position_saved = True
+        obj.position_saved_for_pause = True
+
+        obj.save_pos()
+
+        assert obj.position_saved is True
+        assert obj.position_saved_for_pause is False
+        assert obj.last_toolhead_position == [
+            165.174093123, 256.300678987, 3.0715305953986847, 2882.80021999998,
+        ]
+        expected_save_msg = (
+            "Saving position [165.174093, 256.300679, 3.071531, 2882.80022]"
+            " Base position: [-0.075907, 0.072678, 0.0, 2847.63468]"
+            " last_gcode_position: [165.174093, 256.300679, 2.94, 2882.80022]"
+            " homing_position: [0.0, 0.0, 0.0, 0.0]"
+            " speed: 350.0"
+            " speed_factor: 0.016667"
+            " absolute_coord: True"
+            " absolute_extrude: False"
+            " extrude_factor: 1.0\n"
+        )
+        assert obj.logger.messages == [
+            ("debug", "Discarding stale saved position from an abandoned pause"),
+            ("debug", expected_save_msg),
+        ]
+
+    def test_keeps_position_when_not_saved_for_a_pause(self):
+        """A snapshot not owned by a pause, e.g. a calibration test's pre-unload save,
+        must never be discarded as abandoned; covers position_saved_for_pause
+        independently of is_paused()."""
+        obj = _make_afc_for_save_pos()
+        obj.in_toolchange = False
+        obj.error_state = False
+        obj.function.is_paused.return_value = False
+        obj.position_saved = True
+        obj.position_saved_for_pause = False
+
+        obj.save_pos()
+
+        assert obj.position_saved is True
+        assert not hasattr(obj, "last_toolhead_position")
+        obj.function.log_toolhead_pos.assert_called_once()
+
+    def test_keeps_stale_position_when_still_paused(self):
+        """A pause snapshot is not treated as abandoned while still paused; covers
+        is_paused() independently of position_saved_for_pause."""
+        obj = _make_afc_for_save_pos()
+        obj.in_toolchange = False
+        obj.error_state = False
+        obj.function.is_paused.return_value = True
+        obj.position_saved = True
+        obj.position_saved_for_pause = True
 
         obj.save_pos()
 
@@ -3558,11 +3629,13 @@ class TestRestorePos:
         obj = _make_afc_for_restore_pos()
         obj.current_state = State.RESTORING_POS
         obj.position_saved = True
+        obj.position_saved_for_pause = True
 
         obj.restore_pos(move_z_first=False)
 
         assert obj.current_state == State.IDLE
         assert obj.position_saved is False
+        assert obj.position_saved_for_pause is False
 
     def test_logs_resume_checkpoints_via_log_toolhead_pos(self):
         """restore_pos logs three checkpoints via function.log_toolhead_pos as it
