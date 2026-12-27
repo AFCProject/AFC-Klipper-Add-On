@@ -342,6 +342,9 @@ on. The first `[extruder]` has the motor pins. The others need a heater and a se
 `step_pin`, `dir_pin` or `rotation_distance`, so Klipper gives them no stepper.
 
 The installer has an ATC unit type that writes this config for the number of tools you choose.
+It sets `pin_tool_start: virtual` and `standalone_auto_load_unload: False` on every tool, so no
+toolhead sensor is needed and filament is loaded and unloaded by hand. A tool that is fed by AFC
+lanes can't use `virtual`, set `pin_tool_start` to a sensor pin or `buffer` there.
 With a Hydra board it also sets `led_name` and `status_led_idx` of each tool to the LED of its port.
 
 ### Measuring the tool Z offsets
