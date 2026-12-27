@@ -60,7 +60,7 @@ except: raise error(ERROR_STR.format(import_lib="AFC_utils", trace=traceback.for
 try: from extras.AFC_stats import AFCStats
 except: raise error(ERROR_STR.format(import_lib="AFC_stats", trace=traceback.format_exc()))
 
-AFC_VERSION="1.3.7"
+AFC_VERSION="1.3.8"
 
 # Class for holding different states so its clear what all valid states are
 class State(str, Enum):
@@ -125,6 +125,9 @@ class afc:
         self.error_state        = False
         self.current_state      = State.INIT
         self.position_saved     = False
+        # Set True only by AFC_PAUSE, so save_pos() can tell a pause abandoned via
+        # CLEAR_PAUSE apart from an unfinished, unpaused operation's own snapshot.
+        self.position_saved_for_pause = False
         self.spoolman           = None
         self.moonraker: Optional[AFC_moonraker] = None
         self.print_data_metadata : Optional[AFC_PrintFileMetaData] = None
@@ -1286,6 +1289,14 @@ class afc:
             )
             return
         if not self.in_toolchange:
+            if (self.position_saved
+                and self.position_saved_for_pause
+                and not self.function.is_paused()):
+                # This pause was cleared without going through AFC_RESUME, so the
+                # snapshot is stale. Discard it rather than restore an old position.
+                self.logger.debug("Discarding stale saved position from an abandoned pause")
+                self.position_saved           = False
+                self.position_saved_for_pause = False
             if (not self.error_state
                 and not self.function.is_paused()
                 and not self.position_saved):
@@ -1389,7 +1400,8 @@ class afc:
         )
 
         self.current_state = State.IDLE
-        self.position_saved = False
+        self.position_saved           = False
+        self.position_saved_for_pause = False
 
     def save_vars(self):
         """
@@ -2966,10 +2978,13 @@ class afc:
                         self.run_script(
                             f"{self.wipe_cmd} EXTRUDER={unload_lane.extruder_obj.name}", gcmd=gcmd)
 
-                # Load the new lane and restore the toolhead position if successful.
+                # Load the new lane and restore the toolhead position if successful. A manual
+                # tool change run while still paused must not consume the pause's saved
+                # position/mode, since AFC_RESUME still needs to restore it.
                 if (self.TOOL_LOAD(cur_lane, purge_length, set_start_time=False, gcmd=gcmd)
                     and not self.error_state):
-                    if restore_pos:
+                    if (restore_pos
+                        and not self.function.is_paused()):
                         self.restore_pos()
                     total_time = self.afcDeltaTime.log_total_time("Total change time:")
                     if self.afc_stats is not None:

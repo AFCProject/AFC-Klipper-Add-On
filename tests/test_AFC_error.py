@@ -226,6 +226,12 @@ class TestResetFailure:
         err.reset_failure()
         assert afc.position_saved is False
 
+    def test_reset_failure_clears_position_saved_for_pause(self):
+        err, afc = _make_afc_error()
+        afc.position_saved_for_pause = True
+        err.reset_failure()
+        assert afc.position_saved_for_pause is False
+
     def test_reset_failure_clears_in_toolchange(self):
         err, afc = _make_afc_error()
         afc.in_toolchange = True
@@ -1118,6 +1124,41 @@ class TestCmdAfcPause:
         afc.gcode_move.last_position = [0.0, 0.0, 0.0]
         err.cmd_AFC_PAUSE(MagicMock())
         err.pause_resume.send_pause_command.assert_called_once()
+
+    def test_not_paused_marks_position_saved_for_pause_when_save_succeeded(self):
+        """The saved snapshot is tagged as owned by this pause once it engages, but only
+        when save_pos() actually saved one."""
+        err, afc = _make_afc_error()
+        afc.function.is_paused.return_value = False
+        afc.save_pos = MagicMock(side_effect=lambda: setattr(afc, "position_saved", True))
+        afc.move_z_pos = MagicMock()
+        afc.last_gcode_position = [0.0, 0.0, 0.0, 0.0]
+        afc.gcode_move.last_position = [0.0, 0.0, 0.0]
+        afc.position_saved_for_pause = False
+        err.cmd_AFC_PAUSE(MagicMock())
+        assert afc.position_saved_for_pause is True
+
+    def test_not_paused_does_not_mark_position_saved_for_pause_when_save_pos_declines(self):
+        """An unhomed AFC_PAUSE makes save_pos() return without saving; position_saved_for_pause
+        must stay False too, so a later unrelated snapshot is never mistaken for this pause's."""
+        err, afc = _make_afc_error()
+        afc.function.is_paused.return_value = False
+        afc.save_pos = MagicMock()
+        afc.move_z_pos = MagicMock()
+        afc.last_gcode_position = [0.0, 0.0, 0.0, 0.0]
+        afc.gcode_move.last_position = [0.0, 0.0, 0.0]
+        afc.position_saved = False
+        afc.position_saved_for_pause = True
+        err.cmd_AFC_PAUSE(MagicMock())
+        assert afc.position_saved_for_pause is False
+
+    def test_already_paused_does_not_mark_position_saved_for_pause(self):
+        """AFC_PAUSE does nothing when already paused, so nothing gets tagged."""
+        err, afc = _make_afc_error()
+        afc.function.is_paused.return_value = True
+        afc.position_saved_for_pause = False
+        err.cmd_AFC_PAUSE(MagicMock())
+        assert afc.position_saved_for_pause is False
 
     def test_not_paused_calls_renamed_pause_macro(self):
         err, afc = _make_afc_error()
