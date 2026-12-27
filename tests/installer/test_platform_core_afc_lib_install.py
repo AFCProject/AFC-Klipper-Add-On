@@ -1,8 +1,13 @@
+import shlex
 import subprocess
 
 import pytest
 
-from installer.platform_core.afc_lib_install import install_afc_lib, uninstall_afc_lib
+from installer.platform_core.afc_lib_install import (
+    _afc_lib_present,
+    install_afc_lib,
+    uninstall_afc_lib,
+)
 from installer.platform_core.context import Context
 from installer.platform_core.errors import InstallerExit
 from tests.installer.fakes import FakeCommandRunner, PrinterTree, RecordingConsole
@@ -10,6 +15,19 @@ from tests.installer.fakes import FakeCommandRunner, PrinterTree, RecordingConso
 
 def make_ctx(tree: PrinterTree, **overrides: object) -> Context:
     return Context.create(tree.afc_path, home=tree.home, **overrides)  # type: ignore[arg-type]
+
+
+class TestAfcLibPresent:
+    def test_true_when_the_import_exits_zero(self) -> None:
+        runner = FakeCommandRunner()
+        assert _afc_lib_present(runner, "/venv/python") is True
+        assert runner.calls == [["/venv/python", "-c", "import afc_lib"]]
+
+    def test_false_when_the_import_exits_nonzero(self) -> None:
+        probe = ("/venv/python", "-c", "import afc_lib")
+        failing = subprocess.CompletedProcess([], 1, stdout="", stderr="")
+        runner = FakeCommandRunner(results={probe: failing})
+        assert _afc_lib_present(runner, "/venv/python") is False
 
 
 class TestInstallAfcLib:
@@ -56,19 +74,20 @@ class TestInstallAfcLib:
 
         assert exc.value.code == 3
 
-    def test_skips_install_on_snapmaker_without_force(
+    def test_skips_install_on_snapmaker_without_force_when_already_present(
         self, printer_tree: PrinterTree
     ) -> None:
         ctx = make_ctx(printer_tree)
         ctx.is_snapmaker = True
+        python = str(ctx.klipper_venv / "python")
         runner = FakeCommandRunner()
         console = RecordingConsole()
 
         install_afc_lib(ctx, console, runner, euid=0)
 
-        assert runner.calls == []
+        assert runner.calls == [[python, "-c", "import afc_lib"]]
 
-    def test_prints_a_skip_message_on_snapmaker_without_force(
+    def test_prints_a_skip_message_on_snapmaker_without_force_when_already_present(
         self, printer_tree: PrinterTree
     ) -> None:
         ctx = make_ctx(printer_tree)
@@ -87,12 +106,49 @@ class TestInstallAfcLib:
     ) -> None:
         ctx = make_ctx(printer_tree)
         ctx.is_snapmaker = True
+        python = str(ctx.klipper_venv / "python")
         runner = FakeCommandRunner()
         console = RecordingConsole()
 
         install_afc_lib(ctx, console, runner, euid=1000)
 
-        assert runner.calls == []
+        assert runner.calls == [[python, "-c", "import afc_lib"]]
+
+    def test_stops_with_an_error_on_snapmaker_without_force_when_never_installed(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        ctx.is_snapmaker = True
+        python = str(ctx.klipper_venv / "python")
+        probe = (python, "-c", "import afc_lib")
+        missing = subprocess.CompletedProcess([], 1, stdout="", stderr="")
+        runner = FakeCommandRunner(results={probe: missing})
+        console = RecordingConsole()
+
+        with pytest.raises(InstallerExit) as exc:
+            install_afc_lib(ctx, console, runner, euid=0)
+
+        assert exc.value.code == 1
+        assert runner.calls == [[python, "-c", "import afc_lib"]]
+
+    def test_prints_an_error_on_snapmaker_without_force_when_never_installed(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        ctx.is_snapmaker = True
+        python = str(ctx.klipper_venv / "python")
+        probe = (python, "-c", "import afc_lib")
+        missing = subprocess.CompletedProcess([], 1, stdout="", stderr="")
+        runner = FakeCommandRunner(results={probe: missing})
+        console = RecordingConsole()
+
+        with pytest.raises(InstallerExit):
+            install_afc_lib(ctx, console, runner, euid=0)
+
+        assert console.messages == [
+            ("ERROR", "afc_lib is not installed on this Snapmaker U1 and AFC cannot load "
+                      "without it; rerun install-afc.sh with -u to install it.")
+        ]
 
     def test_does_not_escalate_off_snapmaker_even_when_not_root(
         self, printer_tree: PrinterTree
@@ -150,6 +206,31 @@ class TestInstallAfcLib:
             ["su", "root", "-c", upgrade],
             ["su", "root", "-c", install],
         ]
+
+    def test_escalated_command_preserves_a_package_dir_with_spaces(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = Context.create(printer_tree.home / "AFC Dev", home=printer_tree.home)
+        ctx.is_snapmaker = True
+        ctx.force_pip_upgrade = True
+        runner = FakeCommandRunner()
+        console = RecordingConsole()
+
+        install_afc_lib(ctx, console, runner, euid=1000)
+
+        python = str(ctx.klipper_venv / "python")
+        package_dir = str(ctx.afc_path / "lib")
+        upgrade = shlex.join(
+            [python, "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", "pip"]
+        )
+        install = shlex.join(
+            [python, "-m", "pip", "install", "--disable-pip-version-check", "-e", package_dir]
+        )
+        assert runner.calls == [
+            ["su", "root", "-c", upgrade],
+            ["su", "root", "-c", install],
+        ]
+        assert shlex.split(runner.calls[-1][-1])[-1] == package_dir
 
     def test_does_not_upgrade_pip_off_snapmaker_even_when_forced(
         self, printer_tree: PrinterTree
