@@ -125,6 +125,9 @@ class afc:
         self.error_state        = False
         self.current_state      = State.INIT
         self.position_saved     = False
+        # Set True only by AFC_PAUSE, so save_pos() can tell a pause abandoned via
+        # CLEAR_PAUSE apart from an unfinished, unpaused operation's own snapshot.
+        self.position_saved_for_pause = False
         self.spoolman           = None
         self.moonraker: Optional[AFC_moonraker] = None
         self.print_data_metadata : Optional[AFC_PrintFileMetaData] = None
@@ -1287,13 +1290,13 @@ class afc:
             return
         if not self.in_toolchange:
             if (self.position_saved
-                and not self.error_state
+                and self.position_saved_for_pause
                 and not self.function.is_paused()):
-                # The pause that saved this snapshot was cleared without going through
-                # AFC_RESUME, so it's stale. Discard it rather than let this toolchange
-                # restore an old position instead of its own.
+                # This pause was cleared without going through AFC_RESUME, so the
+                # snapshot is stale. Discard it rather than restore an old position.
                 self.logger.debug("Discarding stale saved position from an abandoned pause")
-                self.position_saved = False
+                self.position_saved           = False
+                self.position_saved_for_pause = False
             if (not self.error_state
                 and not self.function.is_paused()
                 and not self.position_saved):
@@ -1397,7 +1400,8 @@ class afc:
         )
 
         self.current_state = State.IDLE
-        self.position_saved = False
+        self.position_saved           = False
+        self.position_saved_for_pause = False
 
     def save_vars(self):
         """

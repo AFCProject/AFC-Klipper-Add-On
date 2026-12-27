@@ -556,6 +556,7 @@ class MockAFC:
         self.active_led_effects: list[str] = []
         self.log_frame_data = True
         self.position_saved = False
+        self.position_saved_for_pause = False
         self.in_toolchange = False
         self.error_timeout = 600
         self.td1_defined = False
