@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [12-26-2026]
 ### Fixed
+- Issue when user manually paused then did a lane change with T(n) command and then AFC would restore pos. Added check to make sure printer is not paused before trying to restore position during a lane change.
+
+## [12-26-2026]
+### Fixed
 - Snapmaker U1 pulling filament back out of the toolhead and reporting a runout on resume after a lane was reloaded, or set as loaded with `SET_LANE_LOADED`, while the print was paused.
 
 ## [12-24-2026]
