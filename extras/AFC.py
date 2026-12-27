@@ -2966,10 +2966,13 @@ class afc:
                         self.run_script(
                             f"{self.wipe_cmd} EXTRUDER={unload_lane.extruder_obj.name}", gcmd=gcmd)
 
-                # Load the new lane and restore the toolhead position if successful.
+                # Load the new lane and restore the toolhead position if successful. A manual
+                # tool change run while still paused must not consume the pause's saved
+                # position/mode, since AFC_RESUME still needs to restore it.
                 if (self.TOOL_LOAD(cur_lane, purge_length, set_start_time=False, gcmd=gcmd)
                     and not self.error_state):
-                    if restore_pos:
+                    if (restore_pos
+                        and not self.function.is_paused()):
                         self.restore_pos()
                     total_time = self.afcDeltaTime.log_total_time("Total change time:")
                     if self.afc_stats is not None:

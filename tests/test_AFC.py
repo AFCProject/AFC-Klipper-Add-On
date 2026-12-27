@@ -1741,6 +1741,24 @@ class TestChangeTool_LoadPath:
         obj.CHANGE_TOOL(cur_lane, gcmd=gcmd)
         obj.restore_pos.assert_not_called()
 
+    def test_restore_pos_suppressed_when_still_paused_after_load(self):
+        """A manual CHANGE_TOOL run while the print is still paused must not consume the
+        pause's saved position/mode; restore_pos is skipped so AFC_RESUME can still restore it."""
+        gcmd = MagicMock()
+        obj, cur_lane, _ = _make_afc_for_change_tool()
+        obj.function.is_paused.return_value = True
+        obj.CHANGE_TOOL(cur_lane, gcmd=gcmd)
+        obj.restore_pos.assert_not_called()
+
+    def test_restore_pos_called_on_success_when_not_paused(self):
+        """Confirms the is_paused() check alone can't account for a successful, non-paused
+        restore: restore_pos still runs when every other condition for it holds."""
+        gcmd = MagicMock()
+        obj, cur_lane, _ = _make_afc_for_change_tool()
+        obj.function.is_paused.return_value = False
+        obj.CHANGE_TOOL(cur_lane, gcmd=gcmd)
+        obj.restore_pos.assert_called_once()
+
     def test_in_toolchange_cleared_after_successful_load(self):
         """in_toolchange is False after a successful TOOL_LOAD."""
         gcmd = MagicMock()
