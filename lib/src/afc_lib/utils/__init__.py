@@ -15,10 +15,9 @@ from afc_lib.utils.print_metadata import AFC_PrintFileMetaData
 from afc_lib.utils.strings import check_and_return, natural_sort_key
 
 if TYPE_CHECKING:
-    from afc_lib.utils.types import AFCGcmd
+    from afc_lib.utils.types import AFCGcmd as AFCGcmd
 
 __all__ = [
-    "AFCGcmd",
     "AFC_PrintFileMetaData",
     "AFC_QueueListener",
     "AFC_logger",
