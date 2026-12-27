@@ -1286,6 +1286,14 @@ class afc:
             )
             return
         if not self.in_toolchange:
+            if (self.position_saved
+                and not self.error_state
+                and not self.function.is_paused()):
+                # The pause that saved this snapshot was cleared without going through
+                # AFC_RESUME, so it's stale. Discard it rather than let this toolchange
+                # restore an old position instead of its own.
+                self.logger.debug("Discarding stale saved position from an abandoned pause")
+                self.position_saved = False
             if (not self.error_state
                 and not self.function.is_paused()
                 and not self.position_saved):
