@@ -125,6 +125,16 @@ class TestRenderAtcConfig:
         assert text.count("toolchanger_unit: Rack\n") == 2
         assert "Tools" not in text.replace("Toolchanger", "")
 
+    @pytest.mark.parametrize("hydra", [True, False])
+    def test_every_tool_has_a_virtual_sensor_and_no_auto_load(self, hydra: bool) -> None:
+        tools = render_atc_config("Tools", 9, hydra).split("\n[AFC_extruder ")[1:]
+        assert len(tools) == 9
+        for tool in tools:
+            options = re.findall(r"^(pin_tool_start|standalone_auto_load_unload): (.+)$", tool,
+                                 re.M)
+            assert options == [("pin_tool_start", "virtual"),
+                               ("standalone_auto_load_unload", "False")]
+
     def test_nothing_is_left_unrendered(self) -> None:
         assert "$" not in render_atc_config("Tools", 4)
 
@@ -432,7 +442,7 @@ class TestInstallAfcAtc:
         # The tip cut servo example is not in this file, so only the generated text is left, and
         # neither the ramming pin, the extruder mapping nor a buffer was applied to it.
         assert text == render_atc_config("Tools", 3, hydra=True)
-        assert "pin_tool_start" not in text
+        assert re.findall(r"^pin_tool_start: (.+)$", text, re.M) == ["virtual"] * 3
         assert "extruder_name" not in text
         assert console.messages == []
 

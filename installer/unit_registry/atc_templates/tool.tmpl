@@ -1,5 +1,9 @@
 [AFC_extruder $extruder_name]
 toolchanger_unit: $unit_name
+# No toolhead filament sensor, and filament is loaded and unloaded by hand. Klipper won't start
+# with virtual if AFC lanes feed this tool, set pin_tool_start to a sensor pin or buffer instead.
+pin_tool_start: virtual
+standalone_auto_load_unload: False
 gcode_x_offset: 0
 gcode_y_offset: 0
 gcode_z_offset: 0
