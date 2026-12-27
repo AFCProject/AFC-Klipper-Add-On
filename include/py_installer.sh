@@ -59,7 +59,7 @@ afc_find_python() {
   done
   set -- "${short[@]}"
   OPTIND=1
-  while getopts ":a:k:s:m:n:b:p:y:th" opt; do
+  while getopts ":a:k:s:m:n:b:p:y:tuh" opt; do
     if [ "${opt}" == "y" ]; then
       venv="${OPTARG}"
     fi

@@ -7,8 +7,7 @@
 Implementation library for the AFC Klipper Add-On.
 
 Installed editable into Klipper's venv; the thin shim files in `extras/` import
-from here. See `design_doc_afc_lib_restructure.md` for the migration this
-package exists to support.
+from here.
 """
 
 __version__ = "0.1.0"
