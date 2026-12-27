@@ -1,5 +1,5 @@
 """
-Unit tests for afc_lib's afc_lib/utils/core.py
+Unit tests for afc_lib's afc_lib/utils/common.py
 
 Covers:
   - ERROR_STR

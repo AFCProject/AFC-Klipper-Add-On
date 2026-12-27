@@ -112,7 +112,7 @@ labels *recommended*, not only the sections and `Must` column it marks mandatory
    the wrong literal, which can deadlock on new Kalico. Any method in this
    chain that isn't the callback/event-handler itself and isn't a `cmd_*`
    handler takes `gcmd: AFCGcmd` (the shared type alias defined once in
-   `lib/src/afc_lib/utils/core.py` as `Union[GCodeCommand, Literal["callback",
+   `lib/src/afc_lib/utils/types.py` as `Union[GCodeCommand, Literal["callback",
    "sub_command", "force_acquire"]]` and re-exported from `afc_lib.utils`,
    imported from there rather than spelled out inline) as a required
    parameter it only ever passes through, never originates.

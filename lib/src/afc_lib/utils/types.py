@@ -19,5 +19,3 @@ if TYPE_CHECKING:
     # as "callback") whose script must always go through gcode.run_script() itself rather than any
     # gcmd-aware path, regardless of Kalico's run_script_from_command capability.
     AFCGcmd = Union[GCodeCommand, Literal["callback", "sub_command", "force_acquire"]]
-
-ERROR_STR = "Error trying to import {import_lib}, please rerun install-afc.sh script in your AFC-Klipper-Add-On directory then restart klipper\n\n{trace}"
