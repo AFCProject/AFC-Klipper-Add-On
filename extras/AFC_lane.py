@@ -38,8 +38,8 @@ except: raise error(ERROR_STR.format(import_lib="afc_lib.sensors", trace=traceba
 try: from extras import AFC_assist
 except: raise error(ERROR_STR.format(import_lib="AFC_assist", trace=traceback.format_exc()))
 
-try: from extras.AFC_stats import AFCStats_var
-except: raise error(ERROR_STR.format(import_lib="AFC_stats", trace=traceback.format_exc()))
+try: from afc_lib.stats import AFCStats_var
+except: raise error(ERROR_STR.format(import_lib="afc_lib.stats", trace=traceback.format_exc()))
 
 try: from extras.AFC_buffer import FPS_PSF_TYPES
 except: raise error(ERROR_STR.format(import_lib="AFC_buffer", trace=traceback.format_exc()))
