@@ -31,8 +31,8 @@ from extras.AFC_button import (
     BUTTON_CALIBRATION_SAMPLE_COUNT, ADC_SATURATION_RATIO,
 )
 BUTTON_CALIBRATION_AGREEMENT_TOLERANCE = 2.0 * BUTTON_CALIBRATION_RANGE
-from extras.AFC_respond import AFCprompt
-from extras.AFC_unit import afcUnit
+from afc_lib.prompt import AFCprompt
+from afc_lib.unit import afcUnit
 
 from tests.test_AFC import _make_afc
 from tests.test_AFC_lane import _make_afc_lane

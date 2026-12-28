@@ -1,5 +1,5 @@
 """
-Unit tests for extras/AFC_respond.py
+Unit tests for lib/src/afc_lib/prompt/prompt.py
 
 Covers every public method of AFCprompt:
   p_begin, p_text, p_button, p_footer_button, p_cancel_button,
@@ -12,7 +12,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, call
 import pytest
 
-from extras.AFC_respond import AFCprompt
+from afc_lib.prompt import AFCprompt
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
