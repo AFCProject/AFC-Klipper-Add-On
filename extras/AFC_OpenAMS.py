@@ -46,7 +46,9 @@ try: from extras.AFC_lane import AFCLaneState
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
 
 try: from afc_lib.unit import afcUnit
-except: raise error(ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc()))
+except:
+    error_str = ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc())
+    raise error(error_str)
 
 # FollowerController, OAMSMonitor and FPSLoadState/FPSState are defined inline
 # at the bottom of this file so the OpenAMS unit is self-contained. The [oams]
