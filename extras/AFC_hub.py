@@ -20,7 +20,9 @@ except: raise config_error(
     ERROR_STR.format(import_lib="afc_lib.sensors", trace=traceback.format_exc()))
 
 try: from afc_lib.unit import SENSORLESS_UNITS
-except: raise config_error(ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc()))
+except:
+    error_str = ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc())
+    raise config_error(error_str)
 
 if TYPE_CHECKING:
     from configfile import ConfigWrapper

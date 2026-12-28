@@ -29,7 +29,9 @@ except: raise error("Error when trying to import afc_lib.utils.ERROR_STR\n{trace
                     trace=traceback.format_exc()))
 
 try: from afc_lib.unit import afcUnit
-except: raise error(ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc()))
+except:
+    error_str = ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc())
+    raise error(error_str)
 
 try: from extras.AFC import State
 except: raise error(ERROR_STR.format(import_lib="AFC", trace=traceback.format_exc()))
