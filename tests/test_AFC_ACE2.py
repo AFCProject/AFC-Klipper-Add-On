@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import configparser
+import importlib.util
+import sys
 from typing import Any, Dict, Optional
 
 import pytest
@@ -12,6 +14,57 @@ from tests.ace_helpers import (
     ace2_jam_message, AceConfig, AcePrinter, FakeAce2Connection, LaneSpec, make_ace2_unit,
     make_fake_ace_connection,
 )
+
+
+def _exec_afc_ace2_with_blocked_dependency(blocked_module_name: str) -> None:
+    """Execute a throw-away copy of extras/AFC_ACE2.py's module-level code with
+    `blocked_module_name` forced to fail import, to exercise the file's top-level
+    ``try: from X import Y / except: raise error(...)`` guards.
+
+    This never touches the real, already-imported ``extras.AFC_ACE2`` module that
+    the rest of this test suite depends on: the copy is loaded under a throwaway
+    module name and discarded afterward, whether or not it raises. Blocking an
+    import via ``sys.modules[name] = None`` makes any import of that name raise
+    ImportError immediately, without touching the module itself.
+
+    :param blocked_module_name: dotted module name to block
+    """
+    import extras.AFC_ACE2 as real_module
+    fresh_name = "extras.AFC_ACE2_import_guard_probe"
+    original_blocked_module = sys.modules.get(blocked_module_name)
+    sys.modules[blocked_module_name] = None
+    try:
+        spec = importlib.util.spec_from_file_location(fresh_name, real_module.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        sys.modules[fresh_name] = fresh
+        try:
+            spec.loader.exec_module(fresh)
+        finally:
+            sys.modules.pop(fresh_name, None)
+    finally:
+        if original_blocked_module is not None:
+            sys.modules[blocked_module_name] = original_blocked_module
+        else:
+            sys.modules.pop(blocked_module_name, None)
+
+
+class TestModuleImportGuards:
+    """Covers the module-level `try/except: raise error(...)` guards in
+    AFC_ACE2.py, one per dependency import."""
+
+    def test_afc_utils_error_str_import_failure_raises_configparser_error(self):
+        """The very first guard imports ERROR_STR itself from afc_lib.utils, so it
+        can't use ERROR_STR.format(...) in its own except clause."""
+        with pytest.raises(configparser.Error) as exc_info:
+            _exec_afc_ace2_with_blocked_dependency("afc_lib.utils")
+        assert str(exc_info.value).startswith(
+            "Error when trying to import afc_lib.utils.ERROR_STR")
+
+    def test_afc_ace_v2_import_failure_raises_configparser_error(self):
+        with pytest.raises(configparser.Error) as exc_info:
+            _exec_afc_ace2_with_blocked_dependency("afc_lib.unit.ace.v2")
+        assert str(exc_info.value).startswith(
+            "Error trying to import afc_lib.unit.ace.v2, please rerun install-afc.sh")
 
 
 class TestAfcACE2Init:
