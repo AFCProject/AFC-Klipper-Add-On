@@ -1,12 +1,19 @@
-[build-system]
-requires = ["setuptools>=64", "wheel"]
-build-backend = "setuptools.build_meta"
+# No [build-system] table: declaring an explicit build-backend here makes pip
+# hard-refuse --no-use-pep517, which the firmware needs for its stripped pip
+# (see SnapmakerU1-Extended-Firmware's 01-clone-afc.sh). Leaving it out falls
+# back to the same setuptools legacy behavior pip assumes anyway when a
+# pyproject.toml doesn't declare one.
 
 [project]
 name = "afc_lib"
 version = "0.1.0"
 description = "Implementation library for the AFC Klipper Add-On, installed into Klipper's venv."
 requires-python = ">=3.8"
+license = { text = "GPL-3.0-or-later" }
+
+[project.urls]
+Homepage = "https://afcproject.dev"
+Repository = "https://github.com/AFCProject/AFC-Klipper-Add-On"
 
 [tool.setuptools.packages.find]
 where = ["src"]
