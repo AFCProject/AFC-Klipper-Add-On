@@ -24,10 +24,11 @@ except:
     err_str = f"Error when trying to import afc_lib.utils.ERROR_STR\n{traceback.format_exc()}"
     raise error(err_str)
 
-try: from extras.AFC_dock_path import (DEFAULT_STEP, JOG_SPEED, MAX_JOG, PARK_PARAMS,
-                                       AFCDockCalibration, _capitalize)
+try: from afc_lib.toolchanger.dock_path import (DEFAULT_STEP, JOG_SPEED, MAX_JOG, PARK_PARAMS,
+                                                AFCDockCalibration, _capitalize)
 except:
-    err_str = ERROR_STR.format(import_lib="AFC_dock_path", trace=traceback.format_exc())
+    err_str = ERROR_STR.format(import_lib="afc_lib.toolchanger.dock_path",
+                               trace=traceback.format_exc())
     raise error(err_str)
 
 try: from afc_lib.prompt import AFCprompt

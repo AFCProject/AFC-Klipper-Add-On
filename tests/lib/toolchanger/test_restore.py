@@ -1,5 +1,5 @@
 """
-Unit tests for afc_lib's afc_lib/utils/tool_change.py
+Unit tests for afc_lib's afc_lib/toolchanger/restore.py
 
 Covers:
   - parse_restore_axes()
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from afc_lib.utils.tool_change import parse_restore_axes
+from afc_lib.toolchanger.restore import parse_restore_axes
 
 
 class TestParseRestoreAxes:

@@ -12,13 +12,15 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 from configparser import Error as KlipperError
+import importlib.util
 import pytest
 import sys
 import types
 
+from extras import AFC_extruder
 from extras.AFC_extruder import AFCExtruderStats, AFCExtruder
 from afc_lib.sensors import PollingEndstopWrapper
-from afc_lib.utils import DETECT_ABSENT, DETECT_PRESENT, DETECT_UNAVAILABLE
+from afc_lib.toolchanger import DETECT_ABSENT, DETECT_PRESENT, DETECT_UNAVAILABLE
 from extras.AFC import State
 from tests.conftest import MockGCodeCommand
 from tests.test_AFC_lane import _make_afc_lane, AFCLaneState
@@ -2895,12 +2897,12 @@ class TestToolTemplate:
         gcode_macro.load_template.assert_called_with(config, "pickup_gcode", "")
 
     def test_atc_unit_without_text_gets_the_built_in_template(self):
-        from afc_lib.utils import ATC_PICKUP_GCODE
+        from afc_lib.unit.atc import ATC_PICKUP_GCODE
         ext, config, template, gcode_macro = self._call({"backend": "atc"})
         gcode_macro.load_template.assert_called_with(config, "pickup_gcode", ATC_PICKUP_GCODE)
 
     def test_atc_backend_name_is_case_insensitive(self):
-        from afc_lib.utils import ATC_PICKUP_GCODE
+        from afc_lib.unit.atc import ATC_PICKUP_GCODE
         ext, config, template, gcode_macro = self._call({"backend": "ATC"})
         gcode_macro.load_template.assert_called_with(config, "pickup_gcode", ATC_PICKUP_GCODE)
 
@@ -3040,3 +3042,16 @@ class TestAFCExtruderInitStepperKinematics:
 
         ffi_lib.cartesian_stepper_alloc.assert_not_called()
         assert not hasattr(ext, "stepper_kinematics")
+
+
+class TestModuleImportGuards:
+    @pytest.mark.parametrize("module", ["afc_lib.toolchanger", "afc_lib.unit.atc"])
+    def test_a_missing_module_raises_the_install_error(self, module):
+        spec = importlib.util.spec_from_file_location("extras.AFC_extruder_probe",
+                                                      AFC_extruder.__file__)
+        fresh = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {module: None}):
+            with pytest.raises(KlipperError) as exc:
+                spec.loader.exec_module(fresh)
+        message = f"Error trying to import {module}, please rerun install-afc.sh"
+        assert str(exc.value).startswith(message)

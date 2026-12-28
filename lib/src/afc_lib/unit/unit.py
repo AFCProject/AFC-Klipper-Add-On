@@ -20,8 +20,8 @@ if TYPE_CHECKING:
     from extras.AFC_hub import afc_hub
     from extras.AFC_extruder import AFCExtruder
     from gcode import GCodeCommand
+    from afc_lib.toolchanger import AfcZProbe
     from afc_lib.utils import AFCGcmd
-    from extras.AFC_z_probe import AfcZProbe
     from configfile import ConfigWrapper
 
 try: from afc_lib.utils import ERROR_STR, get_led_color, section_in_config

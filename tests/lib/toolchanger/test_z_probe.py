@@ -1,4 +1,4 @@
-# Unit tests for extras/AFC_z_probe.py
+# Unit tests for afc_lib's afc_lib/toolchanger/z_probe.py
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from extras.AFC_z_probe import AfcZProbe, BeaconZProbe, CartographerZProbe, TapZProbe, Z_PROBES
+from afc_lib.toolchanger.z_probe import (AfcZProbe, BeaconZProbe, CartographerZProbe, TapZProbe,
+                                         Z_PROBES)
 
 
 class CommandError(Exception):

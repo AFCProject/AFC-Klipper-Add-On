@@ -4,7 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
-# Unit tests for extras/AFC_dock_position.py
+# Unit tests for afc_lib's afc_lib/toolchanger/dock_position.py
 
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
-from extras import AFC_dock_position
-from extras.AFC_dock_position import AFCDockPositionCalibration
-from tests.test_AFC_dock_path import _make, _raises
+from afc_lib.toolchanger import dock_position
+from afc_lib.toolchanger.dock_position import AFCDockPositionCalibration
+from tests.lib.toolchanger.test_dock_path import _make, _raises
 from tests.test_AFC_Toolchanger import _build_gcmd
 
 COMMAND = "AFC_CALIBRATE_DOCK EXTRUDER=extruder1"
@@ -79,13 +79,13 @@ def _jog_messages(position, saved=None, step="1", notice=None):
 class TestModuleImportGuards:
     @pytest.mark.parametrize("module, message", [
         ("afc_lib.utils", "Error when trying to import afc_lib.utils.ERROR_STR"),
-        ("extras.AFC_dock_path",
-         "Error trying to import AFC_dock_path, please rerun install-afc.sh"),
+        ("afc_lib.toolchanger.dock_path",
+         "Error trying to import afc_lib.toolchanger.dock_path, please rerun install-afc.sh"),
         ("afc_lib.prompt", "Error trying to import afc_lib.prompt, please rerun install-afc.sh"),
     ])
     def test_a_missing_module_raises_the_install_error(self, module, message):
-        spec = importlib.util.spec_from_file_location("extras.AFC_dock_position_probe",
-                                                      AFC_dock_position.__file__)
+        spec = importlib.util.spec_from_file_location("afc_lib.toolchanger.dock_position_probe",
+                                                      dock_position.__file__)
         fresh = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {module: None}):
             with pytest.raises(ConfigError) as exc:

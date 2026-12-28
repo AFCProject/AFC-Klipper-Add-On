@@ -29,9 +29,14 @@ if TYPE_CHECKING:
     from extras.AFC_functions import afcFunction
     from extras.AFC_stepper import AFCExtruderStepper
 
-try: from afc_lib.utils import ERROR_STR, DETECT_UNAVAILABLE
+try: from afc_lib.utils import ERROR_STR
 except: raise error("Error when trying to import afc_lib.utils.ERROR_STR\n{trace}".format(
                     trace=traceback.format_exc()))
+
+try: from afc_lib.toolchanger import DETECT_UNAVAILABLE, sort_lanes_by_tool
+except:
+    error_str = ERROR_STR.format(import_lib="afc_lib.toolchanger", trace=traceback.format_exc())
+    raise error(error_str)
 
 try: from afc_lib.unit import afcUnit
 except:
@@ -43,9 +48,6 @@ except: raise error(ERROR_STR.format(import_lib="AFC", trace=traceback.format_ex
 
 try: from extras.AFC_lane import AFCMoveWarning, SpeedMode, AssistActive
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
-
-try: from extras.AFC_Toolchanger import sort_lanes_by_tool
-except: raise error(ERROR_STR.format(import_lib="AFC_Toolchanger", trace=traceback.format_exc()))
 
 
 class AfcKtc(afcUnit):

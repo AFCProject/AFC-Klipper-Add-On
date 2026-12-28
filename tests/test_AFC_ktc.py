@@ -902,7 +902,7 @@ def _exec_afc_ktc_with_blocked_dependency(blocked_module_name):
 
 
 class TestModuleImportGuard:
-    """Covers the five module-level `try/except: raise error(...)` guards in
+    """Covers the module-level `try/except: raise error(...)` guards in
     AFC_ktc.py, one per dependency import."""
 
     def test_afc_utils_import_failure_raises_configparser_error(self):
@@ -912,6 +912,13 @@ class TestModuleImportGuard:
             _exec_afc_ktc_with_blocked_dependency("afc_lib.utils")
         assert str(exc_info.value).startswith(
             "Error when trying to import afc_lib.utils.ERROR_STR"
+        )
+
+    def test_afc_lib_toolchanger_import_failure_raises_configparser_error(self):
+        with pytest.raises(configparser.Error) as exc_info:
+            _exec_afc_ktc_with_blocked_dependency("afc_lib.toolchanger")
+        assert str(exc_info.value).startswith(
+            "Error trying to import afc_lib.toolchanger, please rerun install-afc.sh"
         )
 
     def test_afc_unit_import_failure_raises_configparser_error(self):
@@ -935,13 +942,6 @@ class TestModuleImportGuard:
             "Error trying to import AFC_lane, please rerun install-afc.sh"
         )
 
-    def test_afc_toolchanger_import_failure_raises_configparser_error(self):
-        with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_ktc_with_blocked_dependency("extras.AFC_Toolchanger")
-        assert str(exc_info.value).startswith(
-            "Error trying to import AFC_Toolchanger, please rerun install-afc.sh"
-        )
-
 
 # ═════════════════════════════════════════════════════════════════════════
 # What is new compared to the toolchanger from before native toolchanging
@@ -951,7 +951,7 @@ def _make_tool_lane(number, detect_state="unavailable", name=None,
                     custom_tool_swap="PICK_TOOL", custom_unselect="PARK_TOOL"):
     """Lane of a tool, with the extruder values the unit looks at when it is ready. The custom
     macros are set by default so the unit has nothing to warn about."""
-    from afc_lib.utils import DETECT_UNAVAILABLE
+    from afc_lib.toolchanger import DETECT_UNAVAILABLE
     lane = MagicMock()
     lane.extruder_obj.tool_number = number
     lane.extruder_obj.custom_tool_swap = custom_tool_swap

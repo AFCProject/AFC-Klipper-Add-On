@@ -16,7 +16,7 @@ from configparser import Error as error
 from typing import TYPE_CHECKING, Optional
 
 from afc_lib.sensors import VirtualFilamentSensor
-from afc_lib.utils import DETECT_UNAVAILABLE
+from afc_lib.toolchanger import DETECT_UNAVAILABLE
 from extras.AFC_Toolchanger import AfcToolchanger
 
 if TYPE_CHECKING:

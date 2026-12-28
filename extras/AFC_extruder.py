@@ -36,10 +36,20 @@ if TYPE_CHECKING:
     from extras.filament_switch_sensor import SwitchSensor
     from extras.gcode_macro import PrinterGCodeMacro, TemplateWrapper
 
-try: from afc_lib.utils import (ERROR_STR, RESTORE_AXES, parse_restore_axes, DETECT_UNAVAILABLE,
-                                DETECT_ABSENT, DETECT_PRESENT, ATC_DEFAULT_TEMPLATES)
+try: from afc_lib.utils import ERROR_STR
 except: raise error("Error when trying to import afc_lib.utils.ERROR_STR\n{trace}".format(
                     trace=traceback.format_exc()))
+
+try: from afc_lib.toolchanger import (RESTORE_AXES, parse_restore_axes, DETECT_UNAVAILABLE,
+                                      DETECT_ABSENT, DETECT_PRESENT)
+except:
+    error_str = ERROR_STR.format(import_lib="afc_lib.toolchanger", trace=traceback.format_exc())
+    raise error(error_str)
+
+try: from afc_lib.unit.atc import ATC_DEFAULT_TEMPLATES
+except:
+    error_str = ERROR_STR.format(import_lib="afc_lib.unit.atc", trace=traceback.format_exc())
+    raise error(error_str)
 
 try: from afc_lib.sensors import (add_filament_switch, VirtualFilamentSensor,
                                           PollingEndstopWrapper)

@@ -4,7 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
-# Unit tests for extras/AFC_dock_path.py
+# Unit tests for afc_lib's afc_lib/toolchanger/dock_path.py
 
 from __future__ import annotations
 
@@ -17,14 +17,13 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
-from extras import AFC_dock_path
-from extras.AFC_dock_path import (AFCDockPathCalibration, AFCDockPathSession, _capitalize,
-                                  _on_line, _same_position, _tidy)
-from afc_lib.utils import (ATC_DEFAULT_TEMPLATES, ATC_DROPOFF_GCODE, ATC_PICKUP_GCODE,
-                           DETECT_ABSENT, DETECT_PRESENT)
+from afc_lib.toolchanger import DETECT_ABSENT, DETECT_PRESENT, dock_path
+from afc_lib.toolchanger.dock_path import (AFCDockPathCalibration, AFCDockPathSession,
+                                           _capitalize, _on_line, _same_position, _tidy)
+from afc_lib.unit.atc import ATC_DEFAULT_TEMPLATES, ATC_DROPOFF_GCODE, ATC_PICKUP_GCODE
 from tests.conftest import CommandError
 from tests.test_AFC_atc import PIN, _make_atc, _with_stepper
-from tests.test_AFC_atc_gcode import _render, _tool
+from tests.lib.unit.atc.test_gcode import _render, _tool
 from tests.test_AFC_Toolchanger import (_build_gcmd, _make_native_tool,
                                         _make_native_toolchanger)
 
@@ -160,8 +159,8 @@ class TestModuleImportGuards:
         ("afc_lib.prompt", "Error trying to import afc_lib.prompt, please rerun install-afc.sh"),
     ])
     def test_a_missing_module_raises_the_install_error(self, module, message):
-        spec = importlib.util.spec_from_file_location("extras.AFC_dock_path_probe",
-                                                      AFC_dock_path.__file__)
+        spec = importlib.util.spec_from_file_location("afc_lib.toolchanger.dock_path_probe",
+                                                      dock_path.__file__)
         fresh = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {module: None}):
             with pytest.raises(ConfigError) as exc:

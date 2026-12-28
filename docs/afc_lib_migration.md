@@ -66,7 +66,8 @@ long isn't by itself a reason to move code out of `extras/`.
 
 - Code shared across the whole project lives in its own top-level package
   under `afc_lib/` (`afc_lib/stats/`, `afc_lib/assist/`, `afc_lib/prompt/`,
-  `afc_lib/utils/`, `afc_lib/moonraker/`, `afc_lib/sensors/`).
+  `afc_lib/utils/`, `afc_lib/moonraker/`, `afc_lib/sensors/`,
+  `afc_lib/toolchanger/`).
 - `afc_lib/utils/` is itself split into `common.py` (`ERROR_STR`),
   `types.py` (`AFCGcmd`), `config.py`, `logger.py`, `print_metadata.py`,
   and `strings.py`. Split any shared package the same way once it stops
