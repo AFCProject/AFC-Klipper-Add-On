@@ -62,7 +62,7 @@ Existing files carry the older `Armored Turtle Automated Filament Changer` heade
 
 ### Guarded AFC imports
 
-Imports of other AFC modules are wrapped so a broken install fails with an actionable message. Use the shared `ERROR_STR` template from `AFC_utils`, and build the message before raising:
+Imports of other AFC modules are wrapped so a broken install fails with an actionable message. Use the shared `ERROR_STR` template from `afc_lib.utils`, and build the message before raising:
 
 ```python
 try: from extras.AFC_lane import MoveDirection, SpeedMode, AssistActive
@@ -71,7 +71,7 @@ except:
     raise config_error(err_str)
 ```
 
-The `AFC_utils` import itself can’t use `ERROR_STR`, so it builds its own f-string message. `ERROR_STR` is a predefined template, the one case where `.format()` is allowed.
+The `afc_lib.utils` import itself can’t use `ERROR_STR`, so it builds its own f-string message. `ERROR_STR` is a predefined template, the one case where `.format()` is allowed.
 
 ### Type-only imports
 
@@ -81,7 +81,7 @@ Imports needed only for annotations go under `TYPE_CHECKING` to avoid runtime cy
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from extras.AFC_lane import AFCLane
 ```
 
@@ -162,7 +162,7 @@ mypy does not pass on the full codebase yet. The existing modules are being upda
 - Write `Optional[float]`, never `float = None`. Don’t wrap a union that already includes `None` in `Optional`: write `Optional[AFCBuffer]`, not `Optional[AFCBuffer|None]`.
 - Generics carry their element types: `Dict[str, Any]`, `List[str]`, `Tuple[bool, str, float]`.
 - Annotate locals and attributes only where mypy can’t infer them, such as an attribute first set to `None` and later to an object, or an empty `{}` or `[]`.
-- Use the shared `AFCGcmd` alias from `extras/AFC_utils.py` for any gcode context parameter. Don’t spell out the union inline.
+- Use the shared `AFCGcmd` alias from `afc_lib.utils` for any gcode context parameter. Don’t spell out the union inline.
 
 *Recommended* patterns, as used in the typed modules:
 
@@ -254,7 +254,7 @@ self.printer.register_event_handler("klippy:ready", self._handle_ready)
 
 ### Reading config
 
-Use the typed getters: `getfloat`, `getboolean`, `getint`, `getlist`, `getchoice`. Default to `None` when the value can be inherited from a parent section; lanes inherit from their unit, and units from `[AFC]`. Use `get_led_color` from `AFC_utils` for LED options.
+Use the typed getters: `getfloat`, `getboolean`, `getint`, `getlist`, `getchoice`. Default to `None` when the value can be inherited from a parent section; lanes inherit from their unit, and units from `[AFC]`. Use `get_led_color` from `afc_lib.utils` for LED options.
 
 ### Registering gcode commands
 
