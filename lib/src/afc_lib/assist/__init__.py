@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from afc_lib.assist.espooler import Espooler
 from afc_lib.assist.motor import AFCassistMotor, RESEND_HOST_TIME
-from afc_lib.assist.values import Espooler_values
+from afc_lib.assist.espooler_values import Espooler_values
 from afc_lib.stats.espooler_stats import EspoolerDir
 
 __all__ = [

@@ -1,5 +1,5 @@
 """
-Unit tests for lib/src/afc_lib/assist/values.py
+Unit tests for lib/src/afc_lib/assist/espooler_values.py
 
 All test objects are built through their real __init__ (mocking only the
 Klipper-level dependencies -- config/printer via MockConfig/MockPrinter),
@@ -17,7 +17,7 @@ import math
 from unittest.mock import MagicMock
 import pytest
 
-from afc_lib.assist.values import Espooler_values
+from afc_lib.assist.espooler_values import Espooler_values
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
