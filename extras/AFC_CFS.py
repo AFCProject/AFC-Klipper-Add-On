@@ -41,22 +41,23 @@ import configfile
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from extras.AFC_lane import (AFCHomingPoints, AFCLane, AssistActive, MoveDirection,
                                  SpeedMode)
 
 CONFIG_ERROR = getattr(configfile, "error", Exception)
 
 try:
-    from extras.AFC_utils import ERROR_STR
+    from afc_lib.utils import ERROR_STR
 except Exception:
-    error_str = f"Error when trying to import AFC_utils.ERROR_STR\n{traceback.format_exc()}"
+    error_str = (f"Error when trying to import afc_lib.utils.ERROR_STR\n"
+                 f"{traceback.format_exc()}")
     raise CONFIG_ERROR(error_str)
 
 try:
-    from extras.AFC_unit import afcUnit
+    from afc_lib.unit import afcUnit
 except Exception:
-    error_str = ERROR_STR.format(import_lib="AFC_unit", trace=traceback.format_exc())
+    error_str = ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc())
     raise CONFIG_ERROR(error_str)
 
 try:
@@ -72,9 +73,9 @@ except Exception:
     raise CONFIG_ERROR(error_str)
 
 try:
-    from extras.AFC_respond import AFCprompt
+    from afc_lib.prompt import AFCprompt
 except Exception:
-    error_str = ERROR_STR.format(import_lib="AFC_respond", trace=traceback.format_exc())
+    error_str = ERROR_STR.format(import_lib="afc_lib.prompt", trace=traceback.format_exc())
     raise CONFIG_ERROR(error_str)
 
 
@@ -2276,6 +2277,7 @@ class afcCFS(afcUnit):
 
         if present:
             self.logger.debug(f"CFS {lane.name}: spool detected in slot {slot}")
+            lane.tail_pending = False
             if lane.status not in (AFCLaneState.LOADED, AFCLaneState.TOOLED,
                                    AFCLaneState.TOOL_LOADED):
                 lane.set_loaded(gcmd=gcmd)
@@ -2286,11 +2288,8 @@ class afcCFS(afcUnit):
             if (lane.tool_loaded
                 and self.afc.function.is_printing()):
                 self._lane_trace(lane, "runout", runout_lane=lane.runout_lane)
-                if lane.runout_lane is not None:
-                    # The tail is still in the path; let AFC's infinite spool decide.
-                    lane._perform_infinite_runout(gcmd=gcmd)
-                else:
-                    lane._perform_pause_runout(gcmd=gcmd)
+                # The tail is still in the path; let AFC's runout handling decide.
+                lane._start_runout(gcmd=gcmd)
             elif not lane.tool_loaded:
                 lane.set_unloaded(gcmd=gcmd)
         self.afc.save_vars()

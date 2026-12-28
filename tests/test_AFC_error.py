@@ -61,7 +61,7 @@ def _make_real_unit_obj(afc):
     object so lane.unit_obj.afc is the same instance the test already
     wired up, for tests that need lane_fault()'s LED logic to run for
     real rather than as a mocked call."""
-    from extras.AFC_unit import afcUnit
+    from afc_lib.unit import afcUnit
     from tests.conftest import MockConfig, MockPrinter
 
     printer = MockPrinter(afc=afc)
@@ -225,6 +225,12 @@ class TestResetFailure:
         afc.position_saved = True
         err.reset_failure()
         assert afc.position_saved is False
+
+    def test_reset_failure_clears_position_saved_for_pause(self):
+        err, afc = _make_afc_error()
+        afc.position_saved_for_pause = True
+        err.reset_failure()
+        assert afc.position_saved_for_pause is False
 
     def test_reset_failure_clears_in_toolchange(self):
         err, afc = _make_afc_error()
@@ -1119,6 +1125,41 @@ class TestCmdAfcPause:
         err.cmd_AFC_PAUSE(MagicMock())
         err.pause_resume.send_pause_command.assert_called_once()
 
+    def test_not_paused_marks_position_saved_for_pause_when_save_succeeded(self):
+        """The saved snapshot is tagged as owned by this pause once it engages, but only
+        when save_pos() actually saved one."""
+        err, afc = _make_afc_error()
+        afc.function.is_paused.return_value = False
+        afc.save_pos = MagicMock(side_effect=lambda: setattr(afc, "position_saved", True))
+        afc.move_z_pos = MagicMock()
+        afc.last_gcode_position = [0.0, 0.0, 0.0, 0.0]
+        afc.gcode_move.last_position = [0.0, 0.0, 0.0]
+        afc.position_saved_for_pause = False
+        err.cmd_AFC_PAUSE(MagicMock())
+        assert afc.position_saved_for_pause is True
+
+    def test_not_paused_does_not_mark_position_saved_for_pause_when_save_pos_declines(self):
+        """An unhomed AFC_PAUSE makes save_pos() return without saving; position_saved_for_pause
+        must stay False too, so a later unrelated snapshot is never mistaken for this pause's."""
+        err, afc = _make_afc_error()
+        afc.function.is_paused.return_value = False
+        afc.save_pos = MagicMock()
+        afc.move_z_pos = MagicMock()
+        afc.last_gcode_position = [0.0, 0.0, 0.0, 0.0]
+        afc.gcode_move.last_position = [0.0, 0.0, 0.0]
+        afc.position_saved = False
+        afc.position_saved_for_pause = True
+        err.cmd_AFC_PAUSE(MagicMock())
+        assert afc.position_saved_for_pause is False
+
+    def test_already_paused_does_not_mark_position_saved_for_pause(self):
+        """AFC_PAUSE does nothing when already paused, so nothing gets tagged."""
+        err, afc = _make_afc_error()
+        afc.function.is_paused.return_value = True
+        afc.position_saved_for_pause = False
+        err.cmd_AFC_PAUSE(MagicMock())
+        assert afc.position_saved_for_pause is False
+
     def test_not_paused_calls_renamed_pause_macro(self):
         err, afc = _make_afc_error()
         afc.function.is_paused.return_value = False
@@ -1246,12 +1287,12 @@ class TestModuleImportGuards:
     AFC_error.py, one per dependency import."""
 
     def test_afc_utils_import_failure_raises_configparser_error(self):
-        """The very first guard imports ERROR_STR itself from AFC_utils, so
+        """The very first guard imports ERROR_STR itself from afc_lib.utils, so
         it can't use ERROR_STR.format(...) in its own except clause."""
         with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_error_with_blocked_dependency("extras.AFC_utils")
+            _exec_afc_error_with_blocked_dependency("afc_lib.utils")
         assert str(exc_info.value).startswith(
-            "Error when trying to import AFC_utils.ERROR_STR"
+            "Error when trying to import afc_lib.utils.ERROR_STR"
         )
 
     def test_afc_import_failure_raises_configparser_error(self):

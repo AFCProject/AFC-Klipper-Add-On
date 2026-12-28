@@ -15,14 +15,15 @@ from __future__ import annotations
 from configparser import Error as error
 from typing import TYPE_CHECKING, Optional
 
+from afc_lib.sensors import VirtualFilamentSensor
+from afc_lib.utils import DETECT_UNAVAILABLE
 from extras.AFC_Toolchanger import AfcToolchanger
-from extras.AFC_utils import DETECT_UNAVAILABLE, VirtualFilamentSensor
 
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from extras.AFC_extruder import AFCExtruder
     from extras.AFC_lane import AFCLane
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from extras.extruder import ExtruderStepper
 
 # Klipper extruder section that owns the shared motor

@@ -1,3 +1,4 @@
+import subprocess
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -70,13 +71,63 @@ class TestUninstallAfc:
     def test_an_idle_printer_gets_a_klipper_restart_and_a_busy_one_a_warning(
         self, tmp_path: Path
     ) -> None:
+        ctx = self.ctx(tmp_path)
+        pip_uninstall = [str(ctx.klipper_venv / "python"), "-m", "pip", "uninstall",
+                         "--disable-pip-version-check", "-y", "afc_lib"]
         runner, console = FakeCommandRunner(existing=["systemctl"]), RecordingConsole()
-        uninstall_afc(self.ctx(tmp_path), console, runner, printer_idle(True))
-        assert runner.calls == [["sudo", "systemctl", "restart", "klipper"]]
+        uninstall_afc(ctx, console, runner, printer_idle(True))
+        assert runner.calls == [["sudo", "systemctl", "restart", "klipper"], pip_uninstall]
+
+        ctx2 = self.ctx(tmp_path / "again")
+        pip_uninstall2 = [str(ctx2.klipper_venv / "python"), "-m", "pip", "uninstall",
+                          "--disable-pip-version-check", "-y", "afc_lib"]
         runner, console = FakeCommandRunner(), RecordingConsole()
-        uninstall_afc(self.ctx(tmp_path / "again"), console, runner, printer_idle(False))
-        assert runner.calls == []
-        assert console.messages[0][0] == "WARNING"
+        uninstall_afc(ctx2, console, runner, printer_idle(False))
+        assert runner.calls == [pip_uninstall2]
+        assert [m[0] for m in console.messages] == ["WARNING", "INFO"]
+
+    def test_afc_lib_is_still_removed_when_the_klipper_restart_fails(
+        self, tmp_path: Path
+    ) -> None:
+        ctx = self.ctx(tmp_path)
+        pip_uninstall = [str(ctx.klipper_venv / "python"), "-m", "pip", "uninstall",
+                         "--disable-pip-version-check", "-y", "afc_lib"]
+        restart = ["sudo", "systemctl", "restart", "klipper"]
+        failing = subprocess.CompletedProcess([], 1, stdout="", stderr="")
+        runner = FakeCommandRunner(
+            existing=["systemctl"], results={tuple(restart): failing}
+        )
+        console = RecordingConsole()
+
+        with pytest.raises(InstallerExit) as exc:
+            uninstall_afc(ctx, console, runner, printer_idle(True))
+
+        assert exc.value.code == 1
+        assert runner.calls == [restart, pip_uninstall]
+
+    def test_the_restart_failure_wins_when_afc_lib_removal_also_fails(
+        self, tmp_path: Path
+    ) -> None:
+        ctx = self.ctx(tmp_path)
+        pip_uninstall = [str(ctx.klipper_venv / "python"), "-m", "pip", "uninstall",
+                         "--disable-pip-version-check", "-y", "afc_lib"]
+        restart = ["sudo", "systemctl", "restart", "klipper"]
+        restart_failure = subprocess.CompletedProcess([], 1, stdout="", stderr="")
+        pip_failure = subprocess.CompletedProcess([], 2, stdout="", stderr="")
+        runner = FakeCommandRunner(
+            existing=["systemctl"],
+            results={tuple(restart): restart_failure, tuple(pip_uninstall): pip_failure},
+        )
+        console = RecordingConsole()
+
+        with pytest.raises(InstallerExit) as exc:
+            uninstall_afc(ctx, console, runner, printer_idle(True))
+
+        assert exc.value.code == 1
+        assert runner.calls == [restart, pip_uninstall]
+        assert console.messages[-1] == (
+            "ERROR", "Also failed to remove afc_lib (exit code 2)."
+        )
 
     def test_snapmaker_restores_the_lite_files_and_uncomments_the_fluidd_macros(
         self, tmp_path: Path
@@ -94,14 +145,15 @@ class TestUninstallAfc:
         assert not (extras / "AFC.py.lite").exists()
         expected = "[gcode_macro T0]\ngcode:\n  SWITCH_OF_EXTENDED_EXTRUDER INDEX=0\n"
         assert fluidd.read_text() == expected
-        assert console.messages[0] == (
-            "OTHER", "Uncommenting gcode_macro T(n) lines in fluidd.cfg file"
-        )
-        assert console.messages[-1] == (
-            "WARNING",
-            "Please manually restart klipper through <ip_address>/firmware-config panel, "
-            "or fully power-cycle printer.",
-        )
+        assert console.messages == [
+            ("OTHER", "Uncommenting gcode_macro T(n) lines in fluidd.cfg file"),
+            (
+                "WARNING",
+                "Please manually restart klipper through <ip_address>/firmware-config "
+                "panel, or fully power-cycle printer.",
+            ),
+            ("INFO", "Removing afc_lib from the Klipper venv..."),
+        ]
 
     def test_snapmaker_restarts_through_the_u1_script_when_idle(self, tmp_path: Path) -> None:
         ctx = self.ctx(tmp_path)
@@ -109,7 +161,12 @@ class TestUninstallAfc:
         (ctx.printer_config_dir / "fluidd.cfg").write_text("")
         runner = FakeCommandRunner()
         uninstall_afc(ctx, RecordingConsole(), runner, printer_idle(True), euid=1000)
-        assert runner.calls == [["su", "root", "-c", "/etc/init.d/S60klipper restart"]]
+        python = str(ctx.klipper_venv / "python")
+        pip_uninstall = (f"{python} -m pip uninstall --disable-pip-version-check -y afc_lib")
+        assert runner.calls == [
+            ["su", "root", "-c", "/etc/init.d/S60klipper restart"],
+            ["su", "root", "-c", pip_uninstall],
+        ]
 
 
 class TestExitAfcInstall:

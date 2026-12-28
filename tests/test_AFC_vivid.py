@@ -204,7 +204,7 @@ class TestModuleImportGuards:
 
     def test_error_str_import_failure_raises_config_error(self, monkeypatch):
         with pytest.raises(configparser.Error, match="ERROR_STR"):
-            self._reload_with_failing_import(monkeypatch, "extras.AFC_utils")
+            self._reload_with_failing_import(monkeypatch, "afc_lib.utils")
 
     def test_box_turtle_import_failure_raises_config_error(self, monkeypatch):
         with pytest.raises(configparser.Error, match="AFC_BoxTurtle"):

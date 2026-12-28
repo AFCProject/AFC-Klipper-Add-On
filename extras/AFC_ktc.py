@@ -24,16 +24,19 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from extras.AFC_lane import AFCLane, MoveDirection, AFCHomingPoints
     from extras.AFC_functions import afcFunction
     from extras.AFC_stepper import AFCExtruderStepper
 
-try: from extras.AFC_utils import ERROR_STR, DETECT_UNAVAILABLE
-except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
+try: from afc_lib.utils import ERROR_STR, DETECT_UNAVAILABLE
+except: raise error("Error when trying to import afc_lib.utils.ERROR_STR\n{trace}".format(
+                    trace=traceback.format_exc()))
 
-try: from extras.AFC_unit import afcUnit
-except: raise error(ERROR_STR.format(import_lib="AFC_unit", trace=traceback.format_exc()))
+try: from afc_lib.unit import afcUnit
+except:
+    error_str = ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc())
+    raise error(error_str)
 
 try: from extras.AFC import State
 except: raise error(ERROR_STR.format(import_lib="AFC", trace=traceback.format_exc()))
@@ -136,7 +139,7 @@ class AfcKtc(afcUnit):
                     assist_active: AssistActive=AssistActive.DYNAMIC, *, gcmd: AFCGcmd
                 ) -> tuple[bool, float|int, AFCMoveWarning]:
         """
-        Overriding method from AFC_unit
+        Overriding method from afcUnit
 
         return: True, 0, AFCMoveWarning.NONE
         """
@@ -147,7 +150,7 @@ class AfcKtc(afcUnit):
                      speed_mode: SpeedMode=SpeedMode.LONG, *, gcmd: AFCGcmd
                 ) -> tuple[bool, float|int, AFCMoveWarning]:
         """
-        Overriding method from AFC_unit
+        Overriding method from afcUnit
 
         return: True, 0, AFCMoveWarning.NONE
         """
@@ -157,7 +160,7 @@ class AfcKtc(afcUnit):
                        assist_active: AssistActive, endstop: AFCHomingPoints, gcmd: AFCGcmd
                     ) -> tuple[bool, float|int, AFCMoveWarning]:
         """
-        Overriding method from AFC_unit
+        Overriding method from afcUnit
 
         return: True, 0, AFCMoveWarning.NONE
         """

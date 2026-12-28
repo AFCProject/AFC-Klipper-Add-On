@@ -444,7 +444,7 @@ class TestInstallAfcAtc:
         assert text == render_atc_config("Tools", 3, hydra=True)
         assert re.findall(r"^pin_tool_start: (.+)$", text, re.M) == ["virtual"] * 3
         assert "extruder_name" not in text
-        assert console.messages == []
+        assert console.messages == [("INFO", "Installing afc_lib into the Klipper venv...")]
 
     def test_no_unit_or_buffer_file_is_written(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

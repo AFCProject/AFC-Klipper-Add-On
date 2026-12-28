@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union, cast
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from extras.AFC_lane import AFCLane, MoveDirection, AFCHomingPoints
     from extras.AFC_functions import afcFunction
     from extras.AFC_stepper import AFCExtruderStepper
@@ -30,9 +30,10 @@ if TYPE_CHECKING:
     from extras.gcode_macro import PrinterGCodeMacro, TemplateWrapper
     from extras.gcode_move import GCodeMove
 
-try: from extras.AFC_utils import (ERROR_STR, DETECT_UNAVAILABLE, DETECT_PRESENT, natural_sort_key,
-                                   DEFAULT_RESTORE_GCODE, RESTORE_AXES, parse_restore_axes)
-except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
+try: from afc_lib.utils import (ERROR_STR, DETECT_UNAVAILABLE, DETECT_PRESENT, natural_sort_key,
+                                DEFAULT_RESTORE_GCODE, RESTORE_AXES, parse_restore_axes)
+except: raise error("Error when trying to import afc_lib.utils.ERROR_STR\n{trace}".format(
+                    trace=traceback.format_exc()))
 
 try: from extras.AFC_z_probe import Z_PROBES
 except: raise error(ERROR_STR.format(import_lib="AFC_z_probe", trace=traceback.format_exc()))
@@ -47,13 +48,15 @@ except:
     err_str = ERROR_STR.format(import_lib="AFC_dock_position", trace=traceback.format_exc())
     raise error(err_str)
 
-try: from extras.AFC_respond import AFCprompt
+try: from afc_lib.prompt import AFCprompt
 except:
-    err_str = ERROR_STR.format(import_lib="AFC_respond", trace=traceback.format_exc())
+    err_str = ERROR_STR.format(import_lib="afc_lib.prompt", trace=traceback.format_exc())
     raise error(err_str)
 
-try: from extras.AFC_unit import afcUnit
-except: raise error(ERROR_STR.format(import_lib="AFC_unit", trace=traceback.format_exc()))
+try: from afc_lib.unit import afcUnit
+except:
+    error_str = ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc())
+    raise error(error_str)
 
 try: from extras.AFC import State
 except: raise error(ERROR_STR.format(import_lib="AFC", trace=traceback.format_exc()))

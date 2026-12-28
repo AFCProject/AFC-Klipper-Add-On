@@ -11,7 +11,8 @@ import pytest
 from extras.AFC_atc import AfcAtc
 from extras.AFC_dock_path import AFCDockPathCalibration
 from extras.AFC_Toolchanger import AfcToolchanger
-from extras.AFC_utils import DETECT_PRESENT, VirtualFilamentSensor
+from afc_lib.sensors import VirtualFilamentSensor
+from afc_lib.utils import DETECT_PRESENT
 from tests.test_AFC_Toolchanger import (_build_gcmd, _make_config_for_init,
                                         _make_native_tool)
 

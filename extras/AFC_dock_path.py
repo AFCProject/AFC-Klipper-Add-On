@@ -18,16 +18,16 @@ if TYPE_CHECKING:
     from gcode import GCodeCommand
     from extras.AFC_Toolchanger import AfcToolchanger
     from extras.AFC_extruder import AFCExtruder
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
 
-try: from extras.AFC_utils import ERROR_STR
+try: from afc_lib.utils import ERROR_STR
 except:
-    err_str = f"Error when trying to import AFC_utils.ERROR_STR\n{traceback.format_exc()}"
+    err_str = f"Error when trying to import afc_lib.utils.ERROR_STR\n{traceback.format_exc()}"
     raise error(err_str)
 
-try: from extras.AFC_respond import AFCprompt
+try: from afc_lib.prompt import AFCprompt
 except:
-    err_str = ERROR_STR.format(import_lib="AFC_respond", trace=traceback.format_exc())
+    err_str = ERROR_STR.format(import_lib="afc_lib.prompt", trace=traceback.format_exc())
     raise error(err_str)
 
 # Label, gcode command and style

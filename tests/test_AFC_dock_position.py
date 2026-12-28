@@ -78,15 +78,16 @@ def _jog_messages(position, saved=None, step="1", notice=None):
 
 class TestModuleImportGuards:
     @pytest.mark.parametrize("module, message", [
-        ("AFC_utils", "Error when trying to import AFC_utils.ERROR_STR"),
-        ("AFC_dock_path", "Error trying to import AFC_dock_path, please rerun install-afc.sh"),
-        ("AFC_respond", "Error trying to import AFC_respond, please rerun install-afc.sh"),
+        ("afc_lib.utils", "Error when trying to import afc_lib.utils.ERROR_STR"),
+        ("extras.AFC_dock_path",
+         "Error trying to import AFC_dock_path, please rerun install-afc.sh"),
+        ("afc_lib.prompt", "Error trying to import afc_lib.prompt, please rerun install-afc.sh"),
     ])
     def test_a_missing_module_raises_the_install_error(self, module, message):
         spec = importlib.util.spec_from_file_location("extras.AFC_dock_position_probe",
                                                       AFC_dock_position.__file__)
         fresh = importlib.util.module_from_spec(spec)
-        with patch.dict(sys.modules, {f"extras.{module}": None}):
+        with patch.dict(sys.modules, {module: None}):
             with pytest.raises(ConfigError) as exc:
                 spec.loader.exec_module(fresh)
         assert str(exc.value).startswith(message)

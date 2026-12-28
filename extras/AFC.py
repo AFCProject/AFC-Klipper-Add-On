@@ -32,18 +32,18 @@ if TYPE_CHECKING:
     from extras.AFC_spool import AFCSpool
     from extras.AFC_error import afcError
     from extras.AFC_stepper import AFCExtruderStepper
-    from extras.AFC_unit import afcUnit
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.unit import afcUnit
+    from afc_lib.utils import AFCGcmd
 
 ERROR_STR = "Error trying to import {import_lib}, please rerun install-afc.sh script in your AFC-Klipper-Add-On directory then restart klipper\n\n{trace}"
 
 try: from extras.AFC_lane import (
     AFCLaneState, SpeedMode, AssistActive, MoveDirection, AFCMoveWarning
 )
-except: raise error(ERROR_STR.format(import_lib="AFC_logger", trace=traceback.format_exc()))
+except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
 
-try: from extras.AFC_logger import AFC_logger
-except: raise error(ERROR_STR.format(import_lib="AFC_logger", trace=traceback.format_exc()))
+try: from afc_lib.utils import AFC_logger, AFC_PrintFileMetaData, get_led_color
+except: raise error(ERROR_STR.format(import_lib="afc_lib.utils", trace=traceback.format_exc()))
 
 try:
     from extras.AFC_functions import (
@@ -53,14 +53,16 @@ try:
     )
 except: raise error(ERROR_STR.format(import_lib="AFC_functions", trace=traceback.format_exc()))
 
-try: from extras.AFC_utils import (add_filament_switch, AFC_moonraker, AFC_PrintFileMetaData,
-                                  get_led_color)
-except: raise error(ERROR_STR.format(import_lib="AFC_utils", trace=traceback.format_exc()))
+try: from afc_lib.sensors import add_filament_switch
+except: raise error(ERROR_STR.format(import_lib="afc_lib.sensors", trace=traceback.format_exc()))
 
-try: from extras.AFC_stats import AFCStats
-except: raise error(ERROR_STR.format(import_lib="AFC_stats", trace=traceback.format_exc()))
+try: from afc_lib.moonraker import AFC_moonraker
+except: raise error(ERROR_STR.format(import_lib="afc_lib.moonraker", trace=traceback.format_exc()))
 
-AFC_VERSION="1.3.1"
+try: from afc_lib.stats import AFCStats
+except: raise error(ERROR_STR.format(import_lib="afc_lib.stats", trace=traceback.format_exc()))
+
+AFC_VERSION="1.3.8"
 
 # Class for holding different states so its clear what all valid states are
 class State(str, Enum):
@@ -125,6 +127,9 @@ class afc:
         self.error_state        = False
         self.current_state      = State.INIT
         self.position_saved     = False
+        # Set True only by AFC_PAUSE, so save_pos() can tell a pause abandoned via
+        # CLEAR_PAUSE apart from an unfinished, unpaused operation's own snapshot.
+        self.position_saved_for_pause = False
         self.spoolman           = None
         self.moonraker: Optional[AFC_moonraker] = None
         self.print_data_metadata : Optional[AFC_PrintFileMetaData] = None
@@ -314,6 +319,9 @@ class afc:
         self.assisted_unload        = config.getboolean("assisted_unload", True)    # If True, the unload retract is assisted to prevent loose windings, especially on full spools. This can prevent loops from slipping off the spool
         self.bypass_pause           = config.getboolean("pause_when_bypass_active", False) # When true AFC pauses print when change tool is called and bypass is loaded
         self.unload_on_runout       = config.getboolean("unload_on_runout", False)  # When True AFC will unload lane and then pause when runout is triggered and spool to swap to is not set(infinite spool)
+        self.finish_tail_on_runout  = config.getboolean("finish_tail_on_runout", False)  # When True, the print uses up the tail of an empty spool before changing lanes or pausing, without unloading the empty one
+        self.tail_size              = config.getfloat("tail_size", 0, minval=0)  # Filament in mm left in the path when a spool runs out. Ends the tail when there is no toolhead sensor. 0 uses dist_hub plus the hub's afc_bowden_length, or dist_hub for a direct hub
+        self.purge_tail             = config.getboolean("purge_tail", True)  # When True and a tool change comes while the tail of an empty spool is still in the path, AFC purges the rest of it. Set False to pull the tail out by hand instead
         self.short_stats            = config.getboolean("print_short_stats", False) # Set to true to print AFC_STATS in short form instead of wide form, printing short form is better for smaller in width consoles
         # Setting to True enables espooler assist while printing
         self.enable_assist          = config.getboolean("enable_assist",        True)
@@ -455,6 +463,7 @@ class afc:
             self.moonraker.delete_lane_data()
             self.spoolman = self.moonraker.get_spoolman_server()
             if self.spoolman is not None:
+                self.moonraker.get_spoolman_version()
                 # Wait for remote method to be registered
                 for i in range(0, 30):
                     if self.spool.SPOOLMAN_REMOTE_METHOD in self.webhooks._remote_methods:
@@ -686,6 +695,8 @@ class afc:
         self.print_tool_temperatures = []
         if self.print_data_metadata:
             self.print_data_metadata.reset()
+        for lane in self.lanes.values():
+            lane.reset_tail_for_print()
         self.save_vars()
 
     def in_print_reactor_timer(self, eventtime):
@@ -1290,6 +1301,14 @@ class afc:
             )
             return
         if not self.in_toolchange:
+            if (self.position_saved
+                and self.position_saved_for_pause
+                and not self.function.is_paused()):
+                # This pause was cleared without going through AFC_RESUME, so the
+                # snapshot is stale. Discard it rather than restore an old position.
+                self.logger.debug("Discarding stale saved position from an abandoned pause")
+                self.position_saved           = False
+                self.position_saved_for_pause = False
             if (not self.error_state
                 and not self.function.is_paused()
                 and not self.position_saved):
@@ -1393,7 +1412,8 @@ class afc:
         )
 
         self.current_state = State.IDLE
-        self.position_saved = False
+        self.position_saved           = False
+        self.position_saved_for_pause = False
 
     def save_vars(self) -> None:
         """
@@ -1851,6 +1871,7 @@ class afc:
                         cur_lane.espooler.do_assist_move()
                         self.do_poop_kick_wipe(cur_lane=cur_lane, cur_extruder=cur_extruder,
                                                purge_length=purge_length, gcmd=gcmd)
+                        self.function.reset_snapmaker_retract(cur_lane)
 
                     cur_lane.enable_fault_detection()
                     # Update lane and extruder state for tracking.
@@ -2483,7 +2504,25 @@ class afc:
         if self._check_extruder_temp(cur_lane):
             self.afcDeltaTime.log_with_time("Done heating toolhead")
 
-        if cur_lane.custom_unload_cmd:
+        skip_unload = cur_lane.skip_unload
+        if (cur_lane.tail_pending
+            and not skip_unload):
+            # A change came while the tail was still in the path, which the unit can't retract
+            if not cur_lane.purge_tail(gcmd=gcmd):
+                return False
+            skip_unload = True
+
+        if skip_unload:
+            # The tail was printed, so there is nothing left to cut or retract
+            cur_lane.unsync_to_extruder(gcmd=gcmd)
+
+            if self.post_unload_macro is not None:
+                self.run_script(self.post_unload_macro, gcmd=gcmd)
+
+            cur_lane.set_tool_unloaded(normal_toolchange=True, gcmd=gcmd)
+            cur_lane.status = AFCLaneState.NONE
+            self.save_vars()
+        elif cur_lane.custom_unload_cmd:
             self.logger.info("Running custom unload command for lane {}".format(cur_lane.name))
 
             cur_lane.status = AFCLaneState.TOOL_UNLOADING
@@ -2968,10 +3007,13 @@ class afc:
                         self.run_script(
                             f"{self.wipe_cmd} EXTRUDER={unload_lane.extruder_obj.name}", gcmd=gcmd)
 
-                # Load the new lane and restore the toolhead position if successful.
+                # Load the new lane and restore the toolhead position if successful. A manual
+                # tool change run while still paused must not consume the pause's saved
+                # position/mode, since AFC_RESUME still needs to restore it.
                 if (self.TOOL_LOAD(cur_lane, purge_length, set_start_time=False, gcmd=gcmd)
                     and not self.error_state):
-                    if restore_pos:
+                    if (restore_pos
+                        and not self.function.is_paused()):
                         self.restore_pos()
                     total_time = self.afcDeltaTime.log_total_time("Total change time:")
                     if self.afc_stats is not None:

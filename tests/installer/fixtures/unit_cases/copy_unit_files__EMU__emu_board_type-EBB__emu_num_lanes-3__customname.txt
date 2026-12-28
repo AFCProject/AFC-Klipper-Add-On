@@ -81,6 +81,7 @@ pin: CustomName1_lane1:FAN
 max_power: 1
 kick_start_time: 0.5
 stepper: AFC_stepper lane1
+heater:    # Empty: don't turn on just because the hotend is heating
 
 # Based on your configuration, LED configuration must be selected from the below:
 
@@ -179,6 +180,7 @@ pin: CustomName1_lane2:FAN
 max_power: 1
 kick_start_time: 0.5
 stepper: AFC_stepper lane2
+heater:    # Empty: don't turn on just because the hotend is heating
 
 # Based on your configuration, LED configuration must be selected from the below:
 
@@ -277,6 +279,7 @@ pin: CustomName1_lane3:FAN
 max_power: 1
 kick_start_time: 0.5
 stepper: AFC_stepper lane3
+heater:    # Empty: don't turn on just because the hotend is heating
 
 # Based on your configuration, LED configuration must be selected from the below:
 

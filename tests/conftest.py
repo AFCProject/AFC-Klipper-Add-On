@@ -556,6 +556,7 @@ class MockAFC:
         self.active_led_effects: list[str] = []
         self.log_frame_data = True
         self.position_saved = False
+        self.position_saved_for_pause = False
         self.in_toolchange = False
         self.error_timeout = 600
         self.td1_defined = False
@@ -609,6 +610,9 @@ class MockAFC:
         self.enable_assist_weight = 500.0
         self.assisted_unload = True
         self.unload_on_runout = False
+        self.finish_tail_on_runout = False
+        self.tail_size = 0.0
+        self.purge_tail = True
         self.td1_when_loaded = False
         self.home_to_tool = True
         self.homing_enabled = True
@@ -651,7 +655,7 @@ class MockPrinter:
         # Real Klipper keeps a single objects dict backing both attribute
         # names; alias them so writes through either name (lookup_object's
         # cache vs. code that reaches into printer.objects directly, like
-        # AFC_utils.add_filament_switch) are visible from the other.
+        # afc_lib.sensors.add_filament_switch) are visible from the other.
         self.objects: dict = self._objects
         self._event_handlers: dict = {}
     

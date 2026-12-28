@@ -31,15 +31,16 @@ from extras.AFC_button import (
     BUTTON_CALIBRATION_SAMPLE_COUNT, ADC_SATURATION_RATIO,
 )
 BUTTON_CALIBRATION_AGREEMENT_TOLERANCE = 2.0 * BUTTON_CALIBRATION_RANGE
-from extras.AFC_respond import AFCprompt
+from afc_lib.prompt import AFCprompt
+from afc_lib.unit import afcUnit
 from extras.AFC_Toolchanger import load_config_prefix
-from extras.AFC_unit import afcUnit
 
 from tests.test_AFC import _make_afc
 from tests.test_AFC_lane import _make_afc_lane
 from tests.test_AFC_Toolchanger import _make_config_for_init
 
 from copy import deepcopy
+from types import SimpleNamespace
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -76,6 +77,50 @@ def _make_real_func():
     func.afc = afc
     func.logger = MockLogger()
     return func
+
+
+# ── reset_snapmaker_retract ──────────────────────────────────────────────────
+
+class TestResetSnapmakerRetract:
+    def _make(self, snapmaker=True, paused=True, has_counter=True):
+        func = _make_real_func()
+        func.afc.snapmaker_printer = snapmaker
+        func.is_paused = MagicMock(return_value=paused)
+        lane = MagicMock()
+        lane.extruder_obj.th_extruder_name = "extruder3"
+        extruder = SimpleNamespace(last_position=6181.35)
+        if has_counter:
+            extruder.printing_e_pos = -72.0
+        lane.extruder_obj.toolhead_extruder = extruder
+        return func, lane, extruder
+
+    def test_clears_counter_when_paused_on_snapmaker(self):
+        func, lane, extruder = self._make()
+        func.afc.gcode_move.base_position = [1.0, 2.0, 3.0, 6179.35]
+        func.reset_snapmaker_retract(lane)
+        assert extruder.printing_e_pos == 0.0
+        assert func.afc.gcode_move.base_position == [1.0, 2.0, 3.0, 6179.35]
+        assert func.logger.messages == [
+            ("debug", "Resetting extruder3 printing_e_pos from -72.0 to 0")]
+
+    def test_not_snapmaker_leaves_counter(self):
+        func, lane, extruder = self._make(snapmaker=False)
+        func.reset_snapmaker_retract(lane)
+        assert extruder.printing_e_pos == -72.0
+        assert func.logger.messages == []
+
+    def test_not_paused_leaves_counter(self):
+        func, lane, extruder = self._make(paused=False)
+        func.reset_snapmaker_retract(lane)
+        assert extruder.printing_e_pos == -72.0
+        assert func.logger.messages == []
+
+    def test_missing_counter_logs_and_does_not_create_it(self):
+        func, lane, extruder = self._make(has_counter=False)
+        func.reset_snapmaker_retract(lane)
+        assert not hasattr(extruder, "printing_e_pos")
+        assert func.logger.messages == [
+            ("debug", "extruder3 has no printing_e_pos, not resetting retract distance")]
 
 
 # ── round_floats ─────────────────────────────────────────────────────────────
@@ -7194,6 +7239,16 @@ class TestUnsetLaneLoaded:
         lane.set_tool_unloaded.assert_called_once_with(normal_toolchange=True, gcmd=gcmd)
         lane.unit_obj.return_to_home.assert_called_once_with(gcmd=gcmd)
         func.afc.save_vars.assert_called_once()
+
+    def test_clears_the_tail_of_a_lane_that_could_not_purge_it(self):
+        lane = self._make_lane()
+        del lane.set_tool_unloaded
+        lane.tail_pending = True
+        func = self._make(cur_lane_loaded=lane)
+
+        func.unset_lane_loaded(_make_gcmd())
+
+        assert lane.tail_pending is False
 
 
 # ── check_for_td1_error / _check_td1_error_in_data ────────────────────────────

@@ -20,8 +20,8 @@ import pytest
 from extras import AFC_dock_path
 from extras.AFC_dock_path import (AFCDockPathCalibration, AFCDockPathSession, _capitalize,
                                   _on_line, _same_position, _tidy)
-from extras.AFC_utils import (ATC_DEFAULT_TEMPLATES, ATC_DROPOFF_GCODE, ATC_PICKUP_GCODE,
-                              DETECT_ABSENT, DETECT_PRESENT)
+from afc_lib.utils import (ATC_DEFAULT_TEMPLATES, ATC_DROPOFF_GCODE, ATC_PICKUP_GCODE,
+                           DETECT_ABSENT, DETECT_PRESENT)
 from tests.conftest import CommandError
 from tests.test_AFC_atc import PIN, _make_atc, _with_stepper
 from tests.test_AFC_atc_gcode import _render, _tool
@@ -156,14 +156,14 @@ def _raises(func, gcmd, message):
 
 class TestModuleImportGuards:
     @pytest.mark.parametrize("module, message", [
-        ("AFC_utils", "Error when trying to import AFC_utils.ERROR_STR"),
-        ("AFC_respond", "Error trying to import AFC_respond, please rerun install-afc.sh"),
+        ("afc_lib.utils", "Error when trying to import afc_lib.utils.ERROR_STR"),
+        ("afc_lib.prompt", "Error trying to import afc_lib.prompt, please rerun install-afc.sh"),
     ])
     def test_a_missing_module_raises_the_install_error(self, module, message):
         spec = importlib.util.spec_from_file_location("extras.AFC_dock_path_probe",
                                                       AFC_dock_path.__file__)
         fresh = importlib.util.module_from_spec(spec)
-        with patch.dict(sys.modules, {f"extras.{module}": None}):
+        with patch.dict(sys.modules, {module: None}):
             with pytest.raises(ConfigError) as exc:
                 spec.loader.exec_module(fresh)
         assert str(exc.value).startswith(message)

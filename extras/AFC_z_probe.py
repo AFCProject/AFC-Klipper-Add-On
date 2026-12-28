@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Dict, Type
 
 if TYPE_CHECKING:
     from extras.AFC import afc
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
 
 
 class AfcZProbe:

@@ -12,10 +12,10 @@ from configparser import Error as error
 
 from typing import TYPE_CHECKING
 
-try: from extras.AFC_utils import ERROR_STR
+try: from afc_lib.utils import ERROR_STR
 except:
     trace = traceback.format_exc()
-    err_str = f"Error when trying to import AFC_utils.ERROR_STR\n{trace}"
+    err_str = f"Error when trying to import afc_lib.utils.ERROR_STR\n{trace}"
     raise error(err_str)
 
 try: from extras.AFC_NightOwl import afcNightOwl
@@ -24,7 +24,7 @@ except: raise error(ERROR_STR.format(import_lib="AFC_NightOwl", trace=traceback.
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from extras.AFC_lane import AFCLane
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
 
 class afcQuattroBox(afcNightOwl):
     def __init__(self, config: ConfigWrapper) -> None:

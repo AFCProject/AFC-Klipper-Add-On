@@ -1,5 +1,5 @@
 """
-Tests for the built-in pickup and dropoff gcode of an ATC unit in extras/AFC_utils.py.
+Tests for the built-in pickup and dropoff gcode of an ATC unit in afc_lib/utils/tool_change.py.
 
 The text is rendered through a real jinja2.Environment with Klipper's macro delimiters, the
 same way the toolchanger renders a tool template.
@@ -12,7 +12,7 @@ from typing import Any, Dict, List
 import jinja2
 import pytest
 
-from extras.AFC_utils import (ATC_DEFAULT_TEMPLATES, ATC_DROPOFF_GCODE, ATC_PICKUP_GCODE)
+from afc_lib.utils import (ATC_DEFAULT_TEMPLATES, ATC_DROPOFF_GCODE, ATC_PICKUP_GCODE)
 
 DROPOFF_PATH = [{'z': 4, 'y': 5}, {'z': 0, 'y': 0}, {'z': -10, 'y': 0}]
 PICKUP_PATH = [{'z': -10, 'y': 2}, {'z': -10, 'y': 0},

@@ -17,8 +17,8 @@ import sys
 import types
 
 from extras.AFC_extruder import AFCExtruderStats, AFCExtruder
-from extras.AFC_utils import (DETECT_ABSENT, DETECT_PRESENT, DETECT_UNAVAILABLE,
-                              PollingEndstopWrapper)
+from afc_lib.sensors import PollingEndstopWrapper
+from afc_lib.utils import DETECT_ABSENT, DETECT_PRESENT, DETECT_UNAVAILABLE
 from extras.AFC import State
 from tests.conftest import MockGCodeCommand
 from tests.test_AFC_lane import _make_afc_lane, AFCLaneState
@@ -2895,12 +2895,12 @@ class TestToolTemplate:
         gcode_macro.load_template.assert_called_with(config, "pickup_gcode", "")
 
     def test_atc_unit_without_text_gets_the_built_in_template(self):
-        from extras.AFC_utils import ATC_PICKUP_GCODE
+        from afc_lib.utils import ATC_PICKUP_GCODE
         ext, config, template, gcode_macro = self._call({"backend": "atc"})
         gcode_macro.load_template.assert_called_with(config, "pickup_gcode", ATC_PICKUP_GCODE)
 
     def test_atc_backend_name_is_case_insensitive(self):
-        from extras.AFC_utils import ATC_PICKUP_GCODE
+        from afc_lib.utils import ATC_PICKUP_GCODE
         ext, config, template, gcode_macro = self._call({"backend": "ATC"})
         gcode_macro.load_template.assert_called_with(config, "pickup_gcode", ATC_PICKUP_GCODE)
 

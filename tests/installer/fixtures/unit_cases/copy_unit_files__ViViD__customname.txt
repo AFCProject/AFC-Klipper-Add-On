@@ -140,6 +140,7 @@ initial_WHITE: 0.0
 [controller_fan Vivid_1_fan]
 pin:     Vivid_1:CONTROLLER_FAN   # Fan control pin
 stepper: AFC_stepper Vivid_1_drive, AFC_stepper Vivid_1_selector   # Monitored steppers
+heater:                           # Empty: don't turn on just because the hotend is heating
 
 #--------------------------- Temperature Sensors ---------------------------#
 [temperature_sensor Vivid_1_PTC_temp]
