@@ -1,9 +1,3 @@
-# No [build-system] table: declaring an explicit build-backend here makes pip
-# hard-refuse --no-use-pep517, which the firmware needs for its stripped pip
-# (see SnapmakerU1-Extended-Firmware's 01-clone-afc.sh). Leaving it out falls
-# back to the same setuptools legacy behavior pip assumes anyway when a
-# pyproject.toml doesn't declare one.
-
 [project]
 name = "afc_lib"
 version = "0.1.0"
