@@ -45,7 +45,7 @@ import configparser
 from unittest.mock import MagicMock, call, patch
 import pytest
 
-# AFC_OpenAMS.py -> AFC_unit.py chain does not import `mcu`, but AFC_OAMS.py
+# AFC_OpenAMS.py -> afc_lib.unit chain does not import `mcu`, but AFC_OAMS.py
 # (imported indirectly by nothing here, kept for parity/safety) does; stub it
 # defensively the same way the other OAMS test modules do.
 _mcu_stub = types.ModuleType("mcu")
@@ -85,7 +85,7 @@ from extras.AFC_OpenAMS import (  # noqa: E402
 )
 from extras.AFC_lane import AFCLaneState  # noqa: E402
 from extras.AFC_OAMS import OAMSOpCode  # noqa: E402
-from extras.AFC_unit import afcUnit  # noqa: E402
+from afc_lib.unit import afcUnit  # noqa: E402
 from tests.conftest import MockAFC, MockPrinter, MockReactor, MockLogger, MockConfig
 
 
@@ -107,7 +107,7 @@ def _exec_afc_openams_with_blocked_dependency(blocked_module_name):
     would let it get re-imported fresh the next time anything touches it,
     producing new, distinct class objects that no longer match what other
     test files already imported and bound references to (this broke
-    test_AFC_utils.py's own AFC_moonraker tests when first tried).
+    tests/afc_lib/test_moonraker.py's own AFC_moonraker tests when first tried).
     """
     import extras.AFC_OpenAMS as real_module
     fresh_name = "extras.AFC_OpenAMS_import_guard_probe"
@@ -130,13 +130,13 @@ def _exec_afc_openams_with_blocked_dependency(blocked_module_name):
 
 class TestModuleImportGuards:
     """Covers the three module-level `try/except: raise error(...)` guards
-    around AFC_OpenAMS.py's imports of AFC_utils, AFC_lane, and AFC_unit."""
+    around AFC_OpenAMS.py's imports of afc_lib.utils, AFC_lane, and afc_lib.unit."""
 
     def test_afc_utils_import_failure_raises_configparser_error(self):
         with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_openams_with_blocked_dependency("extras.AFC_utils")
+            _exec_afc_openams_with_blocked_dependency("afc_lib.utils")
         assert str(exc_info.value).startswith(
-            "Error when trying to import AFC_utils.ERROR_STR")
+            "Error when trying to import afc_lib.utils.ERROR_STR")
 
     def test_afc_lane_import_failure_raises_configparser_error(self):
         with pytest.raises(configparser.Error) as exc_info:
@@ -147,9 +147,9 @@ class TestModuleImportGuards:
 
     def test_afc_unit_import_failure_raises_configparser_error(self):
         with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_openams_with_blocked_dependency("extras.AFC_unit")
+            _exec_afc_openams_with_blocked_dependency("afc_lib.unit")
         assert str(exc_info.value).startswith(
-            "Error trying to import AFC_unit, please rerun install-afc.sh "
+            "Error trying to import afc_lib.unit, please rerun install-afc.sh "
             "script in your AFC-Klipper-Add-On directory then restart klipper")
 
 

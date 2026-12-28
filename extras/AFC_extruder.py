@@ -25,24 +25,35 @@ if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from kinematics.extruder import PrinterExtruder
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from toolhead import ToolHead
     from extras.heaters import Heater
     from extras.AFC import afc
     from extras.AFC_Toolchanger import AFCToolchangerUnit
     from extras.AFC_functions import afcFunction
-    from extras.AFC_utils import AFC_moonraker
+    from afc_lib.moonraker import AFC_moonraker
     from extras.AFC_lane import AFCLane
     from extras.filament_switch_sensor import SwitchSensor
     from extras.gcode_macro import PrinterGCodeMacro, TemplateWrapper
 
-try: from extras.AFC_utils import ERROR_STR, RESTORE_AXES, parse_restore_axes
-except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
+try: from afc_lib.utils import ERROR_STR
+except: raise error("Error when trying to import afc_lib.utils.ERROR_STR\n{trace}".format(
+                    trace=traceback.format_exc()))
 
-try: from extras.AFC_utils import (add_filament_switch, VirtualFilamentSensor,
-                                   PollingEndstopWrapper, DETECT_UNAVAILABLE, DETECT_ABSENT,
-                                   DETECT_PRESENT, ATC_DEFAULT_TEMPLATES)
-except: raise error(ERROR_STR.format(import_lib="AFC_utils", trace=traceback.format_exc()))
+try: from afc_lib.toolchanger import (RESTORE_AXES, parse_restore_axes, DETECT_UNAVAILABLE,
+                                      DETECT_ABSENT, DETECT_PRESENT)
+except:
+    error_str = ERROR_STR.format(import_lib="afc_lib.toolchanger", trace=traceback.format_exc())
+    raise error(error_str)
+
+try: from afc_lib.unit.atc import ATC_DEFAULT_TEMPLATES
+except:
+    error_str = ERROR_STR.format(import_lib="afc_lib.unit.atc", trace=traceback.format_exc())
+    raise error(error_str)
+
+try: from afc_lib.sensors import (add_filament_switch, VirtualFilamentSensor,
+                                          PollingEndstopWrapper)
+except: raise error(ERROR_STR.format(import_lib="afc_lib.sensors", trace=traceback.format_exc()))
 
 try: from extras.AFC_lane import AFCLane, AFCU1Lane
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
@@ -50,8 +61,8 @@ except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.form
 try: from extras.AFC import AFCLaneState, State
 except: raise error(ERROR_STR.format(import_lib="AFC", trace=traceback.format_exc()))
 
-try: from extras.AFC_stats import AFCStats_var
-except: raise error(ERROR_STR.format(import_lib="AFC_stats", trace=traceback.format_exc()))
+try: from afc_lib.stats import AFCStats_var
+except: raise error(ERROR_STR.format(import_lib="afc_lib.stats", trace=traceback.format_exc()))
 
 try: from extras.AFC_stepper import TrapqAppendWrapper, _alloc_x_stepper_kinematics
 except: raise error(ERROR_STR.format(import_lib="AFC_stepper", trace=traceback.format_exc()))

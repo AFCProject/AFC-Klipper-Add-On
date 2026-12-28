@@ -58,7 +58,8 @@ class TestSnapmakerInstallBehavior:
             InstallOptions(selection=UnitSelection()), euid=0, oem_dir=oem,
         )
         assert (oem / ".debug").is_file()
-        assert runner.calls == []
+        python = str(ctx.klipper_venv / "python")
+        assert runner.calls == [[python, "-c", "import afc_lib"]]
 
     def test_a_normal_install_never_touches_the_oem_directory(self, tmp_path: Path) -> None:
         home = sandbox(tmp_path, Scenario())

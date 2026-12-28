@@ -14,46 +14,38 @@ from __future__ import annotations
 import traceback
 from configparser import Error as error
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union, cast
 
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from extras.AFC_lane import AFCLane, MoveDirection, AFCHomingPoints
     from extras.AFC_functions import afcFunction
     from extras.AFC_stepper import AFCExtruderStepper
-    from extras.AFC_z_probe import AfcZProbe
     from extras.AFC_extruder import AFCExtruder
-    from extras.AFC_ktc import AfcKtc
+    from afc_lib.unit.ktc import AfcKtc
     from kinematics.extruder import ExtruderStepper
     from extras.gcode_macro import PrinterGCodeMacro, TemplateWrapper
     from extras.gcode_move import GCodeMove
 
-try: from extras.AFC_utils import (ERROR_STR, DETECT_UNAVAILABLE, DETECT_PRESENT, natural_sort_key,
-                                   DEFAULT_RESTORE_GCODE, RESTORE_AXES, parse_restore_axes)
-except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
+try: from afc_lib.utils import ERROR_STR
+except: raise error("Error when trying to import afc_lib.utils.ERROR_STR\n{trace}".format(
+                    trace=traceback.format_exc()))
 
-try: from extras.AFC_z_probe import Z_PROBES
-except: raise error(ERROR_STR.format(import_lib="AFC_z_probe", trace=traceback.format_exc()))
-
-try: from extras.AFC_dock_path import AFCDockPathCalibration
+try: from afc_lib.toolchanger import (DETECT_UNAVAILABLE, DETECT_PRESENT, DEFAULT_RESTORE_GCODE,
+                                      RESTORE_AXES, AFCDockPathCalibration,
+                                      AFCDockPositionCalibration, AFCToolFans,
+                                      AFCToolGcodeTransform, AFCToolZCalibration,
+                                      parse_restore_axes, sort_lanes_by_tool)
 except:
-    err_str = ERROR_STR.format(import_lib="AFC_dock_path", trace=traceback.format_exc())
-    raise error(err_str)
+    error_str = ERROR_STR.format(import_lib="afc_lib.toolchanger", trace=traceback.format_exc())
+    raise error(error_str)
 
-try: from extras.AFC_dock_position import AFCDockPositionCalibration
+try: from afc_lib.unit import afcUnit
 except:
-    err_str = ERROR_STR.format(import_lib="AFC_dock_position", trace=traceback.format_exc())
-    raise error(err_str)
-
-try: from extras.AFC_respond import AFCprompt
-except:
-    err_str = ERROR_STR.format(import_lib="AFC_respond", trace=traceback.format_exc())
-    raise error(err_str)
-
-try: from extras.AFC_unit import afcUnit
-except: raise error(ERROR_STR.format(import_lib="AFC_unit", trace=traceback.format_exc()))
+    error_str = ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc())
+    raise error(error_str)
 
 try: from extras.AFC import State
 except: raise error(ERROR_STR.format(import_lib="AFC", trace=traceback.format_exc()))
@@ -67,74 +59,6 @@ AFCToolchangerUnit = Union["AfcToolchanger", "AfcKtc"]
 # Klipper command that fails when the active extruder has no stepper
 PRESSURE_ADVANCE_CMD = "SET_PRESSURE_ADVANCE"
 RENAMED_PRESSURE_ADVANCE_CMD = f"_AFC_RENAMED_{PRESSURE_ADVANCE_CMD}_"
-
-# Tool number used to order a lane without an extruder after every tool
-NO_TOOL_NUMBER = 9999
-
-
-def sort_lanes_by_tool(lanes: Dict[str, AFCLane]) -> Dict[str, AFCLane]:
-    """
-    Orders a toolchanger's lanes by tool number, so `extruder` comes first, then `extruder1`, and
-    `extruder10` after `extruder9`. The base unit sorts on the digits in the lane name, which
-    puts a name without digits, like `extruder`, last. A lane without an extruder goes last,
-    and lanes with the same tool number are ordered naturally by name.
-
-    :param lanes: The unit's lanes, by lane name
-    :return Dict[str, AFCLane]: The same lanes in tool number order
-    """
-    def order(item: Tuple[str, AFCLane]) -> Tuple[int, List[Union[int, str]]]:
-        """
-        Sort key of a lane, its tool number then its natural name order.
-
-        :param item: lane name and lane object
-        :return Tuple[int, List[Union[int, str]]]: Sort key
-        """
-        extruder = getattr(item[1], "extruder_obj", None)
-        number = extruder.tool_number if extruder is not None else NO_TOOL_NUMBER
-        return (number, natural_sort_key(item[0]))
-
-    return dict(sorted(lanes.items(), key=order))
-
-
-class AFCToolGcodeTransform:
-    """
-    Gcode move transform that adds the active tool's gcode offsets to every move.
-    """
-    def __init__(self) -> None:
-        """
-        Starts without an active tool, `next_transform` is set when the transform is installed.
-        """
-        self.next_transform: Any = None
-        self.tool: Optional[AFCExtruder] = None
-
-    def move(self, newpos: List[float], speed: float) -> None:
-        """
-        Apply the active tool's offsets then pass the move to the next transform.
-
-        :param newpos: Target position, x/y/z followed by extruder
-        :param speed: Move speed
-        """
-        tool = self.tool
-        if tool is not None:
-            newpos = ([newpos[0] + tool.gcode_x_offset,
-                       newpos[1] + tool.gcode_y_offset,
-                       newpos[2] + tool.gcode_z_offset] + newpos[3:])
-        self.next_transform.move(newpos, speed)
-
-    def get_position(self) -> List[float]:
-        """
-        Position of the toolhead with the active tool's offsets taken back out.
-
-        :return List[float]: Position, x/y/z followed by extruder
-        """
-        position: List[float] = self.next_transform.get_position()
-        tool = self.tool
-        if tool is None:
-            return position
-        return ([position[0] - tool.gcode_x_offset,
-                 position[1] - tool.gcode_y_offset,
-                 position[2] - tool.gcode_z_offset] + position[3:])
-
 
 class AfcToolchanger(afcUnit):
     # AFC changes tools itself, with the pickup and dropoff gcode of the tools
@@ -180,17 +104,15 @@ class AfcToolchanger(afcUnit):
                                          self.cmd_AFC_VERIFY_TOOL_DETECTED_help,
                                          self.cmd_AFC_VERIFY_TOOL_DETECTED_options)
 
-        # False keeps the command from adding a macro button to the web gui
-        self.functions.register_commands(False, "AFC_CALIBRATE_TOOL_Z",
-                                         self.cmd_AFC_CALIBRATE_TOOL_Z,
-                                         self.cmd_AFC_CALIBRATE_TOOL_Z_help)
-
         self.functions.register_commands(self.afc.show_macros, "AFC_SET_ACTIVE_TOOL",
                                          self.cmd_AFC_SET_ACTIVE_TOOL,
                                          self.cmd_AFC_SET_ACTIVE_TOOL_help,
                                          self.cmd_AFC_SET_ACTIVE_TOOL_options)
         self.dock_path = AFCDockPathCalibration(self)
         self.dock_position = AFCDockPositionCalibration(self)
+        self.tool_z = AFCToolZCalibration(self, config)
+        self.z_probe = self.tool_z.z_probe
+        self.fans = AFCToolFans(self)
 
         self.gcode_macro: PrinterGCodeMacro = self.printer.load_object(config, 'gcode_macro')
         self.gcode_move: GCodeMove = self.printer.load_object(config, 'gcode_move')
@@ -203,38 +125,10 @@ class AfcToolchanger(afcUnit):
         self.active_tool: Optional[AFCExtruder] = None
         self.detected_tool: Optional[AFCExtruder] = None
         self.has_detection: bool = False
-        self.fan_tool: Optional[AFCExtruder] = None
-        self.pending_fan_speed: Optional[float] = None
         self.swapping: bool = False
         # Set by _verify_detected, so a dropoff/pickup_gcode template's own
         # AFC_VERIFY_TOOL_DETECTED call suppresses a redundant backstop call from _native_swap.
         self.toolhead_detect_ran: bool = False
-        self._read_z_probe_config(config)
-
-    def _read_z_probe_config(self, config: ConfigWrapper) -> None:
-        """
-        Reads the options for measuring the Z offsets of the tools with a probe. Nothing is read
-        when no `z_probe` is set.
-
-        :param config: AFC_Toolchanger config section
-        """
-        self.z_probe_name: Optional[str] = config.get("z_probe", None)
-        self.z_probe: Optional[AfcZProbe] = None
-        if self.z_probe_name is None:
-            return
-        if self.z_probe_name not in Z_PROBES:
-            error_str = (f"[AFC_Toolchanger {self.name}] z_probe '{self.z_probe_name}' is not "
-                         f"supported. Use one of: {', '.join(Z_PROBES)}")
-            raise error(error_str)
-        self.z_probe_temp: float = config.getfloat("z_probe_temp", 150.0)
-        self.z_probe_x: float = config.getfloat("z_probe_x")
-        self.z_probe_y: float = config.getfloat("z_probe_y")
-        self.z_probe_height: float = config.getfloat("z_probe_height", 10.0)
-        self.z_probe_speed: float = config.getfloat("z_probe_speed", 150.0)
-        self.z_probe_lift_speed: float = config.getfloat("z_probe_lift_speed", 10.0)
-        self.z_probe_preheat_next: bool = config.getboolean("z_probe_preheat_next", False)
-        self.z_probe_dock_after: bool = config.getboolean("z_probe_dock_after", True)
-        self.z_probe = Z_PROBES[self.z_probe_name](self.printer, self.afc)
 
     def handle_connect(self) -> None:
         """
@@ -282,7 +176,7 @@ class AfcToolchanger(afcUnit):
                                                                                force=True)
         self._adopt_detected_tool()
         if any(tool.fan_name for tool in tools):
-            self._register_fan_commands()
+            self.fans.register_fan_commands()
 
     def _wrap_pressure_advance(self, stepper: ExtruderStepper) -> None:
         """
@@ -391,8 +285,8 @@ class AfcToolchanger(afcUnit):
         self._set_transform_tool(tool)
         if (tool is not None
             and tool.fan_name):
-            self.fan_tool = tool
-            self.pending_fan_speed = None
+            self.fans.fan_tool = tool
+            self.fans.pending_fan_speed = None
 
     def _activate_mounted_tool(self, tool: Optional[AFCExtruder], gcmd: AFCGcmd) -> None:
         """
@@ -865,7 +759,7 @@ class AfcToolchanger(afcUnit):
         """
         self._set_active_tool(tool)
         self._set_transform_tool(tool)
-        self._transfer_fan(tool, gcmd)
+        self.fans.transfer_fan(tool, gcmd)
 
     def _native_swap(self, lane: Optional[AFCLane], gcmd: AFCGcmd, restore_axes: str) -> bool:
         """
@@ -916,7 +810,7 @@ class AfcToolchanger(afcUnit):
             if (lane is not None
                 and not self.activate_after_pickup):
                 lane.activate_toolhead_extruder()
-            self._transfer_fan(new_tool, gcmd)
+            self.fans.transfer_fan(new_tool, gcmd)
             if new_tool is not None:
                 self.toolhead_detect_ran = False
                 self._run_template(new_tool.pickup_gcode, new_tool, context, gcmd)
@@ -1034,142 +928,6 @@ class AfcToolchanger(afcUnit):
             error_str = f"Expected tool {expected.name} but detected {detected_name}"
             raise self.printer.command_error(error_str)
 
-    def _register_fan_commands(self) -> None:
-        """
-        Registers M106/M107 to control the part fan of the active tool. Part fans of tools need
-        to be `[fan_generic]`, a `[fan]` section registers the same commands.
-        """
-        if self.printer.lookup_object("fan", None) is not None:
-            error_str = (f"[AFC_Toolchanger {self.name}] tools have a fan but a [fan] section "
-                         "exists. Use [fan_generic] for the tool fans and remove [fan].")
-            raise error(error_str)
-        self.gcode.register_command("M106", self.cmd_M106, desc=self.cmd_M106_help)
-        self.gcode.register_command("M107", self.cmd_M107, desc=self.cmd_M107_help)
-
-    def _tool_for_fan_command(self, gcmd: GCodeCommand) -> Tuple[bool, Optional[AFCExtruder]]:
-        """
-        Tool an M106/M107 command is for, the one numbered `P` or else the active tool. A `P`
-        without a tool of that number is ignored, since slicers also use `P` for auxiliary and
-        chamber fans and an error would stop the print.
-
-        :param gcmd: M106/M107 command
-        :return Tuple[bool, Optional[AFCExtruder]]: False if `P` has no tool, else True and the
-            tool, which is None when no tool is active
-        """
-        number = gcmd.get_int("P", None)
-        if number is None:
-            return True, self.active_tool
-        for tool in self._unit_tools():
-            if tool.tool_number == number:
-                return True, tool
-        self.logger.warning(f"No tool with number {number} in [AFC_Toolchanger {self.name}], "
-                            f"ignoring {gcmd.get_command()} P{number}")
-        return False, None
-
-    def _set_fan_speed(self, tool: Optional[AFCExtruder], speed: float,
-                       gcmd: AFCGcmd) -> None:
-        """
-        Sets the fan of `tool`. Without a tool fan the speed is kept and applied to the next
-        tool that is picked up.
-
-        :param tool: Tool whose fan to set
-        :param speed: Fan speed from 0.0 to 1.0
-        :param gcmd: command context the fan command is run through
-        """
-        if (tool is not None
-            and tool.fan_name):
-            self.afc.run_script(f"SET_FAN_SPEED FAN={tool.fan_name} SPEED={speed}", gcmd=gcmd)
-        else:
-            self.pending_fan_speed = speed
-
-    def _stop_fan(self, gcmd: AFCGcmd) -> Optional[float]:
-        """
-        Stops the fan of the tool that owns the fan speed.
-
-        :param gcmd: command context the fan command is run through
-        :return Optional[float]: Speed the fan had, None if no tool owns the fan
-        """
-        fan_tool = self.fan_tool
-        if fan_tool is None:
-            return None
-        speed = fan_tool.fan.get_status(0)['speed']
-        self._set_fan_speed(fan_tool, 0.0, gcmd)
-        return speed
-
-    def _transfer_fan(self, new_tool: Optional[AFCExtruder], gcmd: AFCGcmd) -> None:
-        """
-        Moves the fan speed over to the fan of a newly picked up tool and stops the old fan.
-        When only docking, or when the new tool has no fan, the old fan is stopped and its speed
-        kept for the next tool with a fan.
-
-        :param new_tool: Tool that was picked up, None if only docking
-        :param gcmd: command context the fan commands are run through
-        """
-        if (new_tool is None
-            or not new_tool.fan_name):
-            released_speed = self._stop_fan(gcmd)
-            if released_speed is not None:
-                self.pending_fan_speed = released_speed
-                self.fan_tool = None
-            return
-        if new_tool is self.fan_tool:
-            return
-        speed = self._stop_fan(gcmd)
-        if speed is None:
-            speed = self.pending_fan_speed
-        self.fan_tool = new_tool
-        if speed is not None:
-            self.pending_fan_speed = None
-            self.afc.run_script(f"SET_FAN_SPEED FAN={new_tool.fan_name} SPEED={speed}",
-                                gcmd=gcmd)
-
-    cmd_M106_help = "Set the part fan speed of the active tool"
-    def cmd_M106(self, gcmd: GCodeCommand) -> None:
-        """
-        Set the part fan speed of the active tool, or of the tool with extruder number `P`.
-
-        `S` - speed from 0 to 255, defaults to 255
-
-        `P` - extruder number of the tool, defaults to the active tool
-
-        Usage
-        -----
-        `M106 S<0-255> P<extruder number>`
-
-        Example
-        -----
-        ```
-        M106 S128
-        ```
-        """
-        found, tool = self._tool_for_fan_command(gcmd)
-        if not found:
-            return
-        speed = gcmd.get_float('S', 255., minval=0.) / 255.
-        self._set_fan_speed(tool, speed, gcmd)
-
-    cmd_M107_help = "Turn off the part fan of the active tool"
-    def cmd_M107(self, gcmd: GCodeCommand) -> None:
-        """
-        Turn off the part fan of the active tool, or of the tool with extruder number `P`.
-
-        `P` - extruder number of the tool, defaults to the active tool
-
-        Usage
-        -----
-        `M107 P<extruder number>`
-
-        Example
-        -----
-        ```
-        M107
-        ```
-        """
-        found, tool = self._tool_for_fan_command(gcmd)
-        if not found:
-            return
-        self._set_fan_speed(tool, 0.0, gcmd)
-
     cmd_AFC_VERIFY_TOOL_DETECTED_help = "Check that the expected tool is mounted"
     cmd_AFC_VERIFY_TOOL_DETECTED_options = {
         "EXTRUDER": {"type": "string", "default": ""}
@@ -1275,184 +1033,6 @@ class AfcToolchanger(afcUnit):
         self.logger.info(f"{self.name} tool {tool.name} set as mounted")
         self.afc.save_vars()
 
-    cmd_AFC_CALIBRATE_TOOL_Z_help = "Measure the Z offset of every tool with the z probe"
-    def cmd_AFC_CALIBRATE_TOOL_Z(self, gcmd: GCodeCommand) -> None:
-        """
-        Touches the bed with every tool of the unit and sets each `gcode_z_offset` relative to
-        the first tool, which keeps an offset of 0. Needs `z_probe` set in the unit and the
-        printer homed. Tools are heated to `z_probe_temp` while they touch the bed. If wipe is
-        enabled in AFC, each tool is wiped on the brush once it is hot. With `z_probe_dock_after`
-        the last tool is docked once the offsets are applied.
-
-        `TEMP` - nozzle temperature to touch at, defaults to `z_probe_temp`
-
-        `SAVE` - 1 to also write the offsets to the config, 0 to only apply them, defaults to 1
-
-        `PROMPT` - 1 to ask for confirmation in a dialog before anything heats or moves,
-        defaults to 0
-
-        Usage
-        -----
-        `AFC_CALIBRATE_TOOL_Z TEMP=<temperature> SAVE=<1 or 0> PROMPT=<1 or 0>`
-
-        Example
-        -----
-        ```
-        AFC_CALIBRATE_TOOL_Z TEMP=150 SAVE=1
-        ```
-        """
-        if self.z_probe is None:
-            error_str = f"[AFC_Toolchanger {self.name}] has no z_probe set"
-            raise gcmd.error(error_str)
-        if not self.function.is_homed(for_move=True):
-            error_str = "Home the printer before calibrating the tool Z offsets"
-            raise gcmd.error(error_str)
-        if self.function.in_print():
-            error_str = "Can't calibrate the tool Z offsets during a print"
-            raise gcmd.error(error_str)
-        tools = sorted(self._unit_tools(), key=lambda tool: tool.tool_number)
-        if not tools:
-            error_str = f"[AFC_Toolchanger {self.name}] has no tools to calibrate"
-            raise gcmd.error(error_str)
-        temp = gcmd.get_float("TEMP", 0) or self.z_probe_temp
-        save = bool(gcmd.get_int("SAVE", 1))
-        if gcmd.get_int("PROMPT", 0):
-            self._confirm_tool_z(tools, temp, gcmd)
-            return
-        # Closes the confirmation dialog in case it is open
-        AFCprompt(gcmd, self.logger).p_end()
-
-        results: List[float] = []
-        try:
-            for index, tool in enumerate(tools):
-                next_tool = tools[index + 1] if index + 1 < len(tools) else None
-                results.append(self._probe_tool_z(tool, temp, index == 0, next_tool, gcmd))
-        finally:
-            self._heater_off(gcmd)
-            if self.z_probe_preheat_next:
-                self._preheat_off(tools[1:], gcmd)
-        for tool, result in zip(tools, results):
-            self._set_tool_z_offset(tool, round(result - results[0], 4), save)
-        if self.z_probe_dock_after:
-            self.logger.info(f"{self.name} docking {tools[-1].name}")
-            self.afc.run_script("AFC_UNSELECT_TOOL", gcmd)
-
-    def _confirm_tool_z(self, tools: List[AFCExtruder], temp: float, gcmd: AFCGcmd) -> None:
-        """
-        Shows a dialog that tells what the tool Z calibration will do and starts it.
-
-        :param tools: Tools that will be measured, the reference tool first
-        :param temp: Nozzle temperature to touch at
-        :param gcmd: command context of the dialog
-        """
-        names = ", ".join(tool.name for tool in tools)
-        text = (f"This picks up {names} in turn, heats each to {temp:g}C and touches the bed at "
-                f"X{self.z_probe_x:g} Y{self.z_probe_y:g}.\n"
-                f"The Z offsets are set relative to {tools[0].name}.\n"
-                "Make sure the bed is clear and the nozzles are clean before starting.")
-        start = f"AFC_CALIBRATE_TOOL_Z TEMP={temp:g}"
-        buttons = [("Start and save", f"{start} SAVE=1", "primary"),
-                   ("Start without saving", f"{start} SAVE=0", "secondary")]
-        AFCprompt(gcmd, self.logger).create_custom_p("Tool Z calibration", text, buttons, True,
-                                                     None, [("Back", "AFC_CALIBRATION", "info")])
-
-    def _probe_tool_z(self, tool: AFCExtruder, temp: float, first: bool,
-                      next_tool: Optional[AFCExtruder], gcmd: AFCGcmd) -> float:
-        """
-        Picks up a tool, heats it and touches the bed at the probe position. The first tool also
-        homes Z on the bed. Moves are in toolhead coordinates so tool offsets don't apply. The
-        heater is started before the moves, so the nozzle warms up while the toolhead travels.
-        With wipe enabled the tool is wiped on the brush once hot, before it travels to the probe.
-        With `z_probe_preheat_next` the next tool starts heating once this one is hot.
-
-        :param tool: Tool to measure
-        :param temp: Nozzle temperature to touch at
-        :param first: True for the first tool, which homes Z before probing
-        :param next_tool: Tool measured after this one, None for the last
-        :param gcmd: command context the gcode is run through
-        :return float: Toolhead Z position where the tool touched the bed
-        """
-        probe = cast("AfcZProbe", self.z_probe)
-        wipe = bool(self.afc.wipe
-                    and self.afc.wipe_cmd)
-        self.logger.info(f"{self.name} measuring Z of {tool.name}")
-        self.afc.run_script(f"AFC_SELECT_TOOL TOOL={tool.th_extruder_name}", gcmd)
-        self.afc.run_script(f"M104 S{temp}", gcmd)
-        if wipe:
-            self._wait_for_temp(tool, temp, gcmd)
-            self.logger.info(f"{self.name} wiping {tool.name} on the brush")
-            self.afc.run_script(f"{self.afc.wipe_cmd} EXTRUDER={tool.name}", gcmd)
-        self.afc.toolhead.manual_move([self.z_probe_x, self.z_probe_y, None], self.z_probe_speed)
-        self.afc.toolhead.manual_move([None, None, self.z_probe_height], self.z_probe_lift_speed)
-        if not wipe:
-            self._wait_for_temp(tool, temp, gcmd)
-        if (self.z_probe_preheat_next
-            and next_tool is not None):
-            heater = next_tool.th_extruder_name
-            self.afc.run_script(f"SET_HEATER_TEMPERATURE HEATER={heater} TARGET={temp}", gcmd)
-        if first:
-            probe.home(gcmd)
-        result = probe.probe(gcmd)
-        self.afc.run_script("M104 S0", gcmd)
-        self.afc.toolhead.manual_move([None, None, self.z_probe_height], self.z_probe_lift_speed)
-        return result
-
-    def _wait_for_temp(self, tool: AFCExtruder, temp: float, gcmd: AFCGcmd) -> None:
-        """
-        Tells the user which hotend is being waited on, then waits for the mounted tool to reach
-        a temperature.
-
-        :param tool: Tool whose hotend is waited on
-        :param temp: Nozzle temperature to wait for
-        :param gcmd: command context the gcode is run through
-        """
-        self.logger.info(f"{self.name} waiting for {tool.name} to reach {temp:g}C before probing")
-        self.afc.run_script(f"M109 S{temp}", gcmd)
-
-    def _preheat_off(self, tools: List[AFCExtruder], gcmd: AFCGcmd) -> None:
-        """
-        Turns off the heaters of tools that may have been preheated, also after a failed
-        measurement. A heater that cannot be set is logged and the rest are still turned off.
-
-        :param tools: Tools whose heaters are turned off
-        :param gcmd: command context the gcode is run through
-        """
-        for tool in tools:
-            try:
-                self.afc.run_script(
-                    f"SET_HEATER_TEMPERATURE HEATER={tool.th_extruder_name} TARGET=0", gcmd)
-            except self.printer.command_error as e:
-                self.logger.error(f"{self.name} could not turn the heater of {tool.name} off: {e}")
-
-    def _heater_off(self, gcmd: AFCGcmd) -> None:
-        """
-        Turns the heater of the mounted tool off, also after a failed measurement.
-
-        :param gcmd: command context the gcode is run through
-        """
-        try:
-            self.afc.run_script("M104 S0", gcmd)
-        except self.printer.command_error as e:
-            self.logger.error(f"{self.name} could not turn the heater off: {e}")
-
-    def _set_tool_z_offset(self, tool: AFCExtruder, offset: float, save: bool) -> None:
-        """
-        Applies a measured Z offset to a tool and writes it to the config when asked to. The
-        console shows the new and the old offset, with the saved config section when saving.
-
-        :param tool: Tool to set the offset of
-        :param offset: New `gcode_z_offset`
-        :param save: True to also write the offset to the config file
-        """
-        old_offset = tool.gcode_z_offset
-        tool.gcode_z_offset = offset
-        if save:
-            change_msg = f"\n {tool.name} gcode_z_offset: New: {offset} Old: {old_offset}"
-            self.afc.function.ConfigRewrite(tool.fullname, "gcode_z_offset", offset, change_msg)
-        else:
-            self.logger.info(f"{self.name} {tool.name} gcode_z_offset: New: {offset} "
-                             f"Old: {old_offset} (not saved)")
-
     cmd_AFC_SET_TOOLHEAD_LED_help = "Turns on leds for toolhead specified by mapping, does not affect status led if status_led_idx variable is provided"
     cmd_AFC_SET_TOOLHEAD_LED_options = {
         "MAP": {"type": "string", "default": "T0"},
@@ -1504,18 +1084,24 @@ def load_config_prefix(config: ConfigWrapper) -> afcUnit:
     """
     backend = config.get("backend", "ktc").lower()
     if backend == "ktc":
-        # Imported here since AFC_ktc uses sort_lanes_by_tool from this module
-        try: from extras.AFC_ktc import AfcKtc
-        except: raise error(ERROR_STR.format(import_lib="AFC_ktc", trace=traceback.format_exc()))
+        # Imported here so afc_lib.unit.ktc is only loaded when it is used
+        try: from afc_lib.unit.ktc import AfcKtc
+        except:
+            error_str = ERROR_STR.format(import_lib="afc_lib.unit.ktc",
+                                         trace=traceback.format_exc())
+            raise error(error_str)
         return AfcKtc(config)
 
     if backend == "native":
         return AfcToolchanger(config)
 
     if backend == "atc":
-        # Imported here since AFC_atc subclasses AfcToolchanger from this module
-        try: from extras.AFC_atc import AfcAtc
-        except: raise error(ERROR_STR.format(import_lib="AFC_atc", trace=traceback.format_exc()))
+        # Imported here since AfcAtc subclasses AfcToolchanger from this module
+        try: from afc_lib.unit.atc.atc import AfcAtc
+        except:
+            error_str = ERROR_STR.format(import_lib="afc_lib.unit.atc.atc",
+                                         trace=traceback.format_exc())
+            raise error(error_str)
         return AfcAtc(config)
 
     error_str = (f"[{config.get_name()}] invalid backend '{backend}', "

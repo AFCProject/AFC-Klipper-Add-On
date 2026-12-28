@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from gcode import GCodeDispatch
     from toolhead import ToolHead
     from extras.AFC import afc
-    from extras.AFC_logger import AFC_logger
+    from afc_lib.utils import AFC_logger
 
 class afc_poop:
     def __init__(self, config: ConfigWrapper) -> None:

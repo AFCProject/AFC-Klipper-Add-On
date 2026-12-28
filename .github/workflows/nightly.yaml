@@ -41,6 +41,7 @@ jobs:
         run: |
           .venv/bin/python -m pytest tests/ \
             --cov=extras \
+            --cov=afc_lib \
             --cov-report=term-missing \
             --cov-report=html:coverage-report \
             --cov-report=xml:coverage.xml \

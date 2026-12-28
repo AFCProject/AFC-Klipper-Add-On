@@ -22,8 +22,7 @@ from extras.AFC_OpenAMS import AMSHardwareService
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
-    from extras.AFC_logger import AFC_logger
+    from afc_lib.utils import AFCGcmd, AFC_logger
     from klippy import Printer
     from reactor import SelectReactor as Reactor
 
