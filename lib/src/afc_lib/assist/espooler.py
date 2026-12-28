@@ -23,9 +23,9 @@ try: from afc_lib.assist.motor import AFCassistMotor, PIN_MIN_TIME
 except: raise error(
     ERROR_STR.format(import_lib="afc_lib.assist.motor", trace=traceback.format_exc()))
 
-try: from afc_lib.assist.values import Espooler_values
+try: from afc_lib.assist.espooler_values import Espooler_values
 except: raise error(
-    ERROR_STR.format(import_lib="afc_lib.assist.values", trace=traceback.format_exc()))
+    ERROR_STR.format(import_lib="afc_lib.assist.espooler_values", trace=traceback.format_exc()))
 
 try: from afc_lib.stats.espooler_stats import AFCEspoolerStats, EspoolerDir
 except: raise error(

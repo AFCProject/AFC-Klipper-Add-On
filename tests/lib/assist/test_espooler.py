@@ -13,7 +13,7 @@ Covers:
     move_forwards/move_reverse, assist, break_espooler, enable_timer/
     disable_timer, get_spooler_stats, and all cmd_* gcode macros
   - Module-level import guards around afc_lib.utils.ERROR_STR,
-    afc_lib.assist.motor, afc_lib.assist.values, and
+    afc_lib.assist.motor, afc_lib.assist.espooler_values, and
     afc_lib.stats.espooler_stats
 """
 
@@ -1399,7 +1399,7 @@ def _exec_espooler_with_blocked_dependency(blocked_module_name):
 class TestModuleImportGuard:
     """Covers the four module-level `try/except: raise error(...)` guards
     around afc_lib/assist/espooler.py's imports of afc_lib.utils.ERROR_STR,
-    afc_lib.assist.motor, afc_lib.assist.values, and
+    afc_lib.assist.motor, afc_lib.assist.espooler_values, and
     afc_lib.stats.espooler_stats.
 
     afc_lib/assist/espooler.py imports `error` from `configfile` (unlike
@@ -1424,9 +1424,9 @@ class TestModuleImportGuard:
     def test_afc_assist_values_import_failure_raises_configfile_error(self):
         from configfile import error as KlipperError
         with pytest.raises(KlipperError) as exc_info:
-            _exec_espooler_with_blocked_dependency("afc_lib.assist.values")
+            _exec_espooler_with_blocked_dependency("afc_lib.assist.espooler_values")
         assert str(exc_info.value).startswith(
-            "Error trying to import afc_lib.assist.values, please rerun install-afc.sh script")
+            "Error trying to import afc_lib.assist.espooler_values, please rerun install-afc.sh script")
 
     def test_afc_stats_espooler_stats_import_failure_raises_configfile_error(self):
         from configfile import error as KlipperError
