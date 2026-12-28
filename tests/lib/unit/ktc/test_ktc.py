@@ -1,4 +1,4 @@
-# Unit tests for extras/AFC_ktc.py, restored from the tests of the toolchanger from before
+# Unit tests for afc_lib/unit/ktc/ktc.py, restored from the tests of the toolchanger from before
 # native toolchanging.
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import configparser
 from unittest.mock import MagicMock
 import pytest
 
-from extras.AFC_ktc import AfcKtc
+from afc_lib.unit.ktc import AfcKtc
 from extras.AFC import State
 from extras.AFC_lane import AFCMoveWarning
 from tests.test_AFC_extruder import _make_extruder_obj
@@ -865,11 +865,11 @@ class TestCmdAFCSetToolheadLed:
 # ═════════════════════════════════════════════════════════════════════════
 
 def _exec_afc_ktc_with_blocked_dependency(blocked_module_name):
-    """Execute a throw-away copy of extras/AFC_ktc.py's module-level code
+    """Execute a throw-away copy of afc_lib/unit/ktc/ktc.py's module-level code
     with `blocked_module_name` forced to fail import, to exercise the file's
     top-level ``try: from X import Y / except: raise error(...)`` guards.
 
-    This never touches the real, already-imported ``extras.AFC_ktc``
+    This never touches the real, already-imported ``afc_lib.unit.ktc.ktc``
     module that the rest of this test suite depends on: the copy is loaded
     under a throwaway module name and discarded afterward, whether or not it
     raises. Blocking an import via ``sys.modules[name] = None`` is a standard
@@ -882,8 +882,8 @@ def _exec_afc_ktc_with_blocked_dependency(blocked_module_name):
     producing new, distinct class objects that no longer match what other
     test files already imported and bound references to.
     """
-    import extras.AFC_ktc as real_module
-    fresh_name = "extras.AFC_ktc_import_guard_probe"
+    import afc_lib.unit.ktc.ktc as real_module
+    fresh_name = "afc_lib.unit.ktc.ktc_import_guard_probe"
     original_blocked_module = sys.modules.get(blocked_module_name)
     sys.modules[blocked_module_name] = None
     try:
@@ -903,7 +903,7 @@ def _exec_afc_ktc_with_blocked_dependency(blocked_module_name):
 
 class TestModuleImportGuard:
     """Covers the module-level `try/except: raise error(...)` guards in
-    AFC_ktc.py, one per dependency import."""
+    ktc.py, one per dependency import."""
 
     def test_afc_utils_import_failure_raises_configparser_error(self):
         """The very first guard imports ERROR_STR itself from afc_lib.utils, so
@@ -968,7 +968,7 @@ class TestAfcKtcNativeSwap:
 
     def test_the_other_backends_do(self):
         from extras.AFC_Toolchanger import AfcToolchanger
-        from extras.AFC_atc import AfcAtc
+        from afc_lib.unit.atc.atc import AfcAtc
         assert AfcToolchanger.native_swap is True
         assert AfcAtc.native_swap is True
 

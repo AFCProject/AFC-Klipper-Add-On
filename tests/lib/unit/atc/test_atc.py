@@ -1,4 +1,4 @@
-# Unit tests for extras/AFC_atc.py
+# Unit tests for afc_lib/unit/atc/atc.py
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from extras.AFC_atc import AfcAtc
+from afc_lib.unit.atc.atc import AfcAtc
 from extras.AFC_Toolchanger import AfcToolchanger
 from afc_lib.sensors import VirtualFilamentSensor
 from afc_lib.toolchanger import AFCDockPathCalibration, DETECT_PRESENT
@@ -27,7 +27,7 @@ def _make_atc(values=None, motor=None, buttons=None, sensor=None):
     config.get_printer()._objects["buttons"] = buttons if buttons is not None else MagicMock()
     if sensor is None:
         sensor = MagicMock()
-    with patch("extras.AFC_atc.VirtualFilamentSensor", sensor):
+    with patch("afc_lib.unit.atc.atc.VirtualFilamentSensor", sensor):
         unit = AfcAtc(config)
     if motor is None:
         motor = SimpleNamespace(extruder_stepper=MagicMock())
@@ -107,7 +107,7 @@ class TestAfcAtcInit:
         config.get_printer()._objects["buttons"] = MagicMock()
         config.get_printer()._afc.enable_sensors_in_gui = True
         sensor = MagicMock()
-        with patch("extras.AFC_atc.VirtualFilamentSensor", sensor):
+        with patch("afc_lib.unit.atc.atc.VirtualFilamentSensor", sensor):
             unit = AfcAtc(config)
         assert unit.enable_sensors_in_gui is True
         assert sensor.call_args.kwargs["show_in_gui"] is True

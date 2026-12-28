@@ -22,7 +22,7 @@ from afc_lib.toolchanger.dock_path import (AFCDockPathCalibration, AFCDockPathSe
                                            _capitalize, _on_line, _same_position, _tidy)
 from afc_lib.unit.atc import ATC_DEFAULT_TEMPLATES, ATC_DROPOFF_GCODE, ATC_PICKUP_GCODE
 from tests.conftest import CommandError
-from tests.test_AFC_atc import PIN, _make_atc, _with_stepper
+from tests.lib.unit.atc.test_atc import PIN, _make_atc, _with_stepper
 from tests.lib.unit.atc.test_gcode import _render, _tool
 from tests.test_AFC_Toolchanger import (_build_gcmd, _make_native_tool,
                                         _make_native_toolchanger)

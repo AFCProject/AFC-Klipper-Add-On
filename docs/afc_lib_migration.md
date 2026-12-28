@@ -25,9 +25,10 @@ config section. It also gets real unit test coverage requirements under
 ## What moves and what doesn't
 
 **Stays in `extras/`, unconditionally:** any class a user's config can construct
-directly, i.e. anything with `load_config` or `load_config_prefix`. This includes
-every unit driver (`afcACE`, `afcBoxTurtle`, `afcCFS`, and so on), `AFC.py`
-itself, and every other genuine Klipper extra. These files are never reduced to
+directly, i.e. anything in a file with `load_config` or `load_config_prefix`.
+This includes every unit driver with its own config section (`afcACE`,
+`afcBoxTurtle`, `afcCFS`, and so on), `AFC.py` itself, and every other genuine
+Klipper extra. These files are never reduced to
 thin shims around an `afc_lib` class. Splitting up one of these classes itself,
 if it ever happens, is a separate decision from this migration.
 
@@ -38,6 +39,12 @@ if it ever happens, is a separate decision from this migration.
 - Any helper class, function, or protocol/connection code that a config-bound
   file uses internally but never constructs through `load_config`. The
   config-bound class itself stays in `extras/`; only the code around it moves.
+- A unit class that another file's `load_config_prefix` picks by a config option,
+  when its own file has no `load_config` or `load_config_prefix`. Klipper never looks
+  that file up by name. For example, `AFC_Toolchanger.py` stays in `extras/` and imports
+  `AfcKtc` from `afc_lib/unit/ktc/` or `AfcAtc` from `afc_lib/unit/atc/` based on
+  `backend`. Leave the class out of its package's `__init__.py` when re-exporting it
+  would make an import circular, as with `AfcAtc`.
 
 ## Splitting up a large config-bound file
 

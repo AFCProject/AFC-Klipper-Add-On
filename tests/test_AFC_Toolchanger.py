@@ -275,13 +275,13 @@ class TestAfcToolchangerInit:
 class TestLoadConfigPrefix:
     def test_default_backend_is_klipper_toolchanger(self):
         from extras.AFC_Toolchanger import load_config_prefix
-        from extras.AFC_ktc import AfcKtc
+        from afc_lib.unit.ktc import AfcKtc
         instance = load_config_prefix(_make_config_for_init())
         assert type(instance) is AfcKtc
 
     def test_ktc_backend_regardless_of_case(self):
         from extras.AFC_Toolchanger import load_config_prefix
-        from extras.AFC_ktc import AfcKtc
+        from afc_lib.unit.ktc import AfcKtc
         instance = load_config_prefix(_make_config_for_init(values={"backend": "KTC"}))
         assert type(instance) is AfcKtc
 
@@ -292,7 +292,7 @@ class TestLoadConfigPrefix:
 
     def test_atc_backend_regardless_of_case(self):
         from extras.AFC_Toolchanger import load_config_prefix
-        from extras.AFC_atc import AfcAtc
+        from afc_lib.unit.atc.atc import AfcAtc
         instance = load_config_prefix(_make_config_for_init(values={"backend": "Atc"}))
         assert type(instance) is AfcAtc
 
@@ -305,11 +305,12 @@ class TestLoadConfigPrefix:
         assert str(exc.value) == ("[AFC_Toolchanger my_tc] invalid backend 'bogus', "
                                   "valid options: atc, ktc, native")
 
-    @pytest.mark.parametrize("backend,module", [("atc", "AFC_atc"), ("ktc", "AFC_ktc")])
+    @pytest.mark.parametrize("backend,module", [("atc", "afc_lib.unit.atc.atc"),
+                                                ("ktc", "afc_lib.unit.ktc")])
     def test_import_failure_names_the_module(self, monkeypatch, backend, module):
         from configparser import Error as ConfigError
         from extras.AFC_Toolchanger import load_config_prefix
-        monkeypatch.setitem(sys.modules, f"extras.{module}", None)
+        monkeypatch.setitem(sys.modules, module, None)
         config = _make_config_for_init(values={"backend": backend})
         with pytest.raises(ConfigError) as exc:
             load_config_prefix(config)
@@ -320,7 +321,7 @@ class TestLoadConfigPrefix:
 class TestLoadConfig:
     def test_returns_a_klipper_toolchanger_unit_by_default(self):
         from extras.AFC_Toolchanger import load_config
-        from extras.AFC_ktc import AfcKtc
+        from afc_lib.unit.ktc import AfcKtc
         instance = load_config(_make_config_for_init())
         assert type(instance) is AfcKtc
 

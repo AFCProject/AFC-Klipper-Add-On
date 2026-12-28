@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from extras.AFC_functions import afcFunction
     from extras.AFC_stepper import AFCExtruderStepper
     from extras.AFC_extruder import AFCExtruder
-    from extras.AFC_ktc import AfcKtc
+    from afc_lib.unit.ktc import AfcKtc
     from kinematics.extruder import ExtruderStepper
     from extras.gcode_macro import PrinterGCodeMacro, TemplateWrapper
     from extras.gcode_move import GCodeMove
@@ -1084,18 +1084,24 @@ def load_config_prefix(config: ConfigWrapper) -> afcUnit:
     """
     backend = config.get("backend", "ktc").lower()
     if backend == "ktc":
-        # Imported here so AFC_ktc is only loaded when it is used
-        try: from extras.AFC_ktc import AfcKtc
-        except: raise error(ERROR_STR.format(import_lib="AFC_ktc", trace=traceback.format_exc()))
+        # Imported here so afc_lib.unit.ktc is only loaded when it is used
+        try: from afc_lib.unit.ktc import AfcKtc
+        except:
+            error_str = ERROR_STR.format(import_lib="afc_lib.unit.ktc",
+                                         trace=traceback.format_exc())
+            raise error(error_str)
         return AfcKtc(config)
 
     if backend == "native":
         return AfcToolchanger(config)
 
     if backend == "atc":
-        # Imported here since AFC_atc subclasses AfcToolchanger from this module
-        try: from extras.AFC_atc import AfcAtc
-        except: raise error(ERROR_STR.format(import_lib="AFC_atc", trace=traceback.format_exc()))
+        # Imported here since AfcAtc subclasses AfcToolchanger from this module
+        try: from afc_lib.unit.atc.atc import AfcAtc
+        except:
+            error_str = ERROR_STR.format(import_lib="afc_lib.unit.atc.atc",
+                                         trace=traceback.format_exc())
+            raise error(error_str)
         return AfcAtc(config)
 
     error_str = (f"[{config.get_name()}] invalid backend '{backend}', "
