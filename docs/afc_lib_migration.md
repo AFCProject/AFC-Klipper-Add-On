@@ -66,7 +66,11 @@ long isn't by itself a reason to move code out of `extras/`.
 
 - Code shared across the whole project lives in its own top-level package
   under `afc_lib/` (`afc_lib/stats/`, `afc_lib/assist/`, `afc_lib/prompt/`,
-  `afc_lib/utils/`).
+  `afc_lib/utils/`, `afc_lib/moonraker/`, `afc_lib/sensors/`).
+- `afc_lib/utils/` is itself split into `common.py` (`ERROR_STR`),
+  `types.py` (`AFCGcmd`), `config.py`, `logger.py`, `print_metadata.py`,
+  and `strings.py`. Split any shared package the same way once it stops
+  being one cohesive concern.
 - Code specific to one unit driver lives under `afc_lib/unit/<unit_name>/`,
   nested under the shared `afcUnit` base class rather than as a sibling
   top-level package. For example, `AFC_ACE.py`/`AFC_ACE2.py`'s wire protocol,
@@ -79,6 +83,24 @@ long isn't by itself a reason to move code out of `extras/`.
 - Every package gets an `__init__.py` re-exporting its public names, following
   the pattern already used by `afc_lib/unit/__init__.py`,
   `afc_lib/assist/__init__.py`, and the rest.
+
+## Splitting up an already-moved `afc_lib` module
+
+The same judgment call applies inside `afc_lib` itself: a module can
+outgrow being one file after it's already moved there. This is how the
+old `AFC_utils.py`, moved wholesale into `afc_lib` as one module, ended up
+split into `afc_lib/moonraker/client.py`,
+`afc_lib/sensors/{endstop,runout,switch}.py`, and
+`afc_lib/utils/{common,types,config,logger,print_metadata,strings}.py`.
+
+This is an extraction, not a rename: the original file still exists
+afterward as a smaller file instead of disappearing, so git's rename
+detection won't link it to the new files the way `git mv` would.
+`git log --follow` on a new sibling file only shows the commit that
+created it; the shared pre-split history stays under whichever file
+didn't get renamed away. If that matters for a given split, move the
+file first with `git mv`, then trim it down in a separate
+commit, instead of doing both in one commit.
 
 ## How a single-file move works
 

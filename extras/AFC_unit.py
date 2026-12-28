@@ -20,13 +20,13 @@ if TYPE_CHECKING:
     from extras.AFC_hub import afc_hub
     from extras.AFC_extruder import AFCExtruder
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from configfile import ConfigWrapper
 
-try: from extras.AFC_utils import ERROR_STR, section_in_config, get_led_color
+try: from afc_lib.utils import ERROR_STR, get_led_color, section_in_config
 except:
     trace=traceback.format_exc()
-    err_str = f"Error when trying to import AFC_utils.ERROR_STR\n{trace}"
+    err_str = f"Error when trying to import afc_lib.utils\n{trace}"
     raise config_error(err_str)
 
 try: from extras.AFC_respond import AFCprompt

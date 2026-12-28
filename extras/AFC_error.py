@@ -18,15 +18,16 @@ if TYPE_CHECKING:
     from klippy import Printer
     from configfile import ConfigWrapper
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from extras.AFC import afc
     from extras.AFC_lane import AFCLane
     from extras.pause_resume import PauseResume
     from extras.idle_timeout import IdleTimeout
 
-try: from extras.AFC_utils import ERROR_STR
+try: from afc_lib.utils import ERROR_STR
 except:
-    err_str = f"Error when trying to import AFC_utils.ERROR_STR\n{traceback.format_exc()}"
+    err_str = (f"Error when trying to import afc_lib.utils.ERROR_STR\n"
+               f"{traceback.format_exc()}")
     raise error(err_str)
 
 try: from extras.AFC import State

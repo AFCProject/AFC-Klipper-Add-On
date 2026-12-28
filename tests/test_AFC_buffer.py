@@ -34,7 +34,7 @@ from extras.AFC_buffer import (
     CHECK_RUNOUT_TIMEOUT,
     FPS_ENDSTOP_POLL_TIME,
 )
-from extras.AFC_utils import PollingEndstopWrapper
+from afc_lib.sensors import PollingEndstopWrapper
 from tests.test_AFC_lane import _make_afc_lane
 
 
@@ -3183,7 +3183,7 @@ class TestAFCFPSBufferInit:
         assert buf.integral_extrusion_threshold == 0.02
         assert buf._integral_last_extruder_pos is None
         assert buf.min_event_systime == buf.reactor.NEVER
-        from extras.AFC_utils import VirtualFilamentSensor
+        from afc_lib.sensors import VirtualFilamentSensor
         assert isinstance(buf.fila_adv, VirtualFilamentSensor)
         assert isinstance(buf.fila_trail, VirtualFilamentSensor)
         assert buf._saved_multipliers == {}
@@ -4329,14 +4329,24 @@ def _exec_afc_buffer_with_blocked_dependency(blocked_module_name):
 
 
 class TestModuleImportGuard:
-    """Covers the module-level `try/except: raise error(...)` guard around
-    AFC_buffer.py's import of AFC_utils.add_filament_switch/VirtualFilamentSensor."""
+    """Covers the module-level `try/except: raise error(...)` guards around
+    AFC_buffer.py's imports of afc_lib.sensors and afc_lib.utils.get_led_color."""
+
+    def test_afc_sensors_import_failure_raises_configparser_error(self):
+        with pytest.raises(configparser.Error) as exc_info:
+            _exec_afc_buffer_with_blocked_dependency("afc_lib.sensors")
+        message = str(exc_info.value)
+        assert message.startswith(
+            "Error when trying to import afc_lib.sensors.add_filament_switch")
+        assert "Traceback (most recent call last):" in message
 
     def test_afc_utils_import_failure_raises_configparser_error(self):
         with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_buffer_with_blocked_dependency("extras.AFC_utils")
-        assert str(exc_info.value).startswith(
-            "Error when trying to import AFC_utils.add_filament_switch")
+            _exec_afc_buffer_with_blocked_dependency("afc_lib.utils")
+        message = str(exc_info.value)
+        assert message.startswith(
+            "Error when trying to import afc_lib.utils.get_led_color")
+        assert "Traceback (most recent call last):" in message
 
 
 class TestAFCBufferLedColorValidation:
