@@ -270,19 +270,21 @@ class TestSnapmakerLiteFiles:
             (ctx.klipper_extra_path / name).write_text(f"original {name}")
         return ctx
 
-    def test_each_original_is_copied_to_a_lite_backup_once(
+    def test_each_original_is_moved_to_a_lite_backup_once(
         self, tmp_path: Path
     ) -> None:
         ctx = self.ctx(tmp_path)
         console = RecordingConsole()
         check_and_move_lite_files(ctx, console)
         assert console.messages == [
-            ("OTHER", "Copying AFC.py to AFC.py.lite"),
-            ("OTHER", "Copying AFC_unit.py to AFC.py.lite"),
-            ("OTHER", "Copying AFC_lane.py to AFC.py.lite"),
+            ("OTHER", "Moving AFC.py to AFC.py.lite"),
+            ("OTHER", "Moving AFC_unit.py to AFC.py.lite"),
+            ("OTHER", "Moving AFC_lane.py to AFC.py.lite"),
         ]
         for name in self.NAMES:
             assert (ctx.klipper_extra_path / f"{name}.lite").read_text() == f"original {name}"
+            # Moved, not copied: the original path must not still have a file left behind.
+            assert not (ctx.klipper_extra_path / name).exists()
 
     def test_an_existing_lite_backup_is_never_overwritten(self, tmp_path: Path) -> None:
         ctx = self.ctx(tmp_path)
@@ -291,8 +293,10 @@ class TestSnapmakerLiteFiles:
         console = RecordingConsole()
         check_and_move_lite_files(ctx, console)
         assert (ctx.klipper_extra_path / "AFC.py.lite").read_text() == "the true original"
+        # AFC.py already had a backup, so it's skipped entirely and left in place.
+        assert (ctx.klipper_extra_path / "AFC.py").read_text() == "afc now"
         assert [m[1] for m in console.messages] == [
-            "Copying AFC_unit.py to AFC.py.lite", "Copying AFC_lane.py to AFC.py.lite",
+            "Moving AFC_unit.py to AFC.py.lite", "Moving AFC_lane.py to AFC.py.lite",
         ]
 
     def test_moving_back_restores_each_original_over_the_replacement(
