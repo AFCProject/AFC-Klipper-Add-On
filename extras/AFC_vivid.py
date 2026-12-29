@@ -154,7 +154,9 @@ class AFC_vivid(afcBoxTurtle):
         :param gcmd: command context the led macros are run through, if any
         :return: True if the system test succeeded
         """
-        return super().system_Test( cur_lane, delay, assignTcmd, enable_movement=False, gcmd=gcmd)
+        status = super().system_Test( cur_lane, delay, assignTcmd, enable_movement=False, gcmd=gcmd)
+        self.unselect_lane(gcmd=gcmd)
+        return status
 
     def _get_lane_selector_state(self, lane: AFCLane) -> bool:
         """

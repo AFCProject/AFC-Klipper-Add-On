@@ -458,6 +458,30 @@ class TestVividSystemTest:
                     mock_st.assert_called_once_with(lane, 0.5, True, enable_movement=False,
                                                     gcmd=gcmd)
 
+    def test_unselects_the_lane_after_testing_it(self):
+        """Testing homes through AFCLane.move_to, which selects a lane via select_lane
+        without disabling the selector afterward. Unselect here so the selector doesn't
+        stay engaged on a stale lane once every lane has been tested."""
+        unit = _make_vivid()
+        lane = MagicMock()
+        from extras.AFC_BoxTurtle import afcBoxTurtle
+        from unittest.mock import patch
+        with patch.object(afcBoxTurtle, 'system_Test', return_value="ok"):
+            with patch.object(unit, 'unselect_lane') as mock_unselect:
+                gcmd = MagicMock()
+                unit.system_Test(lane, 0.5, True, True, gcmd=gcmd)
+                mock_unselect.assert_called_once_with(gcmd=gcmd)
+
+    def test_returns_the_result_from_super(self):
+        unit = _make_vivid()
+        lane = MagicMock()
+        from extras.AFC_BoxTurtle import afcBoxTurtle
+        from unittest.mock import patch
+        with patch.object(afcBoxTurtle, 'system_Test', return_value=False):
+            with patch.object(unit, 'unselect_lane'):
+                result = unit.system_Test(lane, 0.5, True, True, gcmd=MagicMock())
+                assert result is False
+
 
 # ── prep_post_load ────────────────────────────────────────────────────────────
 

@@ -5461,7 +5461,8 @@ class TestUnloadSequenceUnitUnloadLane:
         gcmd = MagicMock()
         afc, lane, hub, extruder = self._make()
         lane.unit_obj = MagicMock(
-            spec=["lane_unloading", "move_to_hub", "lane_loaded", "return_to_home"])
+            spec=["lane_unloading", "move_to_hub", "lane_loaded", "return_to_home",
+                 "unselect_lane"])
         afc.tool_cut = False
         afc.form_tip = False
         afc.move_e_pos = MagicMock()
@@ -5489,6 +5490,8 @@ class TestUnloadSequenceUnitUnloadLane:
         lane.unit_obj.lane_loaded.assert_called_once_with(lane, gcmd=gcmd)
         assert lane.status == AFCLaneState.NONE
         assert lane.loaded_to_hub is True
+        lane.unit_obj.return_to_home.assert_called_once_with(gcmd=gcmd)
+        lane.unit_obj.unselect_lane.assert_called_once_with(gcmd=gcmd)
 
 
 # ── unload_sequence: custom_unload_cmd path runs post_unload_macro ─────────────

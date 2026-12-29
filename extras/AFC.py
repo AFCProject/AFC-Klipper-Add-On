@@ -2743,6 +2743,7 @@ class afc:
 
             cur_lane.do_enable(False)
             cur_lane.unit_obj.return_to_home(gcmd=gcmd)
+            cur_lane.unit_obj.unselect_lane(gcmd=gcmd)
 
             cur_lane.espooler.stats.update_database()
 

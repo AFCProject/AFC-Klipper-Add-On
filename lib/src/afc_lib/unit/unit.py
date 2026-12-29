@@ -884,7 +884,13 @@ class afcUnit:
         return False, "", 0.0
 
     def unselect_lane(self, move_distance: float=50, *, gcmd: AFCGcmd):
-        self._print_function_not_defined(self.unselect_lane.__name__)
+        """
+        Placeholder, overridden by units whose lanes share a selector, to disengage it.
+
+        :param move_distance: Distance in millimeters the selector should move to unselect
+        :param gcmd: command context the move is run through
+        """
+        return
 
     def _move_lane(self, lane: AFCLane|AFCExtruderStepper, delay: float, enable_movement: bool=True,
                    *, gcmd: AFCGcmd) -> bool:
