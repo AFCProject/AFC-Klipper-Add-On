@@ -36,9 +36,9 @@ LITE_NAMES = ("AFC.py", "AFC_unit.py", "AFC_lane.py")
 
 def check_and_move_lite_files(ctx: Context, console: Console) -> None:
     """
-    Keep a `.lite` copy of each Snapmaker original before AFC replaces it.
+    Keep a `.lite` backup of each Snapmaker original before AFC replaces it.
 
-    An existing copy is never overwritten. Every message says the file is copied to
+    An existing backup is never overwritten. Every message says the file is moved to
     `AFC.py.lite`, whichever file it is.
 
     :param ctx: installer context
@@ -47,8 +47,9 @@ def check_and_move_lite_files(ctx: Context, console: Console) -> None:
     for name in LITE_NAMES:
         lite = ctx.klipper_extra_path / f"{name}.lite"
         if not lite.is_file():
-            console.print_msg("OTHER", f"Copying {name} to AFC.py.lite")
-            shutil.copy(ctx.klipper_extra_path / name, lite)
+            # Move instead of creating a copy
+            console.print_msg("OTHER", f"Moving {name} to AFC.py.lite")
+            shutil.move(ctx.klipper_extra_path / name, lite)
 
 
 def move_lite_files_back(ctx: Context) -> None:
