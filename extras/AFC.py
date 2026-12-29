@@ -62,7 +62,7 @@ except: raise error(ERROR_STR.format(import_lib="afc_lib.moonraker", trace=trace
 try: from afc_lib.stats import AFCStats
 except: raise error(ERROR_STR.format(import_lib="afc_lib.stats", trace=traceback.format_exc()))
 
-AFC_VERSION="1.3.8"
+AFC_VERSION="1.3.9"
 
 # Class for holding different states so its clear what all valid states are
 class State(str, Enum):

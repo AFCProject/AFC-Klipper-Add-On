@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [12-26-2026]
+### Updated
+- Moved code/files to new afc_lib structure
+
+### Fixed
+- Issue where ViViD or other lanes with selectors motors would still stay active after running PREP and after a lane was unloaded.
+
+## [12-26-2026]
 ### Fixed
 - Issue when user manually paused then did a lane change with T(n) command and then AFC would restore pos. Added check to make sure printer is not paused before trying to restore position during a lane change.
 
