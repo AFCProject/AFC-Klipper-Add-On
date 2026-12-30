@@ -3859,6 +3859,51 @@ class TestRestorePos:
         assert obj.last_gcode_position == saved
 
 
+# move_z_pos
+
+class TestMoveZPos:
+    def _afc(self, transform=None):
+        obj = _make_afc_for_restore_pos()
+        del obj.move_z_pos
+        obj.gcode_move.move_transform = transform
+        obj.resume_z_speed = 30
+        return obj
+
+    def _assert_moved(self, obj, z):
+        obj.gcode_move.move_with_transform.assert_called_once_with(
+            [10.0, 20.0, pytest.approx(z), 100.0], 30)
+        assert obj.gcode_move.last_position[2] == pytest.approx(z)
+        obj.function.log_toolhead_pos.assert_called_once_with("move_z_pos(lift): ")
+
+    def test_position_in_range_is_unchanged(self):
+        obj = self._afc(_tool_transform(z=1.5))
+        assert obj.move_z_pos(50.0, "lift") == 50.0
+        self._assert_moved(obj, 50.0)
+        obj.toolhead.wait_moves.assert_not_called()
+
+    def test_stays_1mm_below_the_maximum_without_a_tool(self):
+        obj = self._afc()
+        assert obj.move_z_pos(400.0, "lift") == 309.0
+        self._assert_moved(obj, 309.0)
+
+    def test_small_tool_offset_does_not_lower_the_lift(self):
+        obj = self._afc(_tool_transform(z=0.5))
+        assert obj.move_z_pos(400.0, "lift") == 309.0
+        self._assert_moved(obj, 309.0)
+
+    def test_tool_offset_above_1mm_lowers_the_lift(self):
+        obj = self._afc(_tool_transform(z=1.5))
+        # 310 - 0.001 - 1.5
+        assert obj.move_z_pos(313.2, "lift") == pytest.approx(308.499)
+        self._assert_moved(obj, 308.499)
+
+    def test_wait_moves(self):
+        obj = self._afc()
+        obj.move_z_pos(50.0, "lift", wait_moves=True)
+        self._assert_moved(obj, 50.0)
+        obj.toolhead.wait_moves.assert_called_once_with()
+
+
 # _limited_restore_position
 
 class TestLimitedRestorePosition:

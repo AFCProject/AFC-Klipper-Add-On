@@ -489,6 +489,17 @@ class AfcToolchanger(afcUnit):
                        offsets[2] + tool.gcode_z_offset]
         return offsets
 
+    def _g92_offsets(self) -> List[float]:
+        """
+        Distance from a gcode position to the toolhead position that is left when no tool is
+        mounted and `SET_GCODE_OFFSET` is cleared, which is the origin set by `G92`.
+
+        :return List[float]: X, Y and Z offset
+        """
+        status = self.gcode_move.get_status()
+        return [status['position'][i] - status['gcode_position'][i] - status['homing_origin'][i]
+                for i in range(3)]
+
     def _limit_position(self, position: Dict[str, float],
                         offsets: List[float]) -> Dict[str, float]:
         """
@@ -824,7 +835,7 @@ class AfcToolchanger(afcUnit):
             'pickup_tool': new_tool.name if new_tool is not None else None,
             'start_position': start,
             'restore_position': self._limit_position({axis: start[axis] for axis in restore_axes},
-                                                     [0.0, 0.0, 0.0]),
+                                                     self._g92_offsets()),
         }
         state_saved = False
         self.swapping = True

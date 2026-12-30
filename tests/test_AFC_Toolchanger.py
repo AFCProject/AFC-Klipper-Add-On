@@ -2354,6 +2354,30 @@ class TestNativeSwapRestorePosition:
         assert context["start_position"]["Y"] == pytest.approx(350.46)
         assert tool.restore_gcode.render.call_args.args[0]["restore_position"] == expected
 
+    def _swap_with_status(self, position, gcode_position, origin):
+        """Runs a swap with the toolhead limits of `_make_toolchanger` and returns the
+        `restore_position` of the pickup template."""
+        tool = _make_native_toolchanger()
+        status = {"position": position, "gcode_position": gcode_position, "homing_origin": origin}
+        tool.gcode_move.get_status.return_value = status
+        new = _make_native_tool(tool, "e1", "extruder1", 1)
+        assert tool._native_swap(_make_lane_for(new), _build_gcmd(), "XYZ") is True
+        return new.pickup_gcode.render.call_args.args[0]["restore_position"]
+
+    def test_g92_origin_does_not_limit_a_position_in_range(self):
+        """G92 made the gcode positions 200 higher than the toolhead positions, and moves of the
+        templates still use that origin."""
+        restore = self._swap_with_status([175.0, 180.0, 150.0, 0.0], [375.0, 380.0, 350.0, 0.0],
+                                         [0.0, 0.0, 0.0, 0.0])
+        assert restore == {"X": 375.0, "Y": 380.0, "Z": 350.0}
+
+    def test_gcode_offset_is_not_counted_as_a_g92_origin(self):
+        """SET_GCODE_OFFSET is cleared before the templates run, only the G92 part of -200 stays.
+        The toolhead maximum of 350 is at 550 then."""
+        restore = self._swap_with_status([349.9, 180.0, 150.0, 0.0], [549.4, 380.0, 350.0, 0.0],
+                                         [0.5, 0.0, 0.0, 0.0])
+        assert restore == pytest.approx({"X": 549.9, "Y": 380.0, "Z": 350.0})
+
 
 class TestToolSwapRestoreAxes:
     def _axes_passed(self, **kwargs):
@@ -3174,6 +3198,17 @@ class TestGcodeOffsets:
         tool.transform.tool = MagicMock(gcode_x_offset=0.25, gcode_y_offset=-0.5,
                                         gcode_z_offset=0.125)
         assert tool._gcode_offsets() == [1.25, 1.5, 3.125]
+
+
+class TestG92Offsets:
+    def test_leaves_out_the_homing_origin_and_the_mounted_tool(self):
+        tool = _make_restore_toolchanger()
+        tool.transform.tool = MagicMock(gcode_x_offset=0.25, gcode_y_offset=-0.5,
+                                        gcode_z_offset=0.125)
+        tool.gcode_move.get_status.return_value = {
+            "position": [11.0, 22.0, 33.0, 0.0], "gcode_position": [10.0, 20.0, 30.0, 0.0],
+            "homing_origin": [0.5, 0.25, -1.0, 0.0]}
+        assert tool._g92_offsets() == [0.5, 1.75, 4.0]
 
 
 class TestLimitPosition:

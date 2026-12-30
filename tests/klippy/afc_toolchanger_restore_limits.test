@@ -39,3 +39,10 @@ ASSERT TEST="{ printer.toolhead.position.x == 50 }"
 ASSERT TEST="{ (printer.toolhead.position.y - 199.999) | abs < 0.0001 }"
 ASSERT TEST="{ printer.toolhead.position.z == 10 }"
 ASSERT TEST="{ printer.AFC.position_saved == False }"
+
+# G92 makes gcode X225 the toolhead X175, which is in range and must not be limited
+AFC_SELECT_TOOL TOOL=extruder
+G1 X175 Y100 Z10 F6000
+G92 X225
+AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=X
+ASSERT TEST="{ printer.toolhead.position.x == 175 }"
