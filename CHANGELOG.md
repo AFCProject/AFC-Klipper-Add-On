@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12-30-2026]
+### Fixed
+- Tool changes started at the edge of an axis, such as right after homing, failing with `Move out of range` when the new tool's gcode offsets put the starting position past the axis limit. The restored position is now limited to the axis range.
+
 ## [12-26-2026]
 ### Fixed
 - Issue when user manually paused then did a lane change with T(n) command and then AFC would restore pos. Added check to make sure printer is not paused before trying to restore position during a lane change.

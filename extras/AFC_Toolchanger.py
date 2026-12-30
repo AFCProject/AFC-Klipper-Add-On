@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from extras.gcode_macro import PrinterGCodeMacro, TemplateWrapper
     from extras.gcode_move import GCodeMove
 
-try: from afc_lib.utils import ERROR_STR
+try: from afc_lib.utils import ERROR_STR, limit_to_axis_range
 except: raise error("Error when trying to import afc_lib.utils.ERROR_STR\n{trace}".format(
                     trace=traceback.format_exc()))
 
@@ -451,7 +451,8 @@ class AfcToolchanger(afcUnit):
         """
         Runs `restore_gcode` to move back to the position saved before the tool changed. Nothing
         is run when no axis is set. The position is in gcode coordinates, so the offsets of the
-        tool that is now mounted apply to it.
+        tool that is now mounted apply to it. It is limited to the axis range, those offsets can
+        put a position out of range that the previous tool could reach.
 
         :param axes: Axes to restore, as returned by `_restore_axes`
         :param position: Position by axis name, only the axes in `axes`
@@ -460,6 +461,7 @@ class AfcToolchanger(afcUnit):
         """
         if not axes:
             return
+        position = self._limit_position(position, self._gcode_offsets())
         z_hop = self.afc.z_hop
         if "Z" in axes:
             z_hop = self._limit_z_hop(position["Z"])
@@ -471,18 +473,49 @@ class AfcToolchanger(afcUnit):
                    'z_hop': z_hop}
         self.afc.run_script(self.restore_gcode.render(context), gcmd=gcmd)
 
+    def _gcode_offsets(self) -> List[float]:
+        """
+        Distance from a gcode position to the toolhead position. Only the offsets of a mounted
+        tool count, a docked one no longer applies to moves.
+
+        :return List[float]: X, Y and Z offset
+        """
+        status = self.gcode_move.get_status()
+        offsets = [status['position'][i] - status['gcode_position'][i] for i in range(3)]
+        tool = self.transform.tool
+        if tool is not None:
+            offsets = [offsets[0] + tool.gcode_x_offset,
+                       offsets[1] + tool.gcode_y_offset,
+                       offsets[2] + tool.gcode_z_offset]
+        return offsets
+
+    def _limit_position(self, position: Dict[str, float],
+                        offsets: List[float]) -> Dict[str, float]:
+        """
+        Limits a position so the toolhead stays inside the axis range, and logs each limited axis.
+
+        :param position: Position by axis name
+        :param offsets: X, Y and Z distance from the position to the toolhead position
+        :return Dict[str, float]: Position by axis name, with the same axes
+        """
+        status = self.afc.toolhead.get_status(0)
+        limited: Dict[str, float] = {}
+        for name, value in position.items():
+            axis = RESTORE_AXES.index(name)
+            limited[name] = limit_to_axis_range(value, offsets[axis], axis, status)
+            if limited[name] != value:
+                self.logger.info(f"{self.name}: restoring {name} to {limited[name]:.3f} instead "
+                                 f"of {value:.3f}, which is out of range")
+        return limited
+
     def _limit_z_hop(self, z: float) -> float:
         """
-        `z_hop` of `[AFC]`, reduced so the lift stays below the Z axis maximum. Only the offset
-        of a mounted tool counts, a docked one no longer applies to moves.
+        `z_hop` of `[AFC]`, reduced so the lift stays below the Z axis maximum.
 
         :param z: Gcode Z position that is lifted from
         :return float: Lift distance, never negative
         """
-        status = self.gcode_move.get_status()
-        offset = status['position'][2] - status['gcode_position'][2]
-        if self.transform.tool is not None:
-            offset += self.transform.tool.gcode_z_offset
+        offset = self._gcode_offsets()[2]
         max_z = self.afc.toolhead.get_status(0)['axis_maximum'][2]
         z_hop: float = max(0.0, min(self.afc.z_hop, max_z - 1 - z - offset))
         return z_hop
@@ -790,7 +823,8 @@ class AfcToolchanger(afcUnit):
             'dropoff_tool': old_tool.name if old_tool is not None else None,
             'pickup_tool': new_tool.name if new_tool is not None else None,
             'start_position': start,
-            'restore_position': {axis: start[axis] for axis in restore_axes},
+            'restore_position': self._limit_position({axis: start[axis] for axis in restore_axes},
+                                                     [0.0, 0.0, 0.0]),
         }
         state_saved = False
         self.swapping = True

@@ -1,0 +1,41 @@
+# AFC_Toolchanger restore moves at the edge of an axis
+#
+# Changes tools with the toolhead at the Y maximum of 200. The Y offset of extruder1 is 0.5, so
+# the starting position would be out of range for it.
+#
+# Prerequisites:
+#   - test/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_toolchanger_restore_limits.cfg
+
+PREP
+AFC_CLEAR_MESSAGE
+G28
+
+AFC_SELECT_TOOL TOOL=extruder
+G1 X50 Y200 Z10 F6000
+AFC_SELECT_TOOL TOOL=extruder1
+ASSERT TEST="{ printer['AFC_Toolchanger Tools'].tool == 'extruder1' }"
+ASSERT TEST="{ printer.toolhead.extruder == 'extruder1' }"
+ASSERT TEST="{ printer.toolhead.position.x == 50 }"
+ASSERT TEST="{ (printer.toolhead.position.y - 199.999) | abs < 0.0001 }"
+ASSERT TEST="{ printer.toolhead.position.z == 10 }"
+
+# Without the offset the toolhead goes to the gcode position, which is below the minimum of 0
+G1 Y-0.5 F6000
+ASSERT TEST="{ printer.toolhead.position.y == 0 }"
+AFC_UNSELECT_TOOL
+ASSERT TEST="{ (printer.toolhead.position.y - 0.001) | abs < 0.0001 }"
+
+# AFC moves back to its own saved position on a resume, here with another tool than at the pause
+AFC_SELECT_TOOL TOOL=extruder
+G1 X50 Y200 Z10 F6000
+PAUSE
+AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=
+RESUME
+ASSERT TEST="{ printer.toolhead.position.x == 50 }"
+ASSERT TEST="{ (printer.toolhead.position.y - 199.999) | abs < 0.0001 }"
+ASSERT TEST="{ printer.toolhead.position.z == 10 }"
+ASSERT TEST="{ printer.AFC.position_saved == False }"

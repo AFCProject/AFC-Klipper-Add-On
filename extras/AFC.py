@@ -42,7 +42,8 @@ try: from extras.AFC_lane import (
 )
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
 
-try: from afc_lib.utils import AFC_logger, AFC_PrintFileMetaData, get_led_color
+try: from afc_lib.utils import (AFC_logger, AFC_PrintFileMetaData, get_led_color,
+                                limit_to_axis_range, mounted_tool_offsets)
 except: raise error(ERROR_STR.format(import_lib="afc_lib.utils", trace=traceback.format_exc()))
 
 try:
@@ -172,6 +173,7 @@ class afc:
         self.last_gcode_position = [0.0, 0.0, 0.0, 0.0]
         self.last_toolhead_position = [0.0, 0.0, 0.0, 0.0]
         self.homing_position = [0.0, 0.0, 0.0, 0.0]
+        self.saved_correction = [0.0, 0.0, 0.0]
         self.speed              = 25.
         self.speed_factor       = 1./60.
         self.absolute_coord     = True
@@ -1317,6 +1319,11 @@ class afc:
                 self.base_position          = list(self.gcode_move.base_position)
                 self.last_gcode_position    = list(self.gcode_move.last_position)
                 self.homing_position        = list(self.gcode_move.homing_position)
+                # What bed mesh and similar transforms add at this position, without tool offsets
+                tool_offsets = mounted_tool_offsets(self.gcode_move.move_transform)
+                self.saved_correction       = [
+                    self.last_toolhead_position[i] - self.last_gcode_position[i] - tool_offsets[i]
+                    for i in range(3)]
                 self.speed                  = self.gcode_move.speed
                 self.speed_factor           = self.gcode_move.speed_factor
                 self.absolute_coord         = self.gcode_move.absolute_coord
@@ -1346,10 +1353,31 @@ class afc:
                 f"in toolchange: {self.in_toolchange}, POS: "
             )
 
+    def _limited_restore_position(self) -> List[float]:
+        """
+        Saved gcode position, limited to the axis range for the tool that is now mounted. Its
+        offsets can differ from those of the tool the position was saved with.
+
+        :return List[float]: X, Y and Z position, as saved when the tool did not change
+        """
+        tool_offsets = mounted_tool_offsets(self.gcode_move.move_transform)
+        toolhead_status = self.toolhead.get_status(0)
+        restore_position: List[float] = []
+        for i, axis in enumerate("XYZ"):
+            saved = self.last_gcode_position[i]
+            limited = limit_to_axis_range(saved, self.saved_correction[i] + tool_offsets[i], i,
+                                          toolhead_status, self.last_toolhead_position[i])
+            if limited != saved:
+                self.logger.info(f"Restoring {axis} to {limited:.3f} instead of {saved:.3f}, "
+                                 "which is out of range for the mounted tool")
+            restore_position.append(limited)
+        return restore_position
+
     def restore_pos(self, move_z_first=True):
         """
         restore_pos function restores the previous saved position, speed and coord type. The resume uses
         the z_hop value to lift, move to previous x,y coords, then lower to saved z position.
+        The position is limited to the axis range when the tool changed since it was saved.
 
         :param move_z_first: Enable to move z before moving x,y
         """
@@ -1378,12 +1406,14 @@ class afc:
         self.current_state = State.RESTORING_POS
         newpos = self.gcode_move.last_position
 
+        restore_position = self._limited_restore_position()
+
         # Move toolhead to previous z location with z-hop added
         if move_z_first:
-            newpos[2] = self.move_z_pos(self.last_gcode_position[2] + self.z_hop, "restore_pos")
+            newpos[2] = self.move_z_pos(restore_position[2] + self.z_hop, "restore_pos")
 
         # Move to previous x,y location
-        newpos[:2] = self.last_gcode_position[:2]
+        newpos[:2] = restore_position[:2]
         self.gcode_move.move_with_transform(newpos, self._get_resume_speed() )
         self.function.log_toolhead_pos("Resume prev xy: ")
 
@@ -1401,7 +1431,7 @@ class afc:
         # Restore the relative E position
         e_diff = self.gcode_move.last_position[3] - self.last_gcode_position[3]
         self.gcode_move.base_position[3] += e_diff
-        self.gcode_move.last_position[:3] = self.last_gcode_position[:3]
+        self.gcode_move.last_position[:3] = restore_position
 
         # Return to previous xyz
         self.gcode_move.move_with_transform(self.gcode_move.last_position,
