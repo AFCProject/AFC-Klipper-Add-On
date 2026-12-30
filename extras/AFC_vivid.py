@@ -15,15 +15,15 @@ from typing import TYPE_CHECKING, Optional
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from extras.AFC_lane import AFCLane, AFCMoveWarning
     from extras.AFC_stepper import AFCExtruderStepper
     from extras.stepper_enable import PrinterStepperEnable
 
-try: from extras.AFC_utils import ERROR_STR
+try: from afc_lib.utils import ERROR_STR
 except:
     trace=traceback.format_exc()
-    err_str = f"Error when trying to import AFC_utils.ERROR_STR\n{trace}"
+    err_str = f"Error when trying to import afc_lib.utils.ERROR_STR\n{trace}"
     raise config_error(err_str)
 
 try: from extras.AFC_BoxTurtle import afcBoxTurtle
@@ -154,7 +154,9 @@ class AFC_vivid(afcBoxTurtle):
         :param gcmd: command context the led macros are run through, if any
         :return: True if the system test succeeded
         """
-        return super().system_Test( cur_lane, delay, assignTcmd, enable_movement=False, gcmd=gcmd)
+        status = super().system_Test( cur_lane, delay, assignTcmd, enable_movement=False, gcmd=gcmd)
+        self.unselect_lane(gcmd=gcmd)
+        return status
 
     def _get_lane_selector_state(self, lane: AFCLane) -> bool:
         """
@@ -306,13 +308,14 @@ class AFC_vivid(afcBoxTurtle):
     def unselect_lane(self, move_distance: float=50, *, gcmd: AFCGcmd) -> None:
         """
         Move the selector by a configurable distance to free filament in a lane, e.g. when
-        ejecting filament.
+        ejecting filament, then disable the selector motor.
 
         :param move_distance: Distance in millimeters to move the selector. Defaults to 50 mm.
         :param gcmd: command context the move is run through
         """
         self.selector_stepper_obj.move(move_distance, self.selector_homing_speed,
                                        self.selector_homing_accel, False, gcmd=gcmd)
+        self.selector_stepper_obj.do_enable(False)
 
     def eject_lane(self, lane: AFCLane, gcmd: AFCGcmd) -> None:
         """
@@ -338,7 +341,6 @@ class AFC_vivid(afcBoxTurtle):
                      endstop=lane.prep_endstop_name,
                      assist_active=AssistActive.NO, use_homing=True, gcmd=gcmd)
         self.unselect_lane(gcmd=gcmd)
-        self.selector_stepper_obj.do_enable(False)
         self.drive_stepper_obj.do_enable(False)
 
     def move_to_hub(self, lane: AFCLane, dist: float,

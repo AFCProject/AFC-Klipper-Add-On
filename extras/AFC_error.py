@@ -18,15 +18,16 @@ if TYPE_CHECKING:
     from klippy import Printer
     from configfile import ConfigWrapper
     from gcode import GCodeCommand
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
     from extras.AFC import afc
     from extras.AFC_lane import AFCLane
     from extras.pause_resume import PauseResume
     from extras.idle_timeout import IdleTimeout
 
-try: from extras.AFC_utils import ERROR_STR
+try: from afc_lib.utils import ERROR_STR
 except:
-    err_str = f"Error when trying to import AFC_utils.ERROR_STR\n{traceback.format_exc()}"
+    err_str = (f"Error when trying to import afc_lib.utils.ERROR_STR\n"
+               f"{traceback.format_exc()}")
     raise error(err_str)
 
 try: from extras.AFC import State
@@ -261,9 +262,10 @@ class afcError:
         """
         self.logger.debug("Resetting failures")
         self.set_error_state(False)
-        self.pause              = False
-        self.afc.position_saved = False
-        self.afc.in_toolchange  = False
+        self.pause                        = False
+        self.afc.position_saved           = False
+        self.afc.position_saved_for_pause = False
+        self.afc.in_toolchange            = False
 
     cmd_AFC_RESUME_help = "Clear error state and restores position before resuming the print"
     def cmd_AFC_RESUME(self, gcmd: GCodeCommand) -> None:
@@ -351,6 +353,9 @@ class afcError:
             self.afc.save_pos()
             # Need to pause as soon as possible to stop more gcode from executing, this needs to be done before movement in Z
             self.pause_resume.send_pause_command()
+            # Only tag it as this pause's if save_pos() actually saved it, e.g. not when
+            # unhomed, so an unrelated later snapshot is never mistaken for this pause's.
+            self.afc.position_saved_for_pause = self.afc.position_saved
             # Verify that printer is in absolute mode
             self.afc.function.check_absolute_mode("AFC_PAUSE")
             move_z_pos = self.afc.last_gcode_position[2] + self.afc.z_hop

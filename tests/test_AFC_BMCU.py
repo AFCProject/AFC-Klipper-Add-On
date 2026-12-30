@@ -48,7 +48,7 @@ from extras.AFC_BMCU import (
 )
 from extras.AFC_hub import afc_hub
 from extras.AFC_lane import AFCLane, AFCLaneState
-from extras.AFC_unit import afcUnit
+from afc_lib.unit import afcUnit
 from tests.bmcu_helpers import (
     ack_payload, BmcuCompletion, BmcuLogger, BmcuReactor, BmcuWire, calibration_payload,
     connection_of, default_runtime_payload, error_payload, FakeBuffer, FakeExtruder, FakeGcmd,
@@ -190,8 +190,8 @@ def _exec_afc_bmcu_with_blocked_dependency(blocked_module_name: str) -> None:
 class TestModuleImportGuards:
     def test_afc_utils_import_failure_raises_configparser_error(self) -> None:
         with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_bmcu_with_blocked_dependency("extras.AFC_utils")
-        assert str(exc_info.value).startswith("Error when trying to import AFC_utils.ERROR_STR")
+            _exec_afc_bmcu_with_blocked_dependency("afc_lib.utils")
+        assert str(exc_info.value).startswith("Error when trying to import afc_lib.utils.ERROR_STR")
 
     def test_afc_lane_import_failure_raises_configparser_error(self) -> None:
         with pytest.raises(configparser.Error) as exc_info:
@@ -201,15 +201,15 @@ class TestModuleImportGuards:
 
     def test_afc_unit_import_failure_raises_configparser_error(self) -> None:
         with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_bmcu_with_blocked_dependency("extras.AFC_unit")
+            _exec_afc_bmcu_with_blocked_dependency("afc_lib.unit")
         assert str(exc_info.value).startswith(
-            "Error trying to import AFC_unit, please rerun install-afc.sh")
+            "Error trying to import afc_lib.unit, please rerun install-afc.sh")
 
     def test_afc_respond_import_failure_raises_configparser_error(self) -> None:
         with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_bmcu_with_blocked_dependency("extras.AFC_respond")
+            _exec_afc_bmcu_with_blocked_dependency("afc_lib.prompt")
         assert str(exc_info.value).startswith(
-            "Error trying to import AFC_respond, please rerun install-afc.sh")
+            "Error trying to import afc_lib.prompt, please rerun install-afc.sh")
 
     def test_unblocked_copy_loads(self) -> None:
         # The probe itself works: with an unrelated module blocked the copy loads cleanly.
@@ -1967,7 +1967,7 @@ class TestAfcBMCUHooksAsAfcCallsThem:
                                       "calibrate_bowden"])
     def test_the_hook_takes_what_the_base_unit_takes(self, hook: str) -> None:
         import inspect
-        from extras.AFC_unit import afcUnit
+        from afc_lib.unit import afcUnit
         base = getattr(afcUnit, hook, None)
         if base is None:
             pytest.skip(f"afcUnit has no {hook}")

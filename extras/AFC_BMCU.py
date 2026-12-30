@@ -36,11 +36,11 @@ if TYPE_CHECKING:
     from reactor import SelectReactor as Reactor
     from extras.AFC_extruder import AFCExtruder
     from extras.AFC_lane import AFCLane
-    from extras.AFC_utils import AFCGcmd
+    from afc_lib.utils import AFCGcmd
 
-try: from extras.AFC_utils import ERROR_STR
+try: from afc_lib.utils import ERROR_STR
 except:
-    error_str = f"Error when trying to import AFC_utils.ERROR_STR\n{traceback.format_exc()}"
+    error_str = f"Error when trying to import afc_lib.utils.ERROR_STR\n{traceback.format_exc()}"
     raise error(error_str)
 
 try: from extras.AFC_lane import AFCLaneState
@@ -48,14 +48,14 @@ except:
     error_str = ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc())
     raise error(error_str)
 
-try: from extras.AFC_unit import afcUnit
+try: from afc_lib.unit import afcUnit
 except:
-    error_str = ERROR_STR.format(import_lib="AFC_unit", trace=traceback.format_exc())
+    error_str = ERROR_STR.format(import_lib="afc_lib.unit", trace=traceback.format_exc())
     raise error(error_str)
 
-try: from extras.AFC_respond import AFCprompt
+try: from afc_lib.prompt import AFCprompt
 except:
-    error_str = ERROR_STR.format(import_lib="AFC_respond", trace=traceback.format_exc())
+    error_str = ERROR_STR.format(import_lib="afc_lib.prompt", trace=traceback.format_exc())
     raise error(error_str)
 
 # BMCU-Klipper protocol v1

@@ -905,19 +905,19 @@ class TestModuleImportGuard:
     AFC_Toolchanger.py, one per dependency import."""
 
     def test_afc_utils_import_failure_raises_configparser_error(self):
-        """The very first guard imports ERROR_STR itself from AFC_utils, so
+        """The very first guard imports ERROR_STR itself from afc_lib.utils, so
         it can't use ERROR_STR.format(...) in its own except clause."""
         with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_toolchanger_with_blocked_dependency("extras.AFC_utils")
+            _exec_afc_toolchanger_with_blocked_dependency("afc_lib.utils")
         assert str(exc_info.value).startswith(
-            "Error when trying to import AFC_utils.ERROR_STR"
+            "Error when trying to import afc_lib.utils.ERROR_STR"
         )
 
     def test_afc_unit_import_failure_raises_configparser_error(self):
         with pytest.raises(configparser.Error) as exc_info:
-            _exec_afc_toolchanger_with_blocked_dependency("extras.AFC_unit")
+            _exec_afc_toolchanger_with_blocked_dependency("afc_lib.unit")
         assert str(exc_info.value).startswith(
-            "Error trying to import AFC_unit, please rerun install-afc.sh"
+            "Error trying to import afc_lib.unit, please rerun install-afc.sh"
         )
 
     def test_afc_import_failure_raises_configparser_error(self):

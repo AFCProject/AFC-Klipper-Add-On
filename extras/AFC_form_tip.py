@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from configfile import ConfigWrapper
     from gcode import GCodeCommand, GCodeDispatch
     from extras.AFC import afc
-    from extras.AFC_logger import AFC_logger
+    from afc_lib.utils import AFC_logger
     from extras.heaters import PrinterHeaters
 
 class afc_tip_form:
