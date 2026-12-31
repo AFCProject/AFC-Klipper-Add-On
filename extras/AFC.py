@@ -1248,25 +1248,45 @@ class afc:
         """
         return self.resume_z_speed if self.resume_z_speed > 0 else self.speed
 
-    def move_z_pos(self, z_amount: float, string: str="", wait_moves: bool=False) -> float:
+    def limit_z_height(self, z_pos: float) -> float:
         """
-        Common function helper to move z, also does a check for max z so toolhead does not exceed max height
+        Limits a gcode z position so the toolhead does not exceed max height.
 
-        :param z_amount: amount to add to the base position
+        :param z_pos: Gcode z position to move to
+        :return float: Z position, at most 1mm below the z maximum. Lower when the mounted tool's
+            z offset and the bed mesh add more than 1mm
+        """
+        toolhead_status = self.toolhead.get_status(0)
+        # What the move transforms add at the current position: the mounted tool's z offset and
+        # the bed mesh. A tool swap resets the last position, so this is the new tool's offset.
+        z_offset = self.toolhead.get_position()[2] - self.gcode_move.last_position[2]
+        bed_mesh = self.printer.lookup_object("bed_mesh", None)
+        mesh = bed_mesh.get_mesh() if bed_mesh is not None else None
+        if mesh is not None:
+            # The highest mesh point, so an XY move at the limited height stays in range too
+            tool_z_offset = mounted_tool_offsets(self.gcode_move.move_transform)[2]
+            z_offset = max(z_offset, tool_z_offset + mesh.get_z_range()[1])
+        max_z: float = toolhead_status['axis_maximum'][2]
+        return min(max_z - 1, limit_to_axis_range(z_pos, z_offset, 2, toolhead_status))
+
+    def move_z_pos(self, z_amount: float, string: str="", wait_moves: bool=False,
+                   lowest_z: Optional[float]=None) -> float:
+        """
+        Common function helper to lift z, also does a check for max z so toolhead does not exceed
+        max height. Only lowers the toolhead when `lowest_z` allows it, even when the max z check
+        limits the lift.
+
+        :param z_amount: Gcode z position to lift to
         :param string: String to write to log, this can be used
         :param wait_moves: Set to True to wait on toolhead moves to finish before moving on
+        :param lowest_z: Lowest gcode z position to move to, None for the current height
 
         :return newpos: Position list with updated z position
         """
-        toolhead_status = self.toolhead.get_status(0)
-        max_z = toolhead_status['axis_maximum'][2]
         newpos = self.gcode_move.last_position
-
-        # Determine z movement, get the min value to not exceed max z movement. A mounted tool
-        # with a z offset above 1mm needs a lower limit.
-        tool_z_offset = mounted_tool_offsets(self.gcode_move.move_transform)[2]
-        newpos[2] = min(max_z - 1,
-                        limit_to_axis_range(z_amount, tool_z_offset, 2, toolhead_status))
+        if lowest_z is None:
+            lowest_z = newpos[2]
+        newpos[2] = max(lowest_z, self.limit_z_height(z_amount))
 
         self.gcode_move.move_with_transform(newpos, self._get_resume_speedz())
 
@@ -1412,9 +1432,12 @@ class afc:
 
         restore_position = self._limited_restore_position()
 
-        # Move toolhead to previous z location with z-hop added
-        if move_z_first:
-            newpos[2] = self.move_z_pos(restore_position[2] + self.z_hop, "restore_pos")
+        # Move toolhead to previous z location with z-hop added. Without move_z_first z only
+        # moves when the toolhead is too high to travel back in range
+        travel_z = restore_position[2] + self.z_hop if move_z_first else newpos[2]
+        if (move_z_first
+            or self.limit_z_height(travel_z) < travel_z):
+            newpos[2] = self.move_z_pos(travel_z, "restore_pos", lowest_z=restore_position[2])
 
         # Move to previous x,y location
         newpos[:2] = restore_position[:2]
@@ -2394,10 +2417,9 @@ class afc:
         self.function.check_absolute_mode("TOOL_UNLOAD")
 
         # Perform Z-hop to avoid collisions during unloading.
-        pos = self.gcode_move.last_position
-        pos[2] += self.z_hop
         # toolhead wait is needed here as it will cause TTC for some if wait does not occur
-        self.move_z_pos(pos[2], "Tool_Unload quick pull", wait_moves=True)
+        self.move_z_pos(self.gcode_move.last_position[2] + self.z_hop, "Tool_Unload quick pull",
+                        wait_moves=True)
 
         # Default to true
         unload_toolhead = True

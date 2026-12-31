@@ -14,6 +14,15 @@ AFC_CLEAR_MESSAGE
 G28
 
 AFC_SELECT_TOOL TOOL=extruder
+
+# Already above the highest lift of 199, so pausing and resuming must not lower Z
+G1 X50 Y50 Z199.5 F6000
+PAUSE
+ASSERT TEST="{ (printer.toolhead.position.z - 199.5) | abs < 0.0001 }"
+RESUME
+ASSERT TEST="{ (printer.toolhead.position.z - 199.5) | abs < 0.0001 }"
+
+# The full lift would be out of range for the second tool
 G1 X50 Y50 Z198.2 F6000
 PAUSE
 AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=

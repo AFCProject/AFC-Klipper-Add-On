@@ -2769,7 +2769,8 @@ class TestNativeSwap:
         assert tool._native_swap(lane, _build_gcmd(), "XYZ") is False
 
         assert scripts == ["SAVE_GCODE_STATE NAME=_afc_toolchange"]
-        tool.gcode_move.reset_last_position.assert_not_called()
+        # No state to restore, the last position is still reset to the mounted tool's offsets
+        tool.gcode_move.reset_last_position.assert_called_once_with()
 
     def test_fan_is_transferred_before_pickup_and_activation(self):
         tool, old, new, lane = self._setup()
@@ -2842,8 +2843,19 @@ class TestRecoverFromSwapError:
     def test_unsaved_state_is_not_restored(self):
         tool = _make_native_toolchanger()
         tool._recover_from_swap_error(False, _build_gcmd())
-        tool.gcode_move.reset_last_position.assert_not_called()
         tool.afc.gcode.run_script_from_command.assert_not_called()
+
+    @pytest.mark.parametrize("state_saved", [True, False])
+    def test_last_position_matches_the_mounted_tool(self, state_saved):
+        """The tool's offsets change, so the last position is reset once, saved state or not.
+        AFC's z lift limit measures the offsets from it."""
+        tool = _make_native_toolchanger()
+        ext = _make_native_tool(tool)
+        tool.detected_tool = ext
+        tool.has_detection = True
+        tool._set_transform_tool = MagicMock()
+        tool._recover_from_swap_error(state_saved, _build_gcmd())
+        tool._set_transform_tool.assert_called_once_with(ext)
 
     def test_without_detection_no_tool_is_active(self):
         tool = _make_native_toolchanger()
