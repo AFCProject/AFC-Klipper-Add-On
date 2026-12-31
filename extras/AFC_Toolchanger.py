@@ -891,9 +891,9 @@ class AfcToolchanger(afcUnit):
         :param gcmd: command context the state restore is run through
         """
         self._set_active_tool(self.detected_tool if self.has_detection else None)
-        self.transform.tool = self.active_tool
+        # Resets the last position too, so it matches the offsets of the tool that is mounted now
+        self._set_transform_tool(self.active_tool)
         if state_saved:
-            self.gcode_move.reset_last_position()
             self.afc.run_script("RESTORE_GCODE_STATE NAME=_afc_toolchange MOVE=0", gcmd=gcmd)
         self.afc.save_vars()
 

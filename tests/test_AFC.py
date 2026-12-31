@@ -3861,29 +3861,45 @@ class TestRestorePos:
 
 # limit_z_height
 
+def _with_z_offset(obj, z_offset):
+    """The toolhead sits z_offset above the gcode position, as the mounted tool's offset and the
+    bed mesh put it. Follows the gcode position while a test changes it."""
+    obj.toolhead.get_position.side_effect = lambda: [
+        10.0, 20.0, obj.gcode_move.last_position[2] + z_offset, 100.0]
+    return obj
+
+
 class TestLimitZHeight:
-    @pytest.mark.parametrize("tool_z, z_pos, expected", [
-        (None, 50.0, 50.0),
-        (None, 400.0, 309.0),       # 310 - 1
+    @pytest.mark.parametrize("z_offset, z_pos, expected", [
+        (0.0, 50.0, 50.0),
+        (0.0, 400.0, 309.0),        # 310 - 1
         (0.5, 400.0, 309.0),
         (1.5, 50.0, 50.0),
         (1.5, 400.0, 308.499),      # 310 - 0.001 - 1.5
+        (1.9, 400.0, 308.099),      # tool +1.5 and mesh +0.4: 310 - 0.001 - 1.9
+        (0.9, 400.0, 309.0),        # tool +1.5 and mesh -0.6: the 1mm margin applies
     ])
-    def test_limits_to_the_z_maximum(self, tool_z, z_pos, expected):
-        obj = _make_afc_for_restore_pos()
-        if tool_z is not None:
-            obj.gcode_move.move_transform = _tool_transform(z=tool_z)
+    def test_limits_to_the_z_maximum(self, z_offset, z_pos, expected):
+        obj = _with_z_offset(_make_afc_for_restore_pos(), z_offset)
         assert obj.limit_z_height(z_pos) == pytest.approx(expected)
         obj.gcode_move.move_with_transform.assert_not_called()
+
+    def test_offset_is_measured_from_the_toolhead(self):
+        """Tool offsets and bed mesh both count, without reading the move transforms."""
+        obj = _make_afc_for_restore_pos()
+        obj.gcode_move.move_transform = _tool_transform(z=1.5)
+        obj.gcode_move.last_position[2] = 308.0
+        obj.toolhead.get_position.return_value = [10.0, 20.0, 309.9, 100.0]
+        # 310 - 0.001 - (309.9 - 308.0)
+        assert obj.limit_z_height(400.0) == pytest.approx(308.099)
 
 
 # move_z_pos
 
 class TestMoveZPos:
-    def _afc(self, transform=None):
-        obj = _make_afc_for_restore_pos()
+    def _afc(self, z_offset=0.0):
+        obj = _with_z_offset(_make_afc_for_restore_pos(), z_offset)
         del obj.move_z_pos
-        obj.gcode_move.move_transform = transform
         obj.resume_z_speed = 30
         return obj
 
@@ -3894,7 +3910,7 @@ class TestMoveZPos:
         obj.function.log_toolhead_pos.assert_called_once_with("move_z_pos(lift): ")
 
     def test_position_in_range_is_unchanged(self):
-        obj = self._afc(_tool_transform(z=1.5))
+        obj = self._afc(1.5)
         assert obj.move_z_pos(50.0, "lift") == 50.0
         self._assert_moved(obj, 50.0)
         obj.toolhead.wait_moves.assert_not_called()
@@ -3905,15 +3921,24 @@ class TestMoveZPos:
         self._assert_moved(obj, 309.0)
 
     def test_small_tool_offset_does_not_lower_the_lift(self):
-        obj = self._afc(_tool_transform(z=0.5))
+        obj = self._afc(0.5)
         assert obj.move_z_pos(400.0, "lift") == 309.0
         self._assert_moved(obj, 309.0)
 
     def test_tool_offset_above_1mm_lowers_the_lift(self):
-        obj = self._afc(_tool_transform(z=1.5))
+        obj = self._afc(1.5)
         # 310 - 0.001 - 1.5
         assert obj.move_z_pos(313.2, "lift") == pytest.approx(308.499)
         self._assert_moved(obj, 308.499)
+
+    def test_positive_mesh_keeps_the_lift_in_range(self):
+        """Tool +1.5 and mesh +0.4 near the top. Limiting with the tool offset alone would put
+        the toolhead at 310.399, past the 310 maximum."""
+        obj = self._afc(1.9)
+        obj.gcode_move.last_position[2] = 308.0
+        assert obj.move_z_pos(308.4, "lift") == pytest.approx(308.099)
+        self._assert_moved(obj, 308.099)
+        assert 308.099 + 1.9 <= 310.0
 
     def test_wait_moves(self):
         obj = self._afc()
@@ -3922,13 +3947,12 @@ class TestMoveZPos:
         obj.toolhead.wait_moves.assert_called_once_with()
 
     def test_limited_lift_never_lowers_the_toolhead(self):
-        """With a negative mesh near the top, the limit for a tool offset above 1mm can be
-        below the current height. The toolhead then stays where it is."""
-        obj = self._afc(_tool_transform(z=1.5))
-        obj.gcode_move.last_position[2] = 308.8
-        # Limited to 310 - 0.001 - 1.5 = 308.499, below the current 308.8
-        assert obj.move_z_pos(308.8 + 0.4, "lift") == pytest.approx(308.8)
-        self._assert_moved(obj, 308.8)
+        """At the z maximum the limit is below the current height, so the toolhead stays."""
+        obj = self._afc(1.0)
+        obj.gcode_move.last_position[2] = 309.0
+        # Toolhead at 310, limited to 310 - 0.001 - 1.0 = 308.999, below the current 309.0
+        assert obj.move_z_pos(309.0 + 0.4, "lift") == pytest.approx(309.0)
+        self._assert_moved(obj, 309.0)
 
     def test_lift_target_below_the_toolhead_keeps_the_height(self):
         """A target below the current height is not limited, and still does not lower Z."""

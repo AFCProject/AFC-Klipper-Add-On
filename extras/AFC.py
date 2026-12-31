@@ -1253,13 +1253,15 @@ class afc:
         Limits a gcode z position so the toolhead does not exceed max height.
 
         :param z_pos: Gcode z position to move to
-        :return float: Z position, at most 1mm below the z maximum. Lower when the mounted tool
-            has a z offset above 1mm
+        :return float: Z position, at most 1mm below the z maximum. Lower when the mounted tool's
+            z offset and the bed mesh at the current position add more than 1mm
         """
         toolhead_status = self.toolhead.get_status(0)
-        tool_z_offset = mounted_tool_offsets(self.gcode_move.move_transform)[2]
+        # What the move transforms add at the current position: the mounted tool's z offset and
+        # the bed mesh. A tool swap resets the last position, so this is the new tool's offset.
+        z_offset = self.toolhead.get_position()[2] - self.gcode_move.last_position[2]
         max_z: float = toolhead_status['axis_maximum'][2]
-        return min(max_z - 1, limit_to_axis_range(z_pos, tool_z_offset, 2, toolhead_status))
+        return min(max_z - 1, limit_to_axis_range(z_pos, z_offset, 2, toolhead_status))
 
     def move_z_pos(self, z_amount: float, string: str="", wait_moves: bool=False) -> float:
         """
