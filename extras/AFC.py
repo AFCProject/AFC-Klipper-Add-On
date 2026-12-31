@@ -1263,16 +1263,17 @@ class afc:
 
     def move_z_pos(self, z_amount: float, string: str="", wait_moves: bool=False) -> float:
         """
-        Common function helper to move z, also does a check for max z so toolhead does not exceed max height
+        Common function helper to lift z, also does a check for max z so toolhead does not exceed
+        max height. Never lowers the toolhead, even when the max z check limits the lift.
 
-        :param z_amount: amount to add to the base position
+        :param z_amount: Gcode z position to lift to
         :param string: String to write to log, this can be used
         :param wait_moves: Set to True to wait on toolhead moves to finish before moving on
 
         :return newpos: Position list with updated z position
         """
         newpos = self.gcode_move.last_position
-        newpos[2] = self.limit_z_height(z_amount)
+        newpos[2] = max(newpos[2], self.limit_z_height(z_amount))
 
         self.gcode_move.move_with_transform(newpos, self._get_resume_speedz())
 
@@ -2400,10 +2401,9 @@ class afc:
         self.function.check_absolute_mode("TOOL_UNLOAD")
 
         # Perform Z-hop to avoid collisions during unloading.
-        pos = self.gcode_move.last_position
-        pos[2] += self.z_hop
         # toolhead wait is needed here as it will cause TTC for some if wait does not occur
-        self.move_z_pos(pos[2], "Tool_Unload quick pull", wait_moves=True)
+        self.move_z_pos(self.gcode_move.last_position[2] + self.z_hop, "Tool_Unload quick pull",
+                        wait_moves=True)
 
         # Default to true
         unload_toolhead = True

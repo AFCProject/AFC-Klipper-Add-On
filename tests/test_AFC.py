@@ -3921,6 +3921,21 @@ class TestMoveZPos:
         self._assert_moved(obj, 50.0)
         obj.toolhead.wait_moves.assert_called_once_with()
 
+    def test_limited_lift_never_lowers_the_toolhead(self):
+        """With a negative mesh near the top, the limit for a tool offset above 1mm can be
+        below the current height. The toolhead then stays where it is."""
+        obj = self._afc(_tool_transform(z=1.5))
+        obj.gcode_move.last_position[2] = 308.8
+        # Limited to 310 - 0.001 - 1.5 = 308.499, below the current 308.8
+        assert obj.move_z_pos(308.8 + 0.4, "lift") == pytest.approx(308.8)
+        self._assert_moved(obj, 308.8)
+
+    def test_lift_target_below_the_toolhead_keeps_the_height(self):
+        """A target below the current height is not limited, and still does not lower Z."""
+        obj = self._afc()
+        assert obj.move_z_pos(3.0, "lift") == 5.0
+        self._assert_moved(obj, 5.0)
+
 
 # _limited_restore_position
 
@@ -6209,6 +6224,23 @@ class TestToolUnloadDisplayStatusLifecycle:
         assert afc.TOOL_UNLOAD(lane, force_unload=True, restore_temp=False, gcmd=gcmd)
 
         afc.restore_toolhead_temp.assert_not_called()
+
+    def test_z_hop_is_passed_without_changing_the_gcode_position(self) -> None:
+        """move_z_pos compares the lift with the current height, so TOOL_UNLOAD must not raise
+        gcode_move.last_position itself before the call."""
+        gcmd = MagicMock()
+        afc, lane, events = self._make()
+        afc.gcode_move.last_position = [10.0, 20.0, 3.0, 0.0]
+        z_at_call = []
+        afc.move_z_pos.side_effect = (
+            lambda *args, **kwargs: z_at_call.append(afc.gcode_move.last_position[2]))
+        afc.unload_sequence = MagicMock(return_value=True)
+
+        assert afc.TOOL_UNLOAD(lane, force_unload=True, gcmd=gcmd)
+
+        afc.move_z_pos.assert_called_once_with(3.0 + 5, "Tool_Unload quick pull",
+                                               wait_moves=True)
+        assert z_at_call == [3.0]
 
 
 class TestToolUnload_CurLaneNoneAfterToolSwap:
