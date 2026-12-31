@@ -3644,6 +3644,14 @@ class TestSavePos:
 
 # restore_pos
 
+def _with_z_offset(obj, z_offset):
+    """The toolhead sits z_offset above the gcode position, as the mounted tool's offset and the
+    bed mesh put it. Follows the gcode position while a test changes it."""
+    obj.toolhead.get_position.side_effect = lambda: [
+        10.0, 20.0, obj.gcode_move.last_position[2] + z_offset, 100.0]
+    return obj
+
+
 def _make_afc_for_restore_pos():
     """Build an afc instance wired up for restore_pos tests, with the "saved"
     position attributes (as save_pos would have populated them) at full precision."""
@@ -3672,7 +3680,7 @@ def _make_afc_for_restore_pos():
     obj.position_saved = True
     obj.current_state = State.IDLE
     obj.move_z_pos = MagicMock(return_value=3.34)
-    return obj
+    return _with_z_offset(obj, 0.0)
 
 
 class TestRestorePos:
@@ -3732,7 +3740,8 @@ class TestRestorePos:
         obj.restore_pos(move_z_first=True)
 
         obj.move_z_pos.assert_called_once_with(
-            obj.last_gcode_position[2] + obj.z_hop, "restore_pos"
+            obj.last_gcode_position[2] + obj.z_hop, "restore_pos",
+            lowest_z=obj.last_gcode_position[2]
         )
         assert obj.gcode_move.last_position[2] == 2.94
 
@@ -3853,21 +3862,26 @@ class TestRestorePos:
 
         moves = self._moves(obj, move_z_first=True)
 
-        obj.move_z_pos.assert_called_once_with(3.0 + 0.4, "restore_pos")
+        obj.move_z_pos.assert_called_once_with(3.0 + 0.4, "restore_pos", lowest_z=3.0)
         assert moves == [[1.0, 2.0, 3.34], [1.0, 2.0, 3.0]]
         assert obj.gcode_move.last_position[:3] == [1.0, 2.0, 3.0]
         assert obj.last_gcode_position == saved
 
+    def test_too_high_to_travel_comes_down_without_move_z_first(self):
+        obj = _make_afc_for_restore_pos()
+        obj.gcode_move.last_position[2] = 308.6
+        obj._limited_restore_position = MagicMock(return_value=[1.0, 2.0, 3.0])
+        obj.limit_z_height = MagicMock(return_value=308.4)
+        obj.move_z_pos.return_value = 308.4
+
+        moves = self._moves(obj, move_z_first=False)
+
+        obj.move_z_pos.assert_called_once_with(308.6, "restore_pos", lowest_z=3.0)
+        assert moves == [[1.0, 2.0, 308.4], [1.0, 2.0, 3.0]]
+        assert obj.gcode_move.last_position[:3] == [1.0, 2.0, 3.0]
+
 
 # limit_z_height
-
-def _with_z_offset(obj, z_offset):
-    """The toolhead sits z_offset above the gcode position, as the mounted tool's offset and the
-    bed mesh put it. Follows the gcode position while a test changes it."""
-    obj.toolhead.get_position.side_effect = lambda: [
-        10.0, 20.0, obj.gcode_move.last_position[2] + z_offset, 100.0]
-    return obj
-
 
 class TestLimitZHeight:
     @pytest.mark.parametrize("z_offset, z_pos, expected", [
@@ -3889,9 +3903,25 @@ class TestLimitZHeight:
         obj = _make_afc_for_restore_pos()
         obj.gcode_move.move_transform = _tool_transform(z=1.5)
         obj.gcode_move.last_position[2] = 308.0
+        obj.toolhead.get_position.side_effect = None
         obj.toolhead.get_position.return_value = [10.0, 20.0, 309.9, 100.0]
         # 310 - 0.001 - (309.9 - 308.0)
         assert obj.limit_z_height(400.0) == pytest.approx(308.099)
+
+    @pytest.mark.parametrize("z_offset, mesh_range, expected", [
+        (1.35, (-0.15, 0.3), 308.199),  # mesh is highest elsewhere: 310 - 0.001 - (1.5 + 0.3)
+        (1.8, (-0.15, 0.1), 308.199),   # more is added here than the mesh does at most
+        (1.35, None, 308.649),          # no mesh loaded: 310 - 0.001 - 1.35
+    ])
+    def test_highest_mesh_point_counts(self, z_offset, mesh_range, expected):
+        obj = _with_z_offset(_make_afc_for_restore_pos(), z_offset)
+        obj.gcode_move.move_transform = _tool_transform(z=1.5)
+        mesh = None
+        if mesh_range is not None:
+            mesh = MagicMock()
+            mesh.get_z_range.return_value = mesh_range
+        obj.printer._objects["bed_mesh"] = MagicMock(get_mesh=MagicMock(return_value=mesh))
+        assert obj.limit_z_height(400.0) == pytest.approx(expected)
 
 
 # move_z_pos
@@ -3959,6 +3989,17 @@ class TestMoveZPos:
         obj = self._afc()
         assert obj.move_z_pos(3.0, "lift") == 5.0
         self._assert_moved(obj, 5.0)
+
+    def test_lowest_z_allows_lowering(self):
+        obj = self._afc()
+        assert obj.move_z_pos(3.0, "lift", lowest_z=2.0) == 3.0
+        self._assert_moved(obj, 3.0)
+
+    def test_limited_height_stays_above_lowest_z(self):
+        obj = self._afc(1.5)
+        # Limited to 310 - 0.001 - 1.5 = 308.499, below lowest_z
+        assert obj.move_z_pos(309.0, "lift", lowest_z=308.6) == 308.6
+        self._assert_moved(obj, 308.6)
 
 
 # _limited_restore_position
