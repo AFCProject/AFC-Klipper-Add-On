@@ -1248,6 +1248,19 @@ class afc:
         """
         return self.resume_z_speed if self.resume_z_speed > 0 else self.speed
 
+    def limit_z_height(self, z_pos: float) -> float:
+        """
+        Limits a gcode z position so the toolhead does not exceed max height.
+
+        :param z_pos: Gcode z position to move to
+        :return float: Z position, at most 1mm below the z maximum. Lower when the mounted tool
+            has a z offset above 1mm
+        """
+        toolhead_status = self.toolhead.get_status(0)
+        tool_z_offset = mounted_tool_offsets(self.gcode_move.move_transform)[2]
+        max_z: float = toolhead_status['axis_maximum'][2]
+        return min(max_z - 1, limit_to_axis_range(z_pos, tool_z_offset, 2, toolhead_status))
+
     def move_z_pos(self, z_amount: float, string: str="", wait_moves: bool=False) -> float:
         """
         Common function helper to move z, also does a check for max z so toolhead does not exceed max height
@@ -1258,15 +1271,8 @@ class afc:
 
         :return newpos: Position list with updated z position
         """
-        toolhead_status = self.toolhead.get_status(0)
-        max_z = toolhead_status['axis_maximum'][2]
         newpos = self.gcode_move.last_position
-
-        # Determine z movement, get the min value to not exceed max z movement. A mounted tool
-        # with a z offset above 1mm needs a lower limit.
-        tool_z_offset = mounted_tool_offsets(self.gcode_move.move_transform)[2]
-        newpos[2] = min(max_z - 1,
-                        limit_to_axis_range(z_amount, tool_z_offset, 2, toolhead_status))
+        newpos[2] = self.limit_z_height(z_amount)
 
         self.gcode_move.move_with_transform(newpos, self._get_resume_speedz())
 

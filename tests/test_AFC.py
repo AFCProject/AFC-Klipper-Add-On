@@ -3859,6 +3859,24 @@ class TestRestorePos:
         assert obj.last_gcode_position == saved
 
 
+# limit_z_height
+
+class TestLimitZHeight:
+    @pytest.mark.parametrize("tool_z, z_pos, expected", [
+        (None, 50.0, 50.0),
+        (None, 400.0, 309.0),       # 310 - 1
+        (0.5, 400.0, 309.0),
+        (1.5, 50.0, 50.0),
+        (1.5, 400.0, 308.499),      # 310 - 0.001 - 1.5
+    ])
+    def test_limits_to_the_z_maximum(self, tool_z, z_pos, expected):
+        obj = _make_afc_for_restore_pos()
+        if tool_z is not None:
+            obj.gcode_move.move_transform = _tool_transform(z=tool_z)
+        assert obj.limit_z_height(z_pos) == pytest.approx(expected)
+        obj.gcode_move.move_with_transform.assert_not_called()
+
+
 # move_z_pos
 
 class TestMoveZPos:
