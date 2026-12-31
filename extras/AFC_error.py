@@ -297,7 +297,8 @@ class afcError:
         # Verify that printer is in absolute mode
         self.afc.function.check_absolute_mode("AFC_RESUME")
 
-        move_z_pos = self.afc.last_gcode_position[2] + self.afc.z_hop
+        # Limited before the check below, so the lift never lowers the toolhead near max z
+        move_z_pos = self.afc.limit_z_height(self.afc.last_gcode_position[2] + self.afc.z_hop)
         # Check if current position is below saved gcode position, if its lower first raise z above last saved
         #   position so that toolhead does not crash into part
         if (self.afc.function.is_homed(for_move=True)
@@ -358,7 +359,8 @@ class afcError:
             self.afc.position_saved_for_pause = self.afc.position_saved
             # Verify that printer is in absolute mode
             self.afc.function.check_absolute_mode("AFC_PAUSE")
-            move_z_pos = self.afc.last_gcode_position[2] + self.afc.z_hop
+            # Limited before the check below, so the lift never lowers the toolhead near max z
+            move_z_pos = self.afc.limit_z_height(self.afc.last_gcode_position[2] + self.afc.z_hop)
             # Check to see if current position is less than saved position plus z-hop
             if (self.afc.function.is_homed(for_move=True)
                 and self.afc.gcode_move.last_position[2] <= move_z_pos):

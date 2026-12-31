@@ -1,0 +1,73 @@
+# AFC restores the saved position with a bed mesh loaded
+#
+# Prerequisites:
+#   - test/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_restore_bed_mesh.cfg
+
+PREP
+AFC_CLEAR_MESSAGE
+G28
+BED_MESH_PROFILE LOAD=default
+
+# AFC_RESUME restores the exact Z of a first layer
+# The Z minimum is 0 and the mesh lowers Z where the toolhead waits during the pause. That must
+# not change the height of the saved position.
+G1 X100 Y100 Z0.1 F6000
+PAUSE
+G1 X10 Y10 F6000
+RESUME
+ASSERT TEST="{ printer.toolhead.position.x == 100 }"
+ASSERT TEST="{ printer.toolhead.position.y == 100 }"
+ASSERT TEST="{ (printer.toolhead.position.z - 0.1) | abs < 0.0001 }"
+ASSERT TEST="{ printer.AFC.position_saved == False }"
+
+# The mesh is now higher at the saved position than where the toolhead is parked
+BED_MESH_PROFILE LOAD=max_z
+
+# AFC_RESUME stays in range when saved near the Z maximum
+G1 X100 Y100 Z198.2 F6000
+PAUSE
+G1 X10 Y10 F6000
+RESUME
+ASSERT TEST="{ printer.toolhead.position.x == 100 }"
+ASSERT TEST="{ printer.toolhead.position.y == 100 }"
+ASSERT TEST="{ (printer.toolhead.position.z - 199.7) | abs < 0.0001 }"
+ASSERT TEST="{ printer.AFC.position_saved == False }"
+
+# AFC_RESUME stays in range when parked near the Z maximum
+G1 X100 Y100 Z50 F6000
+PAUSE
+G1 X10 Y10 F6000
+G1 Z198.6 F6000
+RESUME
+ASSERT TEST="{ printer.toolhead.position.x == 100 }"
+ASSERT TEST="{ printer.toolhead.position.y == 100 }"
+ASSERT TEST="{ (printer.toolhead.position.z - 51.5) | abs < 0.0001 }"
+ASSERT TEST="{ printer.AFC.position_saved == False }"
+
+# restore_pos stays in range when saved near the Z maximum
+# SIMULATE_CALLBACK passes a time as the first argument, so restore_pos lifts first as it does
+# after a tool change.
+G1 X100 Y100 Z198.2 F6000
+PAUSE
+G1 X10 Y10 F6000
+SIMULATE_CALLBACK OBJECT=AFC METHOD=restore_pos
+ASSERT TEST="{ printer.toolhead.position.x == 100 }"
+ASSERT TEST="{ printer.toolhead.position.y == 100 }"
+ASSERT TEST="{ (printer.toolhead.position.z - 199.7) | abs < 0.0001 }"
+ASSERT TEST="{ printer.AFC.position_saved == False }"
+CLEAR_PAUSE
+
+# restore_pos stays in range when parked near the Z maximum
+G1 X100 Y100 Z50 F6000
+PAUSE
+G1 X10 Y10 F6000
+G1 Z198.6 F6000
+SIMULATE_CALLBACK OBJECT=AFC METHOD=restore_pos
+ASSERT TEST="{ printer.toolhead.position.x == 100 }"
+ASSERT TEST="{ printer.toolhead.position.y == 100 }"
+ASSERT TEST="{ (printer.toolhead.position.z - 51.5) | abs < 0.0001 }"
+ASSERT TEST="{ printer.AFC.position_saved == False }"

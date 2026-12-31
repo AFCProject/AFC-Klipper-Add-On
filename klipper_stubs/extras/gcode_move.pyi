@@ -15,6 +15,7 @@ class GCodeMove:
     speed: float
     speed_factor: float
     extrude_factor: float
+    move_transform: Any
     move_with_transform: Callable[..., None] # Not setting as optional since this will be set during ready phase
     def get_status(self, eventtime: Optional[float] = None) -> Dict[str, Any]: ...
     def reset_last_position(self) -> None: ...

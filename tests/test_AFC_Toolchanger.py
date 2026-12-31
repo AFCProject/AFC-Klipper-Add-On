@@ -36,7 +36,8 @@ def _make_toolchanger(values=None):
     tool = AfcToolchanger(config)
     # Real numbers for the position restore that select and unselect run
     tool.afc.z_hop = 0.0
-    tool.afc.toolhead.get_status.return_value = {"axis_maximum": [350.0, 350.0, 300.0, 0.0]}
+    tool.afc.toolhead.get_status.return_value = {"axis_minimum": [-5.0, -5.0, -2.0, 0.0],
+                                                 "axis_maximum": [350.0, 350.0, 300.0, 0.0]}
     tool.gcode_move.get_status.return_value = {"gcode_position": [0.0, 0.0, 0.0, 0.0],
                                                "position": [0.0, 0.0, 0.0, 0.0],
                                                "homing_origin": [0.0, 0.0, 0.0, 0.0]}
@@ -2340,6 +2341,43 @@ class TestNativeSwapRestorePosition:
         restore_context = tool.restore_gcode.render.call_args.args[0]
         assert restore_context["restore_position"] == {"Z": pytest.approx(5.2)}
 
+    def test_position_out_of_range_for_the_new_tool_is_limited(self):
+        """The pickup template and the restore move both get the limited position, the
+        `start_position` stays as it was."""
+        tool = _make_native_toolchanger(position=(10.0, 350.53, 5.0, 0.0),
+                                        origin=(0.0, 0.0, 0.0, 0.0))
+        new = _make_native_tool(tool, "e1", "extruder1", 1, offsets=(0.02, -0.07, 0.0))
+        assert tool._native_swap(_make_lane_for(new), _build_gcmd(), "XY") is True
+        expected = {"X": pytest.approx(10.02), "Y": pytest.approx(349.999)}
+        context = new.pickup_gcode.render.call_args.args[0]
+        assert context["restore_position"] == expected
+        assert context["start_position"]["Y"] == pytest.approx(350.46)
+        assert tool.restore_gcode.render.call_args.args[0]["restore_position"] == expected
+
+    def _swap_with_status(self, position, gcode_position, origin):
+        """Runs a swap with the toolhead limits of `_make_toolchanger` and returns the
+        `restore_position` of the pickup template."""
+        tool = _make_native_toolchanger()
+        status = {"position": position, "gcode_position": gcode_position, "homing_origin": origin}
+        tool.gcode_move.get_status.return_value = status
+        new = _make_native_tool(tool, "e1", "extruder1", 1)
+        assert tool._native_swap(_make_lane_for(new), _build_gcmd(), "XYZ") is True
+        return new.pickup_gcode.render.call_args.args[0]["restore_position"]
+
+    def test_g92_origin_does_not_limit_a_position_in_range(self):
+        """G92 made the gcode positions 200 higher than the toolhead positions, and moves of the
+        templates still use that origin."""
+        restore = self._swap_with_status([175.0, 180.0, 150.0, 0.0], [375.0, 380.0, 350.0, 0.0],
+                                         [0.0, 0.0, 0.0, 0.0])
+        assert restore == {"X": 375.0, "Y": 380.0, "Z": 350.0}
+
+    def test_gcode_offset_is_not_counted_as_a_g92_origin(self):
+        """SET_GCODE_OFFSET is cleared before the templates run, only the G92 part of -200 stays.
+        The toolhead maximum of 350 is at 550 then."""
+        restore = self._swap_with_status([349.9, 180.0, 150.0, 0.0], [549.4, 380.0, 350.0, 0.0],
+                                         [0.5, 0.0, 0.0, 0.0])
+        assert restore == pytest.approx({"X": 549.9, "Y": 380.0, "Z": 350.0})
+
 
 class TestToolSwapRestoreAxes:
     def _axes_passed(self, **kwargs):
@@ -2731,7 +2769,8 @@ class TestNativeSwap:
         assert tool._native_swap(lane, _build_gcmd(), "XYZ") is False
 
         assert scripts == ["SAVE_GCODE_STATE NAME=_afc_toolchange"]
-        tool.gcode_move.reset_last_position.assert_not_called()
+        # No state to restore, the last position is still reset to the mounted tool's offsets
+        tool.gcode_move.reset_last_position.assert_called_once_with()
 
     def test_fan_is_transferred_before_pickup_and_activation(self):
         tool, old, new, lane = self._setup()
@@ -2804,8 +2843,19 @@ class TestRecoverFromSwapError:
     def test_unsaved_state_is_not_restored(self):
         tool = _make_native_toolchanger()
         tool._recover_from_swap_error(False, _build_gcmd())
-        tool.gcode_move.reset_last_position.assert_not_called()
         tool.afc.gcode.run_script_from_command.assert_not_called()
+
+    @pytest.mark.parametrize("state_saved", [True, False])
+    def test_last_position_matches_the_mounted_tool(self, state_saved):
+        """The tool's offsets change, so the last position is reset once, saved state or not.
+        AFC's z lift limit measures the offsets from it."""
+        tool = _make_native_toolchanger()
+        ext = _make_native_tool(tool)
+        tool.detected_tool = ext
+        tool.has_detection = True
+        tool._set_transform_tool = MagicMock()
+        tool._recover_from_swap_error(state_saved, _build_gcmd())
+        tool._set_transform_tool.assert_called_once_with(ext)
 
     def test_without_detection_no_tool_is_active(self):
         tool = _make_native_toolchanger()
@@ -3021,7 +3071,8 @@ def _make_restore_toolchanger(position=(10.0, 20.5, 3.0, 0.0), z_hop=0.5, base_z
                               max_z=300.0):
     tool = _make_toolchanger()
     tool.gcode_move.get_status.return_value = _restore_status(position, base_z)
-    tool.afc.toolhead.get_status = MagicMock(return_value={"axis_maximum": [350, 350, max_z, 0]})
+    tool.afc.toolhead.get_status = MagicMock(return_value={"axis_minimum": [-5, -5, -2, 0],
+                                                           "axis_maximum": [350, 350, max_z, 0]})
     tool.afc.z_hop = z_hop
     tool.afc.run_script = MagicMock()
     tool.gcode_macro.create_template_context = MagicMock(return_value={"printer": "ctx"})
@@ -3118,6 +3169,92 @@ class TestRestorePosition:
         tool._restore_position("Z", {"Z": 3.0}, None, _build_gcmd())
         assert tool.restore_gcode.render.call_args.args[0]["tool"] is None
 
+    def test_position_out_of_range_after_an_unselect_is_limited(self):
+        """The toolhead was at the Y maximum with a tool offset of -0.53. Without a tool the same
+        gcode position is past the maximum."""
+        tool = _make_restore_toolchanger()
+        docked = MagicMock(gcode_x_offset=-0.3, gcode_y_offset=-0.53, gcode_z_offset=0.0)
+        start = {"X": 100.0, "Y": 350.53}
+        tool._restore_position("XY", start, docked, _build_gcmd())
+        assert tool.restore_gcode.render.call_args.args[0]["restore_position"] == {
+            "X": 100.0, "Y": pytest.approx(349.999)}
+        assert start == {"X": 100.0, "Y": 350.53}
+
+    def test_offsets_of_the_mounted_tool_count(self):
+        tool = _make_restore_toolchanger()
+        tool.transform.tool = MagicMock(gcode_x_offset=0.0, gcode_y_offset=0.5,
+                                        gcode_z_offset=0.0)
+        tool._restore_position("Y", {"Y": 350.0}, None, _build_gcmd())
+        assert tool.restore_gcode.render.call_args.args[0]["restore_position"] == {
+            "Y": pytest.approx(349.499)}
+
+    def test_z_hop_is_measured_from_the_limited_position(self):
+        tool = _make_restore_toolchanger(z_hop=5.0, max_z=300.0)
+        tool._limit_z_hop = MagicMock(return_value=0.0)
+        tool._restore_position("Z", {"Z": 301.0}, None, _build_gcmd())
+        tool._limit_z_hop.assert_called_once_with(pytest.approx(299.999))
+
+
+class TestGcodeOffsets:
+    def _toolchanger(self):
+        tool = _make_restore_toolchanger()
+        tool.gcode_move.get_status.return_value = {
+            "position": [11.0, 22.0, 33.0, 0.0], "gcode_position": [10.0, 20.0, 30.0, 0.0]}
+        return tool
+
+    def test_without_a_tool_only_the_gcode_base_position_counts(self):
+        assert self._toolchanger()._gcode_offsets() == [1.0, 2.0, 3.0]
+
+    def test_offsets_of_the_mounted_tool_are_added(self):
+        tool = self._toolchanger()
+        tool.transform.tool = MagicMock(gcode_x_offset=0.25, gcode_y_offset=-0.5,
+                                        gcode_z_offset=0.125)
+        assert tool._gcode_offsets() == [1.25, 1.5, 3.125]
+
+
+class TestG92Offsets:
+    def test_leaves_out_the_homing_origin_and_the_mounted_tool(self):
+        tool = _make_restore_toolchanger()
+        tool.transform.tool = MagicMock(gcode_x_offset=0.25, gcode_y_offset=-0.5,
+                                        gcode_z_offset=0.125)
+        tool.gcode_move.get_status.return_value = {
+            "position": [11.0, 22.0, 33.0, 0.0], "gcode_position": [10.0, 20.0, 30.0, 0.0],
+            "homing_origin": [0.5, 0.25, -1.0, 0.0]}
+        assert tool._g92_offsets() == [0.5, 1.75, 4.0]
+
+
+class TestLimitPosition:
+    def test_position_in_range_is_unchanged(self):
+        tool = _make_restore_toolchanger()
+        position = {"X": 1.0, "Y": 2.0, "Z": 3.0}
+        assert tool._limit_position(position, [0.1, 0.2, 0.3]) == position
+        assert tool.logger.messages == []
+
+    def test_each_axis_uses_its_own_limit_and_offset(self):
+        tool = _make_restore_toolchanger(max_z=300.0)
+        limited = tool._limit_position({"X": 400.0, "Y": -400.0, "Z": 400.0}, [0.1, 0.2, 0.3])
+        assert limited == pytest.approx({"X": 349.899, "Y": -5.199, "Z": 299.699})
+        assert tool.logger.messages == [
+            ("info", f"{tool.name}: restoring X to 349.899 instead of 400.000, which is out of "
+                     "range"),
+            ("info", f"{tool.name}: restoring Y to -5.199 instead of -400.000, which is out of "
+                     "range"),
+            ("info", f"{tool.name}: restoring Z to 299.699 instead of 400.000, which is out of "
+                     "range")]
+
+    def test_z_near_the_bed_is_never_raised(self):
+        tool = _make_restore_toolchanger()
+        assert tool._limit_position({"Z": -2.1}, [0.0, 0.0, -0.2]) == {"Z": -2.1}
+        assert tool.logger.messages == []
+
+    def test_only_the_given_axes_are_returned(self):
+        tool = _make_restore_toolchanger(max_z=300.0)
+        limited = tool._limit_position({"Z": 400.0}, [0.0, 0.0, 0.0])
+        assert limited == {"Z": pytest.approx(299.999)}
+
+    def test_no_axes_gives_an_empty_position(self):
+        assert _make_restore_toolchanger()._limit_position({}, [0.0, 0.0, 0.0]) == {}
+
 
 class TestLimitZHop:
     def test_full_z_hop_below_the_maximum(self):
@@ -3151,9 +3288,10 @@ class TestLimitZHop:
 
     def test_restore_position_without_z_leaves_z_hop_alone(self):
         tool = _make_restore_toolchanger(z_hop=5.0, max_z=300.0)
+        tool._limit_z_hop = MagicMock()
         tool._restore_position("X", {"X": 1.0}, None, _build_gcmd())
         assert tool.restore_gcode.render.call_args.args[0]["z_hop"] == 5.0
-        tool.afc.toolhead.get_status.assert_not_called()
+        tool._limit_z_hop.assert_not_called()
 
 
 class TestDefaultRestoreGcode:

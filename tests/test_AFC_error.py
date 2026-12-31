@@ -1101,6 +1101,33 @@ class TestCmdAfcResume:
         err.set_error_state.assert_called_once_with(False)
         assert err.pause is False
 
+    @pytest.mark.parametrize("current_z, lifted", [(308.0, True), (309.5, False)])
+    def test_lift_limited_by_max_z_never_lowers_toolhead(self, current_z, lifted):
+        """The check uses the limited target, 309, not the full lift of 5mm."""
+        err, afc = _make_afc_error()
+        afc.function.is_paused.return_value = True
+        afc.last_gcode_position = [0.0, 0.0, current_z, 0.0]
+        afc.z_hop = 5.0
+        afc.gcode_move.last_position = [0.0, 0.0, current_z]
+        afc.limit_z_height = MagicMock(return_value=309.0)
+        afc.move_z_pos = MagicMock()
+        afc.restore_pos = MagicMock()
+        err.set_error_state = MagicMock()
+        from tests.conftest import MockGCodeCommand
+        err.cmd_AFC_RESUME(MockGCodeCommand())
+        afc.limit_z_height.assert_called_once_with(current_z + 5.0)
+        skipped = [("debug", "AFC_RESUME: not moving in z cur_pos:[0.0, 0.0, 309.5] "
+                             "move_z_pos:309.0")]
+        if lifted:
+            afc.move_z_pos.assert_called_once_with(309.0, "AFC_RESUME")
+        else:
+            afc.move_z_pos.assert_not_called()
+        assert err.logger.messages == ([] if lifted else skipped) + [
+            ("debug", "AFC_RESUME: Before User Restore"),
+            ("debug", "RESUME-Error State: False, Is Paused True, "
+                      "Position_saved False, in toolchange: False"),
+        ]
+
 
 # ── cmd_AFC_PAUSE ─────────────────────────────────────────────────────────────
 
@@ -1236,6 +1263,31 @@ class TestCmdAfcPause:
         assert err.logger.messages == [
             ("debug", "AFC_PAUSE: Pausing"),
             ("debug", "AFC_PAUSE: not moving in z cur_pos:[0.0, 0.0, 1.0] move_z_pos:0.5"),
+            ("debug", "PAUSE-Error State: False, Is Paused False, "
+                      "Position_saved False, in toolchange: False"),
+        ]
+
+    @pytest.mark.parametrize("current_z, lifted", [(308.0, True), (309.5, False)])
+    def test_lift_limited_by_max_z_never_lowers_toolhead(self, current_z, lifted):
+        """The check uses the limited target, 309, not the full lift of 5mm."""
+        err, afc = _make_afc_error()
+        afc.function.is_paused.return_value = False
+        afc.last_gcode_position = [0.0, 0.0, current_z, 0.0]
+        afc.z_hop = 5.0
+        afc.gcode_move.last_position = [0.0, 0.0, current_z]
+        afc.limit_z_height = MagicMock(return_value=309.0)
+        afc.move_z_pos = MagicMock()
+        from tests.conftest import MockGCodeCommand
+        err.cmd_AFC_PAUSE(MockGCodeCommand())
+        afc.limit_z_height.assert_called_once_with(current_z + 5.0)
+        skipped = [("debug", "AFC_PAUSE: not moving in z cur_pos:[0.0, 0.0, 309.5] "
+                             "move_z_pos:309.0")]
+        if lifted:
+            afc.move_z_pos.assert_called_once_with(309.0, "AFC_PAUSE")
+        else:
+            afc.move_z_pos.assert_not_called()
+        assert err.logger.messages == [("debug", "AFC_PAUSE: Pausing")] + (
+            [] if lifted else skipped) + [
             ("debug", "PAUSE-Error State: False, Is Paused False, "
                       "Position_saved False, in toolchange: False"),
         ]

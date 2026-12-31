@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import threading
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 import pytest
 
@@ -3369,10 +3370,17 @@ class TestGetDefaultMaterialTemps:
 
 # save_pos
 
+def _tool_transform(x=0.0, y=0.0, z=0.0):
+    """Move transform with a mounted tool that has the given gcode offsets."""
+    tool = SimpleNamespace(gcode_x_offset=x, gcode_y_offset=y, gcode_z_offset=z)
+    return SimpleNamespace(tool=tool, next_transform=None)
+
+
 def _make_afc_for_save_pos():
     """Build an afc instance wired up for save_pos tests."""
     obj = _make_afc()
     obj.gcode_move = MagicMock()
+    obj.gcode_move.move_transform = None
     obj.gcode_move.base_position = [-0.075907456, 0.072678123, 0.0, 2847.634679999981]
     obj.gcode_move.last_position = [165.174093123, 256.300678987, 2.94, 2882.80021999998]
     obj.gcode_move.homing_position = [0.0, 0.0, 0.0, 0.0]
@@ -3413,6 +3421,19 @@ class TestSavePos:
         assert obj.absolute_coord is True
         assert obj.absolute_extrude is False
         assert obj.extrude_factor == 1.0
+        # 3.0715305953986847 - 2.94
+        assert obj.saved_correction == pytest.approx([0.0, 0.0, 0.1315305953986847])
+
+    def test_saved_correction_leaves_out_the_tool_offsets(self):
+        obj = _make_afc_for_save_pos()
+        obj.function.is_paused.return_value = False
+        obj.gcode_move.move_transform = _tool_transform(0.5, -0.25, 0.1)
+        obj.toolhead.get_position.return_value = [165.674093123, 256.050678987, 3.24, 0.0]
+
+        obj.save_pos()
+
+        # 3.24 - 2.94 - 0.1, the X and Y difference is only the tool offset
+        assert obj.saved_correction == pytest.approx([0.0, 0.0, 0.2])
 
     def test_logged_message_has_rounded_values_not_full_precision(self):
         """The debug log message rounds the position data for readability, while the
@@ -3623,6 +3644,14 @@ class TestSavePos:
 
 # restore_pos
 
+def _with_z_offset(obj, z_offset):
+    """The toolhead sits z_offset above the gcode position, as the mounted tool's offset and the
+    bed mesh put it. Follows the gcode position while a test changes it."""
+    obj.toolhead.get_position.side_effect = lambda: [
+        10.0, 20.0, obj.gcode_move.last_position[2] + z_offset, 100.0]
+    return obj
+
+
 def _make_afc_for_restore_pos():
     """Build an afc instance wired up for restore_pos tests, with the "saved"
     position attributes (as save_pos would have populated them) at full precision."""
@@ -3630,6 +3659,9 @@ def _make_afc_for_restore_pos():
     obj.gcode_move = MagicMock()
     obj.gcode_move.last_position = [10.0, 20.0, 5.0, 100.0]
     obj.gcode_move.base_position = [0.0, 0.0, 0.0, 0.0]
+    obj.gcode_move.move_transform = None
+    obj.toolhead.get_status.return_value = {"axis_minimum": [-5.0, -5.0, -2.0, 0.0],
+                                            "axis_maximum": [350.0, 355.0, 310.0, 0.0]}
     obj.resume_speed = 0
     obj.resume_z_speed = 0
     obj.z_hop = 0.4
@@ -3638,6 +3670,7 @@ def _make_afc_for_restore_pos():
     ]
     obj.base_position = [-0.075907456, 0.072678123, 0.0, 2847.634679999981]
     obj.last_gcode_position = [165.174093123, 256.300678987, 2.94, 2882.80021999998]
+    obj.saved_correction = [0.0, 0.0, 0.1315305953986847]
     obj.homing_position = [0.0, 0.0, 0.0, 0.0]
     obj.speed = 350.0
     obj.speed_factor = 0.016666666666666666
@@ -3647,7 +3680,7 @@ def _make_afc_for_restore_pos():
     obj.position_saved = True
     obj.current_state = State.IDLE
     obj.move_z_pos = MagicMock(return_value=3.34)
-    return obj
+    return _with_z_offset(obj, 0.0)
 
 
 class TestRestorePos:
@@ -3707,7 +3740,8 @@ class TestRestorePos:
         obj.restore_pos(move_z_first=True)
 
         obj.move_z_pos.assert_called_once_with(
-            obj.last_gcode_position[2] + obj.z_hop, "restore_pos"
+            obj.last_gcode_position[2] + obj.z_hop, "restore_pos",
+            lowest_z=obj.last_gcode_position[2]
         )
         assert obj.gcode_move.last_position[2] == 2.94
 
@@ -3811,6 +3845,219 @@ class TestRestorePos:
             f"in toolchange: {obj.in_toolchange}, POS: "
         )
         obj.function.log_toolhead_pos.assert_called_once_with(expected)
+
+    def _moves(self, obj, **kwargs):
+        """Runs restore_pos and returns the X, Y and Z of each move."""
+        moves = []
+        obj.gcode_move.move_with_transform.side_effect = (
+            lambda pos, speed: moves.append(list(pos[:3])))
+        obj.restore_pos(**kwargs)
+        return moves
+
+    def test_moves_use_the_limited_position(self):
+        """The z hop, the XY move and the final move all use it, the saved position is kept."""
+        obj = _make_afc_for_restore_pos()
+        saved = list(obj.last_gcode_position)
+        obj._limited_restore_position = MagicMock(return_value=[1.0, 2.0, 3.0])
+
+        moves = self._moves(obj, move_z_first=True)
+
+        obj.move_z_pos.assert_called_once_with(3.0 + 0.4, "restore_pos", lowest_z=3.0)
+        assert moves == [[1.0, 2.0, 3.34], [1.0, 2.0, 3.0]]
+        assert obj.gcode_move.last_position[:3] == [1.0, 2.0, 3.0]
+        assert obj.last_gcode_position == saved
+
+    def test_too_high_to_travel_comes_down_without_move_z_first(self):
+        obj = _make_afc_for_restore_pos()
+        obj.gcode_move.last_position[2] = 308.6
+        obj._limited_restore_position = MagicMock(return_value=[1.0, 2.0, 3.0])
+        obj.limit_z_height = MagicMock(return_value=308.4)
+        obj.move_z_pos.return_value = 308.4
+
+        moves = self._moves(obj, move_z_first=False)
+
+        obj.move_z_pos.assert_called_once_with(308.6, "restore_pos", lowest_z=3.0)
+        assert moves == [[1.0, 2.0, 308.4], [1.0, 2.0, 3.0]]
+        assert obj.gcode_move.last_position[:3] == [1.0, 2.0, 3.0]
+
+
+# limit_z_height
+
+class TestLimitZHeight:
+    @pytest.mark.parametrize("z_offset, z_pos, expected", [
+        (0.0, 50.0, 50.0),
+        (0.0, 400.0, 309.0),        # 310 - 1
+        (0.5, 400.0, 309.0),
+        (1.5, 50.0, 50.0),
+        (1.5, 400.0, 308.499),      # 310 - 0.001 - 1.5
+        (1.9, 400.0, 308.099),      # tool +1.5 and mesh +0.4: 310 - 0.001 - 1.9
+        (0.9, 400.0, 309.0),        # tool +1.5 and mesh -0.6: the 1mm margin applies
+    ])
+    def test_limits_to_the_z_maximum(self, z_offset, z_pos, expected):
+        obj = _with_z_offset(_make_afc_for_restore_pos(), z_offset)
+        assert obj.limit_z_height(z_pos) == pytest.approx(expected)
+        obj.gcode_move.move_with_transform.assert_not_called()
+
+    def test_offset_is_measured_from_the_toolhead(self):
+        """Tool offsets and bed mesh both count, without reading the move transforms."""
+        obj = _make_afc_for_restore_pos()
+        obj.gcode_move.move_transform = _tool_transform(z=1.5)
+        obj.gcode_move.last_position[2] = 308.0
+        obj.toolhead.get_position.side_effect = None
+        obj.toolhead.get_position.return_value = [10.0, 20.0, 309.9, 100.0]
+        # 310 - 0.001 - (309.9 - 308.0)
+        assert obj.limit_z_height(400.0) == pytest.approx(308.099)
+
+    @pytest.mark.parametrize("z_offset, mesh_range, expected", [
+        (1.35, (-0.15, 0.3), 308.199),  # mesh is highest elsewhere: 310 - 0.001 - (1.5 + 0.3)
+        (1.8, (-0.15, 0.1), 308.199),   # more is added here than the mesh does at most
+        (1.35, None, 308.649),          # no mesh loaded: 310 - 0.001 - 1.35
+    ])
+    def test_highest_mesh_point_counts(self, z_offset, mesh_range, expected):
+        obj = _with_z_offset(_make_afc_for_restore_pos(), z_offset)
+        obj.gcode_move.move_transform = _tool_transform(z=1.5)
+        mesh = None
+        if mesh_range is not None:
+            mesh = MagicMock()
+            mesh.get_z_range.return_value = mesh_range
+        obj.printer._objects["bed_mesh"] = MagicMock(get_mesh=MagicMock(return_value=mesh))
+        assert obj.limit_z_height(400.0) == pytest.approx(expected)
+
+
+# move_z_pos
+
+class TestMoveZPos:
+    def _afc(self, z_offset=0.0):
+        obj = _with_z_offset(_make_afc_for_restore_pos(), z_offset)
+        del obj.move_z_pos
+        obj.resume_z_speed = 30
+        return obj
+
+    def _assert_moved(self, obj, z):
+        obj.gcode_move.move_with_transform.assert_called_once_with(
+            [10.0, 20.0, pytest.approx(z), 100.0], 30)
+        assert obj.gcode_move.last_position[2] == pytest.approx(z)
+        obj.function.log_toolhead_pos.assert_called_once_with("move_z_pos(lift): ")
+
+    def test_position_in_range_is_unchanged(self):
+        obj = self._afc(1.5)
+        assert obj.move_z_pos(50.0, "lift") == 50.0
+        self._assert_moved(obj, 50.0)
+        obj.toolhead.wait_moves.assert_not_called()
+
+    def test_stays_1mm_below_the_maximum_without_a_tool(self):
+        obj = self._afc()
+        assert obj.move_z_pos(400.0, "lift") == 309.0
+        self._assert_moved(obj, 309.0)
+
+    def test_small_tool_offset_does_not_lower_the_lift(self):
+        obj = self._afc(0.5)
+        assert obj.move_z_pos(400.0, "lift") == 309.0
+        self._assert_moved(obj, 309.0)
+
+    def test_tool_offset_above_1mm_lowers_the_lift(self):
+        obj = self._afc(1.5)
+        # 310 - 0.001 - 1.5
+        assert obj.move_z_pos(313.2, "lift") == pytest.approx(308.499)
+        self._assert_moved(obj, 308.499)
+
+    def test_positive_mesh_keeps_the_lift_in_range(self):
+        """Tool +1.5 and mesh +0.4 near the top. Limiting with the tool offset alone would put
+        the toolhead at 310.399, past the 310 maximum."""
+        obj = self._afc(1.9)
+        obj.gcode_move.last_position[2] = 308.0
+        assert obj.move_z_pos(308.4, "lift") == pytest.approx(308.099)
+        self._assert_moved(obj, 308.099)
+        assert 308.099 + 1.9 <= 310.0
+
+    def test_wait_moves(self):
+        obj = self._afc()
+        obj.move_z_pos(50.0, "lift", wait_moves=True)
+        self._assert_moved(obj, 50.0)
+        obj.toolhead.wait_moves.assert_called_once_with()
+
+    def test_limited_lift_never_lowers_the_toolhead(self):
+        """At the z maximum the limit is below the current height, so the toolhead stays."""
+        obj = self._afc(1.0)
+        obj.gcode_move.last_position[2] = 309.0
+        # Toolhead at 310, limited to 310 - 0.001 - 1.0 = 308.999, below the current 309.0
+        assert obj.move_z_pos(309.0 + 0.4, "lift") == pytest.approx(309.0)
+        self._assert_moved(obj, 309.0)
+
+    def test_lift_target_below_the_toolhead_keeps_the_height(self):
+        """A target below the current height is not limited, and still does not lower Z."""
+        obj = self._afc()
+        assert obj.move_z_pos(3.0, "lift") == 5.0
+        self._assert_moved(obj, 5.0)
+
+    def test_lowest_z_allows_lowering(self):
+        obj = self._afc()
+        assert obj.move_z_pos(3.0, "lift", lowest_z=2.0) == 3.0
+        self._assert_moved(obj, 3.0)
+
+    def test_limited_height_stays_above_lowest_z(self):
+        obj = self._afc(1.5)
+        # Limited to 310 - 0.001 - 1.5 = 308.499, below lowest_z
+        assert obj.move_z_pos(309.0, "lift", lowest_z=308.6) == 308.6
+        self._assert_moved(obj, 308.6)
+
+
+# _limited_restore_position
+
+class TestLimitedRestorePosition:
+    def _afc(self, gcode, toolhead, correction=(0.0, 0.0, 0.0), transform=None):
+        obj = _make_afc_for_restore_pos()
+        obj.last_gcode_position = [*gcode, 0.0]
+        obj.last_toolhead_position = [*toolhead, 0.0]
+        obj.saved_correction = list(correction)
+        obj.gcode_move.move_transform = transform
+        return obj
+
+    def test_position_out_of_range_for_the_new_tool_is_limited(self):
+        """Saved at the Y maximum of 355 with a tool offset of -0.53, restored with a tool whose
+        offset is -0.07, which would put the toolhead at 355.46."""
+        obj = self._afc((340.31875, 355.53, 282.0), (340.01875, 355.0, 282.1125),
+                        transform=_tool_transform(0.02, -0.07, 0.0838))
+        assert obj._limited_restore_position() == [340.31875, pytest.approx(355.069), 282.0]
+        assert obj.logger.messages == [
+            ("info", "Restoring Y to 355.069 instead of 355.530, which is out of range for the "
+                     "mounted tool")]
+
+    def test_z_above_the_maximum_for_the_new_tool_is_limited(self):
+        obj = self._afc((100.0, 100.0, 309.9), (100.0, 100.0, 309.9),
+                        transform=_tool_transform(z=0.5))
+        # 310 - 0.001 - 0.5
+        assert obj._limited_restore_position() == [100.0, 100.0, pytest.approx(309.499)]
+        assert obj.logger.messages == [
+            ("info", "Restoring Z to 309.499 instead of 309.900, which is out of range for the "
+                     "mounted tool")]
+
+    def test_bed_mesh_where_the_toolhead_is_now_does_not_count(self):
+        """Saved on a first layer where the mesh adds nothing, the toolhead is now at a spot
+        where it lowers Z by 0.15."""
+        obj = self._afc((100.0, 100.0, 0.1), (100.0, 100.0, 0.1))
+        obj.toolhead.get_status.return_value["axis_minimum"] = [0.0, 0.0, 0.0, 0.0]
+        obj.toolhead.get_position.return_value = [10.0, 20.0, 4.85, 0.0]
+        assert obj._limited_restore_position() == [100.0, 100.0, 0.1]
+        assert obj.logger.messages == []
+
+    def test_bed_mesh_where_the_position_was_saved_counts(self):
+        obj = self._afc((100.0, 100.0, 309.5), (100.0, 100.0, 309.9), (0.0, 0.0, 0.4),
+                        _tool_transform(z=0.2))
+        # 310 - 0.001 - 0.4 - 0.2
+        assert obj._limited_restore_position()[2] == pytest.approx(309.399)
+
+    def test_position_of_a_second_carriage_is_unchanged(self):
+        """The reported X maximum of 350 is the one of the first carriage."""
+        obj = self._afc((380.0, 100.0, 5.0), (380.0, 100.0, 5.0))
+        assert obj._limited_restore_position() == [380.0, 100.0, 5.0]
+        assert obj.logger.messages == []
+
+    def test_unchanged_tool_at_the_edge_restores_the_exact_position(self):
+        obj = self._afc((340.31875, 355.53, 309.8875), (340.01875, 355.0, 310.0),
+                        transform=_tool_transform(-0.3, -0.53, 0.1125))
+        assert obj._limited_restore_position() == [340.31875, 355.53, 309.8875]
+        assert obj.logger.messages == []
 
 
 # _reset_file_callback
@@ -6042,6 +6289,23 @@ class TestToolUnloadDisplayStatusLifecycle:
         assert afc.TOOL_UNLOAD(lane, force_unload=True, restore_temp=False, gcmd=gcmd)
 
         afc.restore_toolhead_temp.assert_not_called()
+
+    def test_z_hop_is_passed_without_changing_the_gcode_position(self) -> None:
+        """move_z_pos compares the lift with the current height, so TOOL_UNLOAD must not raise
+        gcode_move.last_position itself before the call."""
+        gcmd = MagicMock()
+        afc, lane, events = self._make()
+        afc.gcode_move.last_position = [10.0, 20.0, 3.0, 0.0]
+        z_at_call = []
+        afc.move_z_pos.side_effect = (
+            lambda *args, **kwargs: z_at_call.append(afc.gcode_move.last_position[2]))
+        afc.unload_sequence = MagicMock(return_value=True)
+
+        assert afc.TOOL_UNLOAD(lane, force_unload=True, gcmd=gcmd)
+
+        afc.move_z_pos.assert_called_once_with(3.0 + 5, "Tool_Unload quick pull",
+                                               wait_moves=True)
+        assert z_at_call == [3.0]
 
 
 class TestToolUnload_CurLaneNoneAfterToolSwap:

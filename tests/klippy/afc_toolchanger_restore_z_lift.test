@@ -1,0 +1,33 @@
+# AFC lifts Z near the Z maximum with a tool that has a large Z offset
+#
+# The Z maximum is 200 and z_hop is 5. With the Z offset of 1.5 the full lift would be out of range.
+#
+# Prerequisites:
+#   - test/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_toolchanger_restore_z_lift.cfg
+
+PREP
+AFC_CLEAR_MESSAGE
+G28
+
+AFC_SELECT_TOOL TOOL=extruder
+
+# Already above the highest lift of 199, so pausing and resuming must not lower Z
+G1 X50 Y50 Z199.5 F6000
+PAUSE
+ASSERT TEST="{ (printer.toolhead.position.z - 199.5) | abs < 0.0001 }"
+RESUME
+ASSERT TEST="{ (printer.toolhead.position.z - 199.5) | abs < 0.0001 }"
+
+# The full lift would be out of range for the second tool
+G1 X50 Y50 Z198.2 F6000
+PAUSE
+AFC_SELECT_TOOL TOOL=extruder1 RESTORE_AXIS=
+RESUME
+ASSERT TEST="{ printer.toolhead.position.x == 50 }"
+ASSERT TEST="{ printer.toolhead.position.y == 50 }"
+ASSERT TEST="{ (printer.toolhead.position.z - 199.7) | abs < 0.0001 }"
+ASSERT TEST="{ printer.AFC.position_saved == False }"

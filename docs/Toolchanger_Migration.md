@@ -128,7 +128,7 @@ and Z are restored, moves X and Y, then lowers Z. It has the values below on top
 | Value | Meaning |
 |---|---|
 | `restore_axis` | Axes to restore in X, Y, Z order, for example `XY` |
-| `restore_position` | Starting position by axis, only for the axes in `restore_axis` |
+| `restore_position` | Starting position by axis, only for the axes in `restore_axis`. Limited to the axis range |
 | `z_hop` | The `z_hop` of `[AFC]`, reduced when the lift would pass the Z axis maximum |
 
 For `AFC_UNSELECT_TOOL`, `restore_position` is in gcode coordinates, read before the tool
@@ -141,6 +141,12 @@ up: the gcode position plus the homing origin plus that tool's gcode offsets. Fo
 saved gcode X of 50 with a homing origin of 0 and a new tool X offset of 1.2 gives a
 `restore_position.X` of 51.2. The moves run before the gcode state and the new tool's offsets
 are restored, in the same toolhead coordinates as the pickup and dropoff templates.
+
+A change started at the edge of an axis can be out of range for a tool with other offsets, such as
+a `T2` right after homing. `restore_position` is limited to the axis range for that reason, and so
+is AFC's own saved position. The nozzle then ends up beside the starting position by the distance
+that was out of range, instead of the tool change failing, and the log shows the axis that was
+limited. Z is only limited at its maximum, so a restore never raises the nozzle near the bed.
 
 AFC's own toolchange workflow returns the toolhead itself, and `AFC_CALIBRATE_TOOL_Z` and the
 Snapmaker bowden calibration call `AFC_SELECT_TOOL`/`AFC_UNSELECT_TOOL` without `RESTORE_AXIS`, so
