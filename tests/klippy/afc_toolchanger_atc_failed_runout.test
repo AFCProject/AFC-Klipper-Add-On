@@ -45,14 +45,18 @@ AFC_SET_ACTIVE_TOOL EXTRUDER=extruder
 RESUME
 ASSERT TEST="{ printer.pause_resume.is_paused }"
 
-# Swapping the commands by hand does not make the empty lane the needed one
-AFC_SWAP_MAPPING FROM=extruder TO=lane1
+# The replacement is mounted, but not loaded
 AFC_SET_ACTIVE_TOOL EXTRUDER=extruder1
 RESUME
 ASSERT TEST="{ printer.pause_resume.is_paused }"
 
-T0
+# T0 would still change back to the empty lane
+CHANGE_TOOL LANE=lane1
 ASSERT TEST="{ printer['AFC_extruder extruder1'].lane_loaded == 'lane1' }"
+RESUME
+ASSERT TEST="{ printer.pause_resume.is_paused }"
+
+AFC_SWAP_MAPPING FROM=extruder TO=lane1
 RESUME
 ASSERT TEST="{ not printer.pause_resume.is_paused }"
 ASSERT TEST="{ not printer.AFC.error_state }"

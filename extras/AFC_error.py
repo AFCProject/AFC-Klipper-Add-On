@@ -285,10 +285,10 @@ class afcError:
 
     def _missing_tool_ready(self, gcmd: AFCGcmd) -> bool:
         """
-        Checks that the tool of a failed tool change is mounted with its lane loaded, since the
-        print continues after the tool change and would run without them. Follows the T(n) command
-        if it was remapped since, but never to a lane that ran out. Reports an error with the
-        steps left if the tool is not ready.
+        Checks that the tool of a failed tool change is mounted and active with its lane loaded,
+        since the print continues after the tool change and would run without them. Follows the
+        T(n) command if it was remapped since, but never to a lane that ran out. Reports an error
+        with the steps left if the tool is not ready.
 
         :param gcmd: command context the error is reported through
         :return bool: True if the print can resume
@@ -307,6 +307,10 @@ class afcError:
         if not tool.on_shuttle():
             problems.append(f"{name} is not mounted")
             steps.append(f"mount {name}, run AFC_SET_ACTIVE_TOOL EXTRUDER={name}")
+        elif self.afc.function.get_current_extruder() != name:
+            # A detection pin sees a tool that is mounted by hand, but does not activate it
+            problems.append(f"{name} is not the active extruder")
+            steps.append(f"run AFC_SET_ACTIVE_TOOL EXTRUDER={name}")
         steps.append("heat it with M109")
         # A failed tool change stops before its lane is loaded. The own lane of a tool that other
         # lanes feed is not in AFC's lanes, it never holds filament.
@@ -316,6 +320,11 @@ class afcError:
             problems.append(f"{lane.name} is not loaded in {name}")
             load_command = command if lane is mapped_lane else f"CHANGE_TOOL LANE={lane.name}"
             steps.append(f"run {load_command} to load {lane.name}")
+        # The next use of the command would change back to the lane that ran out
+        if (empty_lane is not None
+            and mapped_lane is empty_lane):
+            problems.append(f"{command} still uses {empty_lane.name}, which ran out")
+            steps.append(f"run AFC_SWAP_MAPPING FROM={empty_lane.name} TO={lane.name}")
         if not problems:
             return True
         error_str = (f"Not resuming after a failed tool change, {' and '.join(problems)}. "

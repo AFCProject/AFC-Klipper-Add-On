@@ -888,6 +888,30 @@ class TestToolSwap:
         assert tool.afc.error.missing_tool == results[expected]
         assert tool.afc.error.tool_change_failed is not success
 
+    @pytest.mark.parametrize("in_print", [True, False])
+    def test_a_custom_swap_that_raises_is_recorded_as_failed(self, in_print):
+        tool = _make_toolchanger_for_tool_swap()
+        current = tool.function.get_current_extruder_obj.return_value
+        tool.function.in_print.return_value = in_print
+        tool.function.is_paused.return_value = False
+        tool.afc.error.missing_tool = None
+        tool.afc.error.tool_change_failed = False
+        lane = _make_lane_for_tool_swap()
+        lane.current_map = "T1"
+        lane.extruder_obj.custom_tool_swap = "MY_SWAP"
+        tool._custom_swap = MagicMock(side_effect=RuntimeError("macro failed"))
+
+        with pytest.raises(RuntimeError, match="macro failed"):
+            tool.tool_swap(lane, gcmd=_build_gcmd())
+
+        assert tool.afc.error.missing_tool == (MissingTool("T1", lane) if in_print else None)
+        assert tool.afc.error.tool_change_failed is True
+        assert tool.afc.current_state == State.IDLE
+        assert current.status == State.IDLE
+        assert lane.extruder_obj.status == State.IDLE
+        assert lane.extruder_obj.next_pickup is False
+        tool.afc.function.handle_activate_extruder.assert_not_called()
+
     def test_lane_extruder_status_pickup_and_next_pickup_during_swap(self):
         """lane.extruder_obj.status is TOOL_PICKUP and next_pickup is True
         while the dock/pickup sequence runs."""
@@ -1202,6 +1226,24 @@ class TestCustomSwap:
 
         assert seen["during"] == [9.0, 18.0, 2.0, 100.0]
         assert tool.afc.last_gcode_position == [10.5, 20.5, 5.5, 100.0]
+
+    def test_saved_position_is_kept_when_the_macro_raises(self):
+        tool = _make_toolchanger_for_tool_swap()
+        tool.afc.last_gcode_position = [10.0, 20.0, 5.0, 100.0]
+        tool.afc.gcode_move.base_position = [1.0, 2.0, 3.0, 4.0]
+        lane = _make_lane_for_tool_swap()
+        lane.extruder_obj.custom_tool_swap = "MY_CUSTOM_SWAP"
+
+        def _macro(script):
+            tool.afc.gcode_move.base_position = [1.5, 2.5, 3.5, 4.0]
+            raise RuntimeError("macro failed")
+
+        tool.afc.gcode.run_script_from_command = MagicMock(side_effect=_macro)
+
+        with pytest.raises(RuntimeError, match="macro failed"):
+            tool._custom_swap(lane, _build_gcmd())
+
+        assert tool.afc.last_gcode_position == [10.0, 20.0, 5.0, 100.0]
 
     def test_tracks_the_tool_the_macro_mounted(self):
         tool = _make_toolchanger_for_tool_swap()

@@ -718,27 +718,30 @@ class AfcToolchanger(afcUnit):
         needed_by_print = (self.function.in_print()
                            and not self.function.is_paused())
 
-        if self.refuse_during_calibration(gcmd):
-            success = False
-        elif lane.extruder_obj.custom_tool_swap:
-            self._custom_swap(lane, gcmd)
-            success = True
-        else:
-            success = self._native_swap(lane, gcmd, restore_axes)
-        lane.extruder_obj.next_pickup = False
-        self.afc.error.tool_change_failed = not success
-        if needed_by_print:
-            self.afc.error.missing_tool = (None if success
-                                           else MissingTool(lane.current_map, lane))
-
-        if current_extruder:
-            current_extruder.status = State.IDLE
-
+        success = False
+        try:
+            if self.refuse_during_calibration(gcmd):
+                return False
+            if lane.extruder_obj.custom_tool_swap:
+                self._custom_swap(lane, gcmd)
+                success = True
+            else:
+                success = self._native_swap(lane, gcmd, restore_axes)
+        finally:
+            # A failing custom swap macro raises
+            lane.extruder_obj.next_pickup = False
+            self.afc.error.tool_change_failed = not success
+            if needed_by_print:
+                self.afc.error.missing_tool = (None if success
+                                               else MissingTool(lane.current_map, lane))
+            if current_extruder:
+                current_extruder.status = State.IDLE
+            if not success:
+                lane.extruder_obj.status = State.IDLE
+                # AFC_error leaves the error state in place, any other state is stale
+                if self.afc.current_state == State.TOOL_SWAP:
+                    self.afc.current_state = State.IDLE
         if not success:
-            lane.extruder_obj.status = State.IDLE
-            # AFC_error leaves the error state in place, any other state is stale
-            if self.afc.current_state == State.TOOL_SWAP:
-                self.afc.current_state = State.IDLE
             return False
 
         self.afc.function.handle_activate_extruder(0, gcmd=gcmd)
@@ -766,12 +769,18 @@ class AfcToolchanger(afcUnit):
         :param lane: Lane whose extruder to swap to
         :param gcmd: command context the macro is run through
         """
+        saved_position = list(self.afc.last_gcode_position)
         # Save the current position before switching tools and subtract offsets
         for i in range(0, 3):
             self.afc.last_gcode_position[i] -= self.afc.gcode_move.base_position[i]
         self.logger.info(f"Running custom select: {lane.extruder_obj.custom_tool_swap}")
-        self._run_custom_macro(f"{lane.extruder_obj.custom_tool_swap}", lane.extruder_obj,
-                               lane, gcmd)
+        try:
+            self._run_custom_macro(f"{lane.extruder_obj.custom_tool_swap}", lane.extruder_obj,
+                                   lane, gcmd)
+        except Exception:
+            # The saved base position does not change either, so RESUME returns to the print
+            self.afc.last_gcode_position = saved_position
+            raise
         # Update the last_gcode_position to reflect the new base position after the tool swap.
         for i in range(0, 3):
             self.afc.last_gcode_position[i] += self.afc.gcode_move.base_position[i]

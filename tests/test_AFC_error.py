@@ -940,6 +940,8 @@ def _lane(name, tool):
 def _map_command(afc, command, tool, lane="lane4"):
     afc.tool_cmds[command] = lane
     afc.lanes[lane] = _lane(lane, tool)
+    if tool.on_shuttle():
+        afc.function.get_current_extruder.return_value = tool.th_extruder_name
     return afc.lanes[lane]
 
 
@@ -990,6 +992,17 @@ class TestMissingToolReady:
             "EXTRUDER=extruder3, heat it with M109, run T3 to load lane4, then resume."
             f"{REMAP_HINT}"))]
 
+    @pytest.mark.parametrize("active", ["extruder", None])
+    def test_mounted_tool_has_to_be_the_active_extruder(self, active):
+        err, afc = _make_afc_error()
+        err.missing_tool = MissingTool("T3", _map_command(afc, "T3", _tool("extruder3", True)))
+        afc.function.get_current_extruder.return_value = active
+        assert err._missing_tool_ready(MagicMock()) is False
+        assert err.logger.messages == [("error", (
+            "Not resuming after a failed tool change, extruder3 is not the active extruder. "
+            "To continue: run AFC_SET_ACTIVE_TOOL EXTRUDER=extruder3, heat it with M109, "
+            f"then resume.{REMAP_HINT}"))]
+
     @pytest.mark.parametrize("new_mounted", [True, False])
     def test_remapped_command_needs_the_new_tool(self, new_mounted):
         err, afc = _make_afc_error()
@@ -1017,6 +1030,7 @@ class TestMissingToolReady:
         err, afc = _make_afc_error()
         assert "extruder3" not in afc.lanes
         tool = _tool("extruder3", mounted, standalone=False)
+        afc.function.get_current_extruder.return_value = "extruder3" if mounted else None
         err.missing_tool = MissingTool("", _lane("extruder3", tool))
         assert err._missing_tool_ready(MagicMock()) is mounted
         assert err.logger.messages == (
@@ -1039,29 +1053,42 @@ class TestMissingToolReady:
         err.missing_tool = MissingTool("T3", lane, empty)
         return err, afc, lane
 
-    @pytest.mark.parametrize("swapped", [False, True])
-    def test_failed_runout_needs_the_replacement(self, swapped):
+    SWAP = "run AFC_SWAP_MAPPING FROM=lane4 TO=lane1"
+
+    def test_failed_runout_is_ready_with_the_replacement_and_its_mapping(self):
         err, afc, _ = self._after_failed_runout(replacement_loaded="lane1")
-        if swapped:
-            afc.tool_cmds.update(T3="lane1", T1="lane4")
+        afc.tool_cmds.update(T3="lane1", T1="lane4")
         assert err._missing_tool_ready(MagicMock()) is True
         assert err.logger.messages == []
 
+    def test_failed_runout_needs_the_mapping_swapped(self):
+        err, _, _ = self._after_failed_runout(replacement_loaded="lane1")
+        assert err._missing_tool_ready(MagicMock()) is False
+        assert err.logger.messages == [("error", (
+            "Not resuming after a failed tool change, T3 still uses lane4, which ran out. "
+            f"To continue: heat it with M109, {self.SWAP}, then resume.{REMAP_HINT}"))]
+
     def test_failed_runout_does_not_accept_the_empty_lane(self):
-        err, _, _ = self._after_failed_runout(replacement_loaded="lane1", empty_mounted=True)
+        err, afc, _ = self._after_failed_runout(replacement_loaded="lane1", empty_mounted=True)
+        afc.tool_cmds.update(T3="lane1", T1="lane4")
         assert err._missing_tool_ready(MagicMock()) is False
         assert err.logger.messages == [("error", _not_resuming("extruder1"))]
 
-    @pytest.mark.parametrize("swapped, command", [(False, "CHANGE_TOOL LANE=lane1"),
-                                                  (True, "T3")])
-    def test_failed_runout_names_the_command_that_loads_the_replacement(self, swapped, command):
+    def test_failed_runout_lists_loading_the_replacement_and_swapping_the_mapping(self):
+        err, _, _ = self._after_failed_runout()
+        assert err._missing_tool_ready(MagicMock()) is False
+        assert err.logger.messages == [("error", (
+            "Not resuming after a failed tool change, lane1 is not loaded in extruder1 and T3 "
+            "still uses lane4, which ran out. To continue: heat it with M109, run CHANGE_TOOL "
+            f"LANE=lane1 to load lane1, {self.SWAP}, then resume.{REMAP_HINT}"))]
+
+    def test_failed_runout_loads_the_replacement_with_its_swapped_command(self):
         err, afc, _ = self._after_failed_runout()
-        if swapped:
-            afc.tool_cmds.update(T3="lane1", T1="lane4")
+        afc.tool_cmds.update(T3="lane1", T1="lane4")
         assert err._missing_tool_ready(MagicMock()) is False
         assert err.logger.messages == [("error", (
             "Not resuming after a failed tool change, lane1 is not loaded in extruder1. "
-            f"To continue: heat it with M109, run {command} to load lane1, then resume."
+            "To continue: heat it with M109, run T3 to load lane1, then resume."
             f"{REMAP_HINT}"))]
 
     def test_failed_runout_follows_a_remap_to_a_third_lane(self):
@@ -1093,6 +1120,7 @@ class TestCmdAfcResume:
         afc.gcode_move.last_position = [0.0, 0.0, 0.0]
         afc.move_z_pos = MagicMock()
         afc.restore_pos = MagicMock()
+        afc.function.get_current_extruder.return_value = "extruder3" if mounted else None
         missing = err.missing_tool = MissingTool(
             "T3", _lane("extruder3", _tool("extruder3", mounted)))
         err.tool_change_failed = True
