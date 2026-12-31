@@ -13,6 +13,7 @@ from afc_lib.toolchanger import (AFCToolGcodeTransform, DETECT_ABSENT, DETECT_PR
                                  DETECT_UNAVAILABLE)
 from extras.AFC_Toolchanger import AfcToolchanger
 from extras.AFC import State
+from extras.AFC_error import MissingTool
 from extras.AFC_lane import AFCMoveWarning
 from tests.test_AFC_extruder import _make_extruder_obj
 
@@ -857,6 +858,35 @@ class TestToolSwap:
         assert lane.extruder_obj.next_pickup is False
         assert lane.extruder_obj.status == State.IDLE
         assert tool.afc.current_state == State.IDLE
+
+    @pytest.mark.parametrize("success, in_print, paused, expected", [
+        (False, True, False, "new"),
+        (True, True, False, None),
+        (False, False, False, "earlier"),
+        (False, True, True, "earlier"),
+    ], ids=["failed", "succeeded", "not_printing", "already_paused"])
+    def test_tool_a_print_needs_is_remembered(self, success, in_print, paused, expected):
+        tool = _make_toolchanger_for_tool_swap()
+        tool.function.get_current_extruder_obj.return_value = None
+        tool.function.in_print.return_value = in_print
+        tool.function.is_paused.return_value = paused
+        earlier = MissingTool("T3", MagicMock())
+        tool.afc.error.missing_tool = earlier
+        lane = _make_lane_for_tool_swap()
+        lane.current_map = "T1"
+
+        def _swap(*_a, **_k):
+            # A failed swap pauses before it returns
+            tool.function.is_paused.return_value = paused or not success
+            return success
+
+        tool._native_swap.side_effect = _swap
+
+        assert tool.tool_swap(lane, gcmd=_build_gcmd()) is success
+
+        results = {"new": MissingTool("T1", lane), "earlier": earlier, None: None}
+        assert tool.afc.error.missing_tool == results[expected]
+        assert tool.afc.error.tool_change_failed is not success
 
     def test_lane_extruder_status_pickup_and_next_pickup_during_swap(self):
         """lane.extruder_obj.status is TOOL_PICKUP and next_pickup is True
@@ -2068,17 +2098,21 @@ class TestCmdAFCSetActiveTool:
 
     def test_the_tool_its_pin_sees_becomes_active(self):
         tool, exts = self._setup(DETECT_ABSENT, DETECT_PRESENT)
+        tool.afc.error.tool_change_failed = True
         gcmd = _build_gcmd({"EXTRUDER": "extruder1"})
         tool.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
         assert tool.active_tool is exts[1]
+        assert tool.afc.error.tool_change_failed is False
         tool.afc.run_script.assert_called_once_with("ACTIVATE_EXTRUDER EXTRUDER=extruder1",
                                                     gcmd=gcmd)
         assert tool.logger.messages == [("info", "my_tc tool e1 set as mounted")]
 
     def test_a_tool_is_refused_when_only_another_pin_sees_one(self):
         tool, _ = self._setup(DETECT_ABSENT, DETECT_PRESENT)
+        tool.afc.error.tool_change_failed = True
         with pytest.raises(Exception) as exc:
             tool.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "extruder"}))
+        assert tool.afc.error.tool_change_failed is True
         assert str(exc.value) == "e0 is not mounted, the detection pin does not see it"
         assert tool.active_tool is None
 
@@ -3056,6 +3090,13 @@ class TestModuleImportGuard:
             _exec_afc_toolchanger_with_blocked_dependency("extras.AFC_lane")
         assert str(exc_info.value).startswith(
             "Error trying to import AFC_lane, please rerun install-afc.sh"
+        )
+
+    def test_afc_error_import_failure_raises_configparser_error(self):
+        with pytest.raises(configparser.Error) as exc_info:
+            _exec_afc_toolchanger_with_blocked_dependency("extras.AFC_error")
+        assert str(exc_info.value).startswith(
+            "Error trying to import AFC_error, please rerun install-afc.sh"
         )
 
 

@@ -1227,6 +1227,10 @@ class AFCLane:
             self.afc.error.pause_resume.send_resume_command()
             # Set LED to not ready
             self.unit_obj.lane_not_ready(self, gcmd=gcmd)
+        elif self.afc.error.missing_tool is not None:
+            # The print still uses the command of the empty lane
+            self.afc.error.missing_tool = self.afc.error.missing_tool._replace(
+                command=empty_lane.current_map, empty_lane=empty_lane)
 
     def _perform_runout(self, gcmd: AFCGcmd) -> None:
         """

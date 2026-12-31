@@ -12,7 +12,7 @@ import inspect
 
 from configparser import Error as error
 
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional
 
 if TYPE_CHECKING:
     from klippy import Printer
@@ -40,6 +40,15 @@ except:
     err_str = ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc())
     raise error(err_str)
 
+class MissingTool(NamedTuple):
+    """
+    Tool change a print needs that failed. `command` is the T(n) command the print uses, empty if
+    there is none. `empty_lane` is set when `lane` was to replace a lane that ran out.
+    """
+    command: str
+    lane: AFCLane
+    empty_lane: Optional[AFCLane] = None
+
 class afcError:
     def __init__(self, config: ConfigWrapper) -> None:
         """
@@ -52,6 +61,10 @@ class afcError:
         self.printer.register_event_handler("klippy:connect", self.handle_connect)
         self.errorLog: dict[str, Any] = {}
         self.pause= False
+        # RESUME is refused until this tool is ready
+        self.missing_tool: Optional[MissingTool] = None
+        # Also set outside of a print, where a failed tool change does not set error_state
+        self.tool_change_failed = False
 
     def handle_connect(self) -> None:
         """
@@ -258,14 +271,59 @@ class afcError:
 
     def reset_failure(self) -> None:
         """
-        Common function to reset error_state, pause, and position_saved variables
+        Common function to reset error_state, pause, failed tool change, and
+        position_saved variables
         """
         self.logger.debug("Resetting failures")
         self.set_error_state(False)
         self.pause                        = False
+        self.missing_tool                 = None
+        self.tool_change_failed           = False
         self.afc.position_saved           = False
         self.afc.position_saved_for_pause = False
         self.afc.in_toolchange            = False
+
+    def _missing_tool_ready(self, gcmd: AFCGcmd) -> bool:
+        """
+        Checks that the tool of a failed tool change is mounted with its lane loaded, since the
+        print continues after the tool change and would run without them. Follows the T(n) command
+        if it was remapped since, but never to a lane that ran out. Reports an error with the
+        steps left if the tool is not ready.
+
+        :param gcmd: command context the error is reported through
+        :return bool: True if the print can resume
+        """
+        if self.missing_tool is None:
+            return True
+        command, lane, empty_lane = self.missing_tool
+        mapped_lane = self.afc.lanes.get(self.afc.tool_cmds.get(command, ""))
+        if (mapped_lane is not None
+            and mapped_lane is not empty_lane):
+            lane = mapped_lane
+        tool = lane.extruder_obj
+        name = tool.th_extruder_name
+        problems = []
+        steps = []
+        if not tool.on_shuttle():
+            problems.append(f"{name} is not mounted")
+            steps.append(f"mount {name}, run AFC_SET_ACTIVE_TOOL EXTRUDER={name}")
+        steps.append("heat it with M109")
+        # A failed tool change stops before its lane is loaded. The own lane of a tool that other
+        # lanes feed is not in AFC's lanes, it never holds filament.
+        if (lane.name in self.afc.lanes
+            and not tool.is_standalone()
+            and tool.lane_loaded != lane.name):
+            problems.append(f"{lane.name} is not loaded in {name}")
+            load_command = command if lane is mapped_lane else f"CHANGE_TOOL LANE={lane.name}"
+            steps.append(f"run {load_command} to load {lane.name}")
+        if not problems:
+            return True
+        error_str = (f"Not resuming after a failed tool change, {' and '.join(problems)}. "
+                     f"To continue: {', '.join(steps)}, then resume.")
+        if command:
+            error_str += f" To continue with another tool, remap {command} with SET_MAP first."
+        self.AFC_error(error_str, pause=False, gcmd=gcmd)
+        return False
 
     cmd_AFC_RESUME_help = "Clear error state and restores position before resuming the print"
     def cmd_AFC_RESUME(self, gcmd: GCodeCommand) -> None:
@@ -273,6 +331,7 @@ class afcError:
         During the PREP phase of startup, the user's RESUME macro is renamed and replaced with AFC_RESUME.
         This function clears the error state of the AFC system, sets the in_toolchange flag to False,
         runs the resume script, and restores the toolhead position to the last saved position.
+        Stays paused if a tool change failed and its tool is still not mounted or loaded.
 
         This is not a macro that should normally need to be called by the user.
 
@@ -289,6 +348,9 @@ class afcError:
         self.afc.in_toolchange = False
         if not self.afc.function.is_paused():
             self.logger.debug("AFC_RESUME: Printer not paused, not executing resume code")
+            return
+
+        if not self._missing_tool_ready(gcmd):
             return
 
         # Save current pause state
@@ -309,8 +371,20 @@ class afcError:
 
         self.logger.debug("AFC_RESUME: Before User Restore")
         self.afc.function.log_toolhead_pos()
+        swap_failed = self.missing_tool is not None
+        if (swap_failed
+            and self.afc.position_saved):
+            # The pause was saved at the dock, klipper's resume would move the tool back there
+            self.afc.run_script("SAVE_GCODE_STATE NAME=PAUSE_STATE", gcmd=gcmd)
         resume_script = f"{self.AFC_RENAME_RESUME_NAME} {gcmd.get_raw_command_parameters()}"
         self.afc.run_script(resume_script, gcmd=gcmd)
+        if (swap_failed
+            and self.afc.function.is_paused()):
+            # Keeps the saved position for the next RESUME
+            self.logger.info("Still paused, the RESUME macro did not resume the print")
+            return
+        self.missing_tool = None
+        self.tool_change_failed = False
 
         # The only time our resume should restore position is if there was an error that caused the pause
         if (self.afc.error_state

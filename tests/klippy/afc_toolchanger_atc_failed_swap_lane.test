@@ -1,0 +1,51 @@
+# Resuming a print after a failed tool change to a tool that a lane feeds
+#
+# The failed tool change also skips loading the lane, so mounting the tool is not enough.
+# See afc_toolchanger_atc_failed_swap.test for how the tool change is made to fail.
+#
+# Prerequisites:
+#   - test/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_toolchanger_atc_failed_swap_lane.cfg
+
+PREP
+AFC_CLEAR_MESSAGE
+SET_MAP LANE=lane1 MAP=T1
+# An earlier run leaves the lane loaded
+AFC_SET_ACTIVE_TOOL EXTRUDER=extruder1
+UNSET_LANE_LOADED
+ASSERT TEST="{ printer['AFC_extruder extruder1'].lane_loaded == none }"
+G28
+G1 X50 Y120 Z10 F6000
+
+# The sensors already see filament, and the simulated heaters always read 0C
+SIMULATE_CALLBACK OBJECT="AFC_stepper lane1" METHOD=load_callback STATE=1
+SIMULATE_CALLBACK OBJECT="AFC_extruder extruder1" METHOD=tool_start_callback STATE=1
+SET_ATTR OBJECT=extruder ATTR=heater.min_extrude_temp VALUE=-50.0
+SET_ATTR OBJECT=extruder1 ATTR=heater.min_extrude_temp VALUE=-50.0
+SET_ATTR OBJECT="AFC_stepper lane1" ATTR=extruder_temp VALUE=1.0
+
+SET_ATTR OBJECT=print_stats ATTR=state VALUE="'printing'"
+SET_ATTR OBJECT="AFC_Toolchanger Tools" ATTR=active_tool VALUE=None
+T1
+ASSERT TEST="{ printer.pause_resume.is_paused }"
+ASSERT TEST="{ printer['AFC_extruder extruder1'].lane_loaded == none }"
+
+# Mounted by hand, but still without filament
+AFC_SET_ACTIVE_TOOL EXTRUDER=extruder1
+RESUME
+ASSERT TEST="{ printer.pause_resume.is_paused }"
+ASSERT TEST="{ printer.AFC.error_state }"
+
+# The command loads the lane without another tool change, then the print continues
+T1
+ASSERT TEST="{ printer['AFC_extruder extruder1'].lane_loaded == 'lane1' }"
+ASSERT TEST="{ printer.pause_resume.is_paused }"
+RESUME
+ASSERT TEST="{ not printer.pause_resume.is_paused }"
+ASSERT TEST="{ not printer.AFC.error_state }"
+ASSERT TEST="{ printer.toolhead.position.x == 50 }"
+ASSERT TEST="{ printer.toolhead.position.y == 120 }"
+ASSERT TEST="{ printer.toolhead.position.z == 10 }"

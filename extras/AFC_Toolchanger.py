@@ -53,6 +53,11 @@ except: raise error(ERROR_STR.format(import_lib="AFC", trace=traceback.format_ex
 try: from extras.AFC_lane import AFCMoveWarning, SpeedMode, AssistActive
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
 
+try: from extras.AFC_error import MissingTool
+except:
+    error_str = ERROR_STR.format(import_lib="AFC_error", trace=traceback.format_exc())
+    raise error(error_str)
+
 # Either backend of a toolchanger unit
 AFCToolchangerUnit = Union["AfcToolchanger", "AfcKtc"]
 
@@ -708,6 +713,10 @@ class AfcToolchanger(afcUnit):
         self._increase_unselect()
         self.afc.function.log_toolhead_pos("Before toolswap: ")
         self.afc.afcDeltaTime.log_with_time("Performing tool swap")
+        # Read before the swap, a failure pauses. A swap run by hand while paused does not change
+        # the tool the print needs.
+        needed_by_print = (self.function.in_print()
+                           and not self.function.is_paused())
 
         if self.refuse_during_calibration(gcmd):
             success = False
@@ -717,6 +726,10 @@ class AfcToolchanger(afcUnit):
         else:
             success = self._native_swap(lane, gcmd, restore_axes)
         lane.extruder_obj.next_pickup = False
+        self.afc.error.tool_change_failed = not success
+        if needed_by_print:
+            self.afc.error.missing_tool = (None if success
+                                           else MissingTool(lane.current_map, lane))
 
         if current_extruder:
             current_extruder.status = State.IDLE
@@ -1067,6 +1080,7 @@ class AfcToolchanger(afcUnit):
             error_str = (f"Can't set {tool.name} as mounted, the detection pins also see "
                          f"{', '.join(others)}")
             raise gcmd.error(error_str)
+        self.afc.error.tool_change_failed = False
         if tool is None:
             self._adopt_tool(None)
             self._activate_mounted_tool(None, gcmd)

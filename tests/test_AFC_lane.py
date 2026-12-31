@@ -4338,6 +4338,21 @@ class TestPerformInfiniteRunout:
         assert lane2.status is AFCLaneState.INFINITE_RUNOUT
         afc.gcode.run_script_from_command.assert_not_called()
 
+    @pytest.mark.parametrize("error_state, tool_missing",
+                             [(True, True), (True, False), (False, True)],
+                             ids=["swap_failed", "other_error", "succeeded"])
+    def test_failed_swap_keeps_the_command_of_the_empty_lane(self, error_state, tool_missing):
+        from extras.AFC_error import MissingTool
+        lane, _ = self._change_tool_lanes(tail_pending=False)
+        lane.current_map = "T3"
+        lane2 = MagicMock()
+        missing = MissingTool("T1", lane2) if tool_missing else None
+        lane.afc.error.missing_tool = missing
+        lane.afc.error_state = error_state
+        lane._perform_infinite_runout("callback")
+        assert lane.afc.error.missing_tool == (
+            MissingTool("T3", lane2, lane) if error_state and tool_missing else missing)
+
     @staticmethod
     def _change_tool_lanes(tail_pending, change_tool_effect=None):
         afc = MockAFC()

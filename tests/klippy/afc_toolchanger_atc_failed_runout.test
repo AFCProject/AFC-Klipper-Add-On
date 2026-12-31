@@ -1,0 +1,60 @@
+# Resuming a print after the tool change of an infinite spool runout failed
+#
+# The print uses T0, whose tool ran out of filament. lane1 of extruder1 is to replace it.
+# See afc_toolchanger_atc_failed_swap.test for how the tool change is made to fail. The runout is
+# only handled while its tool is mounted, so the tool is given a detection state for it.
+#
+# Prerequisites:
+#   - test/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_toolchanger_atc_failed_runout.cfg
+
+PREP
+AFC_CLEAR_MESSAGE
+# An earlier run leaves the commands swapped and lane1 loaded
+SET_MAP LANE=extruder MAP=T0
+AFC_SET_ACTIVE_TOOL EXTRUDER=extruder1
+UNSET_LANE_LOADED
+AFC_SET_ACTIVE_TOOL EXTRUDER=extruder
+SET_ATTR OBJECT="AFC_lane extruder" ATTR=_load_state VALUE=True
+SET_ATTR OBJECT="AFC_lane extruder" ATTR=prep_state VALUE=True
+SET_LANE_LOADED LANE=extruder
+SET_RUNOUT LANE=extruder RUNOUT=lane1
+ASSERT TEST="{ printer['AFC_extruder extruder'].lane_loaded == 'extruder' }"
+G28
+G1 X50 Y120 Z10 F6000
+
+SIMULATE_CALLBACK OBJECT="AFC_stepper lane1" METHOD=load_callback STATE=1
+SIMULATE_CALLBACK OBJECT="AFC_extruder extruder1" METHOD=tool_start_callback STATE=1
+SET_ATTR OBJECT=extruder ATTR=heater.min_extrude_temp VALUE=-50.0
+SET_ATTR OBJECT=extruder1 ATTR=heater.min_extrude_temp VALUE=-50.0
+SET_ATTR OBJECT="AFC_stepper lane1" ATTR=extruder_temp VALUE=1.0
+
+SET_ATTR OBJECT=print_stats ATTR=state VALUE="'printing'"
+SET_ATTR OBJECT="AFC_Toolchanger Tools" ATTR=active_tool VALUE=None
+SET_ATTR OBJECT="AFC_extruder extruder" ATTR=detect_state VALUE="'mounted'"
+SIMULATE_CALLBACK OBJECT="AFC_extruder extruder" METHOD=handle_start_runout
+SET_ATTR OBJECT="AFC_extruder extruder" ATTR=detect_state VALUE="'unavailable'"
+ASSERT TEST="{ printer.pause_resume.is_paused }"
+ASSERT TEST="{ printer.AFC.error_state }"
+
+# The tool of the empty lane is still mounted
+AFC_SET_ACTIVE_TOOL EXTRUDER=extruder
+RESUME
+ASSERT TEST="{ printer.pause_resume.is_paused }"
+
+# Swapping the commands by hand does not make the empty lane the needed one
+AFC_SWAP_MAPPING FROM=extruder TO=lane1
+AFC_SET_ACTIVE_TOOL EXTRUDER=extruder1
+RESUME
+ASSERT TEST="{ printer.pause_resume.is_paused }"
+
+T0
+ASSERT TEST="{ printer['AFC_extruder extruder1'].lane_loaded == 'lane1' }"
+RESUME
+ASSERT TEST="{ not printer.pause_resume.is_paused }"
+ASSERT TEST="{ not printer.AFC.error_state }"
+ASSERT TEST="{ printer.toolhead.position.x == 50 }"
+ASSERT TEST="{ printer.toolhead.position.y == 120 }"
