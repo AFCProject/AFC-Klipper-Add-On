@@ -70,6 +70,23 @@ def tool_sensor_options(shared: bool) -> str:
     return _SHARED_SENSOR_OPTIONS if shared else _OWN_SENSOR_OPTIONS
 
 
+def _tool_section_name(extruder: str, sections: Mapping[str, str]) -> str:
+    """
+    The `[AFC_extruder]` section of a tool: the one that already targets its extruder, otherwise
+    a new one named after the extruder.
+
+    :param extruder: klipper extruder the tool uses
+    :param sections: existing section names by the klipper extruder they target
+    :return str: the section name, prefixed with `atc_` if another extruder's section has it
+    """
+    if extruder in sections:
+        return sections[extruder]
+    name = extruder
+    while name in sections.values():
+        name = f"atc_{name}"
+    return name
+
+
 def render_atc_config(unit_name: str, num_tools: int, hydra: bool = False,
                       existing: Optional[Mapping[str, str]] = None) -> str:
     """
@@ -86,10 +103,16 @@ def render_atc_config(unit_name: str, num_tools: int, hydra: bool = False,
     parts: List[str] = [_render("header"), _render("unit", unit_name=unit_name)]
     for index in range(num_tools):
         extruder = tool_extruder_name(index)
+        shared = extruder in sections
+        section_name = _tool_section_name(extruder, sections)
+        sensor_options = tool_sensor_options(shared)
+        if (not shared
+            and section_name != extruder):
+            sensor_options = f"extruder_name: {extruder}\n{sensor_options}"
         parts.append("\n")
         parts.append(
-            _render("tool", unit_name=unit_name, extruder_name=sections.get(extruder, extruder),
-                    sensor_options=tool_sensor_options(extruder in sections),
+            _render("tool", unit_name=unit_name, section_name=section_name,
+                    sensor_options=sensor_options,
                     led_options=tool_led_options(index, hydra))
         )
     return "".join(parts)

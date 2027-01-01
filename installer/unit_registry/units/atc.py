@@ -11,7 +11,6 @@ import tempfile
 from pathlib import Path
 from typing import List, Mapping, Optional
 
-from installer.config_editor.blocks import section_names
 from installer.platform_core.console import Console, Prompter
 from installer.platform_core.context import Context
 from installer.platform_core.fsops import safe_copy
@@ -122,17 +121,20 @@ class Atc(UnitType):
     def additional_refusal(self, ctx: Context, sel: UnitSelection) -> Optional[str]:
         """
         Refuse an ATC next to another toolchanger, since both would use the same extruders, and
-        a name that would give its config file the name of the Hydra board file.
+        a name that would give its config file the name of an existing or the Hydra board file.
 
         :param ctx: installer context
         :param sel: the user's unit choices
         :return Optional[str]: the reason, or None if the ATC can be added
         """
-        from installer.unit_registry.extruders import active_config_files
+        from installer.unit_registry.extruders import find_toolchanger
 
-        names = section_names(active_config_files(ctx), "AFC_Toolchanger")
-        if names:
-            return f"Toolchanger {names[0]} is already installed, only one is supported."
+        toolchanger = find_toolchanger(ctx)
+        if toolchanger is not None:
+            return f"Toolchanger {toolchanger} is already installed, only one is supported."
+        file_name = f"AFC_{sel.unit_name}.cfg"
+        if (ctx.afc_config_dir / file_name).exists():
+            return f"{file_name} already exists, please choose another name."
         if (sel.atc_board_type == "Hydra"
             and sel.unit_name == "Hydra"):
             return "The name Hydra is used by the Hydra board file, please choose another name."

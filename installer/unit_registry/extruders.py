@@ -11,7 +11,7 @@ import os
 import re
 import textwrap
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Set
+from typing import Dict, Iterator, List, Mapping, Optional, Set
 
 from installer.config_editor.document import ConfigDocument
 from installer.config_editor.edits import ensure_trailing_newline
@@ -23,6 +23,7 @@ from installer.unit_registry.selection import UnitSelection
 
 EXTRUDER_COUNT_ENV = "AFC_EXTRUDER_COUNT"  # testing only: force a synthetic extruder list
 _EXTRUDER_HEADER = re.compile(r"^\[(extruder\d*)\]\s*(?:[;#].*)?$")
+_TOOLCHANGER_HEADER = re.compile(r"^\[AFC_Toolchanger\s+([^\]]+)\]")
 _INCLUDE = re.compile(r"^\[include\s+(.+?)\]\s*(?:[;#].*)?$")
 _AFC_EXTRUDER_HEADER = re.compile(r"^\[AFC_extruder\s+([^\]]+)\]\s*(?:[;#].*)?$")
 _EXTRUDER_NAME_OPTION = re.compile(r"^extruder_name\s*:\s*(\S+)")
@@ -62,7 +63,11 @@ def find_printer_extruders(ctx: Context, env: Optional[Mapping[str, str]] = None
     if forced is not None:
         return ["extruder"] + [f"extruder{i}" for i in range(1, forced)]
     found: List[str] = []
-    _scan_file(ctx.printer_config_dir / "printer.cfg", found, set())
+    for line in _config_lines(ctx.printer_config_dir / "printer.cfg", set()):
+        header_match = _EXTRUDER_HEADER.match(line)
+        if (header_match
+            and header_match.group(1) not in found):
+            found.append(header_match.group(1))
     return found
 
 
@@ -112,13 +117,16 @@ def _included_files(path: Path, pattern: str) -> List[Path]:
     return [Path(name) for name in sorted(names)]
 
 
-def _scan_file(path: Path, found: List[str], visited: Set[Path]) -> None:
+def _config_lines(path: Path, visited: Set[Path]) -> Iterator[str]:
     """
-    Scan one config file for extruder headers, following its own includes.
+    The lines of a config file in the order Klipper reads them, without surrounding whitespace.
 
-    :param path: file to scan, ignored if it doesn't exist
-    :param found: extruder section names found so far, extended in place
-    :param visited: resolved paths already scanned, extended in place
+    The lines of an included file come in place of its `[include ...]` line. The include line
+    itself follows them, so the included file's last section doesn't run on past it.
+
+    :param path: file to read, ignored if it doesn't exist
+    :param visited: resolved paths already read, extended in place
+    :return Iterator[str]: the lines
     """
     if not path.is_file():
         return
@@ -128,53 +136,39 @@ def _scan_file(path: Path, found: List[str], visited: Set[Path]) -> None:
     visited.add(resolved)
     for line in path.read_text(errors="ignore").splitlines():
         stripped = line.strip()
-        header_match = _EXTRUDER_HEADER.match(stripped)
-        if header_match:
-            name = header_match.group(1)
-            if name not in found:
-                found.append(name)
-            continue
         include_match = _INCLUDE.match(stripped)
         if include_match:
             for included in _included_files(path, include_match.group(1)):
-                _scan_file(included, found, visited)
+                yield from _config_lines(included, visited)
+        yield stripped
 
 
-def active_config_files(ctx: Context) -> List[Path]:
+def _active_config_lines(ctx: Context) -> Iterator[str]:
     """
-    Every config file reachable from the active configuration.
-
-    These are the top-level `*.cfg` files in the AFC config directory and printer.cfg, each
-    followed by the files its `[include ...]` lines name.
+    The lines of printer.cfg and the files it includes, in the order Klipper reads them, then
+    those of any `*.cfg` file in the AFC config directory that it doesn't include.
 
     :param ctx: installer context
-    :return List[Path]: resolved paths of the existing files, without repeats
+    :return Iterator[str]: the lines
     """
-    found: List[Path] = []
+    visited: Set[Path] = set()
+    yield from _config_lines(ctx.printer_config_dir / "printer.cfg", visited)
     for path in sorted(ctx.afc_config_dir.glob("*.cfg")):
-        _collect_config_files(path, found)
-    _collect_config_files(ctx.printer_config_dir / "printer.cfg", found)
-    return found
+        yield from _config_lines(path, visited)
 
 
-def _collect_config_files(path: Path, found: List[Path]) -> None:
+def find_toolchanger(ctx: Context) -> Optional[str]:
     """
-    Add a config file and the files it includes, the same way Klipper follows includes.
+    The name of the first `[AFC_Toolchanger <name>]` section in the active configuration.
 
-    :param path: file to add, ignored if it doesn't exist
-    :param found: resolved paths found so far, extended in place
+    :param ctx: installer context
+    :return Optional[str]: the name, or None if there is no toolchanger
     """
-    if not path.is_file():
-        return
-    resolved = path.resolve()
-    if resolved in found:
-        return
-    found.append(resolved)
-    for line in path.read_text(errors="ignore").splitlines():
-        include_match = _INCLUDE.match(line.strip())
-        if include_match:
-            for included in _included_files(path, include_match.group(1)):
-                _collect_config_files(included, found)
+    for line in _active_config_lines(ctx):
+        header_match = _TOOLCHANGER_HEADER.match(line)
+        if header_match:
+            return header_match.group(1)
+    return None
 
 
 def find_afc_extruder_sections(ctx: Context) -> Dict[str, str]:
@@ -190,22 +184,9 @@ def find_afc_extruder_sections(ctx: Context) -> Dict[str, str]:
     :return Dict[str, str]: `{section_name: target_extruder_name}`
     """
     sections: Dict[str, str] = {}
-    for path in active_config_files(ctx):
-        _scan_afc_extruder_file(path, sections)
-    return sections
-
-
-def _scan_afc_extruder_file(path: Path, sections: Dict[str, str]) -> None:
-    """
-    Scan one config file for `[AFC_extruder ...]` sections.
-
-    :param path: file to scan
-    :param sections: section name -> target extruder, extended in place
-    """
     current: Optional[str] = None
-    for line in path.read_text(errors="ignore").splitlines():
-        stripped = line.strip()
-        header_match = _AFC_EXTRUDER_HEADER.match(stripped)
+    for line in _active_config_lines(ctx):
+        header_match = _AFC_EXTRUDER_HEADER.match(line)
         if header_match:
             current = header_match.group(1)
             # klipper merges repeated sections, so a target set by an earlier one still counts
@@ -213,12 +194,13 @@ def _scan_afc_extruder_file(path: Path, sections: Dict[str, str]) -> None:
             continue
         if current is None:
             continue
-        if stripped.startswith("["):
+        if line.startswith("["):
             current = None
             continue
-        name_match = _EXTRUDER_NAME_OPTION.match(stripped)
+        name_match = _EXTRUDER_NAME_OPTION.match(line)
         if name_match:
             sections[current] = name_match.group(1)
+    return sections
 
 
 def section_for_extruder(ctx: Context, target: str) -> Optional[str]:

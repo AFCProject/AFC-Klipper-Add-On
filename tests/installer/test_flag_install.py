@@ -398,6 +398,14 @@ class TestInstallAdditional:
         assert text.count("toolchanger_unit: Rack\n") == 3
         assert state.selection.atc_tools == 3
 
+    def test_adds_an_atc_next_to_a_boxturtle_with_the_default_name(self, make):
+        install(make, {"unit": "BoxTurtle_4Lane", "toolhead": "sensor", "sensor-pin": "PA1"})
+        state, deps = make({"unit": "ATC", "additional": "", "board": "None"})
+        assert (state.ctx.afc_config_dir / "AFC_Turtle_1.cfg").is_file()
+        flag_install._install_additional(state, deps, unit("ATC"))
+        assert state.selection.unit_name == "Tools_1"
+        assert (state.ctx.afc_config_dir / "AFC_Tools_1.cfg").is_file()
+
     def test_a_second_toolchanger_is_refused(self, make):
         install(make, {"unit": "ATC", "board": "None"})
         state, deps = make({"unit": "ATC", "additional": ""})

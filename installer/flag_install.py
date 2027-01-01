@@ -261,9 +261,6 @@ def _install_additional(state: MenuState, deps: MenuDeps, unit: UnitType) -> Non
         _fail(deps, "--box-uid only applies to CFS.")
     if not check_existing_unit_installed(state.ctx):
         _fail(deps, f"No existing unit installation found in {state.ctx.afc_config_dir}.")
-    refusal = unit.additional_refusal(state.ctx, state.selection)
-    if refusal is not None:
-        _fail(deps, refusal)
     _apply_unit_flags(state, deps, unit)
     UnitTypeMenu(state, deps, ADDITIONAL).choose(UNIT_TYPES.index(unit) + 1)
     menu = AdditionalOptionsMenu(state, deps)

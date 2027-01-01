@@ -1,7 +1,7 @@
 import re
 import shutil
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import pytest
 
@@ -11,6 +11,7 @@ from installer.ui_menus.install_options_menu import InstallOptionsMenu
 from installer.unit_registry.atc import (
     HYDRA_HOTENDS,
     TEMPLATE_DIR,
+    _tool_section_name,
     hydra_extruder_names,
     render_atc_config,
     tool_extruder_name,
@@ -103,6 +104,19 @@ class TestToolSensorOptions:
         assert self.options(True) == []
 
 
+class TestToolSectionName:
+    @pytest.mark.parametrize("sections,expected", [
+        ({}, "extruder1"),
+        ({"extruder1": "Left"}, "Left"),
+        ({"extruder": "extruder1"}, "atc_extruder1"),
+        ({"extruder": "extruder1", "extruder2": "atc_extruder1"}, "atc_atc_extruder1"),
+    ])
+    def test_it_reuses_the_tools_own_section_or_picks_a_free_name(
+        self, sections: Dict[str, str], expected: str
+    ) -> None:
+        assert _tool_section_name("extruder1", sections) == expected
+
+
 class TestTemplates:
     def test_the_three_template_files_ship(self) -> None:
         assert sorted(p.name for p in TEMPLATE_DIR.iterdir()) == [
@@ -112,7 +126,7 @@ class TestTemplates:
         for path in TEMPLATE_DIR.iterdir():
             text = path.read_text()
             assert set(re.findall(r"\$(\w+)", text)) <= {
-                "unit_name", "extruder_name", "sensor_options", "led_options"}
+                "unit_name", "section_name", "sensor_options", "led_options"}
             assert "$" not in re.sub(r"\$\w+", "", text), path.name
 
 
@@ -157,6 +171,14 @@ class TestRenderAtcConfig:
         assert "\npin_tool_start" not in shared
         assert "\ntoolchanger_unit: Rack\n" in shared
         assert "\npin_tool_start: virtual\n" in last
+
+    def test_a_default_name_taken_by_another_tool_gets_its_own_section(self) -> None:
+        text = render_atc_config("Rack", 2, existing={"extruder": "extruder1"})
+        shared, own = text.split("\n[AFC_extruder ")[1:]
+        assert shared.startswith("extruder1]\n")
+        assert "\nextruder_name:" not in shared
+        assert own.startswith("atc_extruder1]\ntoolchanger_unit: Rack\nextruder_name: extruder1\n")
+        assert "\npin_tool_start: virtual\n" in own
 
     def test_nothing_is_left_unrendered(self) -> None:
         assert "$" not in render_atc_config("Tools", 4)
@@ -355,7 +377,7 @@ class TestAtcAdditionalRefusal:
         (ctx.afc_config_dir / "AFC_Turtle_1.cfg").write_text(
             "#[AFC_Toolchanger Old]\n[AFC_stepper lane1]\n")
         write_printer_cfg(ctx, "extruder")
-        assert tool_unit().additional_refusal(ctx, UnitSelection()) is None
+        assert tool_unit().additional_refusal(ctx, UnitSelection(unit_name="Tools_1")) is None
 
     @pytest.mark.parametrize("name", ["AFC/AFC_Hardware.cfg", "printer.cfg"])
     def test_an_existing_toolchanger_refuses_it(
@@ -387,6 +409,18 @@ class TestAtcAdditionalRefusal:
     ) -> None:
         sel = UnitSelection(unit_name=name, atc_board_type=board)
         assert tool_unit().additional_refusal(make_ctx(printer_tree), sel) == expected
+
+    @pytest.mark.parametrize("name", ["Hardware", "auto_vars"])
+    def test_a_name_whose_config_file_exists_is_refused(
+        self, printer_tree: PrinterTree, name: str
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        ctx.afc_config_dir.mkdir(parents=True, exist_ok=True)
+        sel = UnitSelection(unit_name=name)
+        assert tool_unit().additional_refusal(ctx, sel) is None
+        (ctx.afc_config_dir / f"AFC_{name}.cfg").write_text("")
+        assert tool_unit().additional_refusal(ctx, sel) == (
+            "AFC_" + name + ".cfg already exists, please choose another name.")
 
 
 class TestAtcCopyHydra:
