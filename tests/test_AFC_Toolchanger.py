@@ -886,7 +886,6 @@ class TestToolSwap:
 
         results = {"new": MissingTool("T1", lane), "earlier": earlier, None: None}
         assert tool.afc.error.missing_tool == results[expected]
-        assert tool.afc.error.tool_change_failed is not success
 
     @pytest.mark.parametrize("in_print", [True, False])
     def test_a_custom_swap_that_raises_is_recorded_as_failed(self, in_print):
@@ -895,7 +894,6 @@ class TestToolSwap:
         tool.function.in_print.return_value = in_print
         tool.function.is_paused.return_value = False
         tool.afc.error.missing_tool = None
-        tool.afc.error.tool_change_failed = False
         lane = _make_lane_for_tool_swap()
         lane.current_map = "T1"
         lane.extruder_obj.custom_tool_swap = "MY_SWAP"
@@ -905,7 +903,6 @@ class TestToolSwap:
             tool.tool_swap(lane, gcmd=_build_gcmd())
 
         assert tool.afc.error.missing_tool == (MissingTool("T1", lane) if in_print else None)
-        assert tool.afc.error.tool_change_failed is True
         assert tool.afc.current_state == State.IDLE
         assert current.status == State.IDLE
         assert lane.extruder_obj.status == State.IDLE
@@ -2140,21 +2137,17 @@ class TestCmdAFCSetActiveTool:
 
     def test_the_tool_its_pin_sees_becomes_active(self):
         tool, exts = self._setup(DETECT_ABSENT, DETECT_PRESENT)
-        tool.afc.error.tool_change_failed = True
         gcmd = _build_gcmd({"EXTRUDER": "extruder1"})
         tool.cmd_AFC_SET_ACTIVE_TOOL(gcmd)
         assert tool.active_tool is exts[1]
-        assert tool.afc.error.tool_change_failed is False
         tool.afc.run_script.assert_called_once_with("ACTIVATE_EXTRUDER EXTRUDER=extruder1",
                                                     gcmd=gcmd)
         assert tool.logger.messages == [("info", "my_tc tool e1 set as mounted")]
 
     def test_a_tool_is_refused_when_only_another_pin_sees_one(self):
         tool, _ = self._setup(DETECT_ABSENT, DETECT_PRESENT)
-        tool.afc.error.tool_change_failed = True
         with pytest.raises(Exception) as exc:
             tool.cmd_AFC_SET_ACTIVE_TOOL(_build_gcmd({"EXTRUDER": "extruder"}))
-        assert tool.afc.error.tool_change_failed is True
         assert str(exc.value) == "e0 is not mounted, the detection pin does not see it"
         assert tool.active_tool is None
 

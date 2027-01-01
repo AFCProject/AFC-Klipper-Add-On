@@ -730,7 +730,6 @@ class AfcToolchanger(afcUnit):
         finally:
             # A failing custom swap macro raises
             lane.extruder_obj.next_pickup = False
-            self.afc.error.tool_change_failed = not success
             if needed_by_print:
                 self.afc.error.missing_tool = (None if success
                                                else MissingTool(lane.current_map, lane))
@@ -1089,7 +1088,6 @@ class AfcToolchanger(afcUnit):
             error_str = (f"Can't set {tool.name} as mounted, the detection pins also see "
                          f"{', '.join(others)}")
             raise gcmd.error(error_str)
-        self.afc.error.tool_change_failed = False
         if tool is None:
             self._adopt_tool(None)
             self._activate_mounted_tool(None, gcmd)

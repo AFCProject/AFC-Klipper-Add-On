@@ -104,7 +104,6 @@ class TestAfcErrorInit:
     def test_init_has_no_missing_tool(self):
         err, _ = _make_afc_error()
         assert err.missing_tool is None
-        assert err.tool_change_failed is False
 
     def test_init_registers_klippy_connect_handler(self):
         from tests.conftest import MockConfig, MockPrinter, MockAFC
@@ -247,10 +246,8 @@ class TestResetFailure:
     def test_reset_failure_clears_missing_tool(self):
         err, afc = _make_afc_error()
         err.missing_tool = MagicMock()
-        err.tool_change_failed = True
         err.reset_failure()
         assert err.missing_tool is None
-        assert err.tool_change_failed is False
 
     def test_reset_failure_logs_debug(self):
         err, afc = _make_afc_error()
@@ -1123,7 +1120,6 @@ class TestCmdAfcResume:
         afc.function.get_current_extruder.return_value = "extruder3" if mounted else None
         missing = err.missing_tool = MissingTool(
             "T3", _lane("extruder3", _tool("extruder3", mounted)))
-        err.tool_change_failed = True
         scripts = []
 
         def _run(script, *_a, **_k):
@@ -1151,7 +1147,6 @@ class TestCmdAfcResume:
         assert scripts == [SAVE_PAUSE, err.AFC_RENAME_RESUME_NAME]
         afc.restore_pos.assert_called_once_with(False)
         assert err.missing_tool is None
-        assert err.tool_change_failed is False
         assert afc.error_state is False
 
     def test_pause_position_is_kept_without_a_saved_position(self):
@@ -1175,7 +1170,6 @@ class TestCmdAfcResume:
         assert afc.error_state is True
         assert afc.position_saved is True
         assert err.missing_tool == missing
-        assert err.tool_change_failed is True
         assert err.logger.messages == [
             ("debug", "AFC_RESUME: Before User Restore"),
             ("info", "Still paused, the RESUME macro did not resume the print")]

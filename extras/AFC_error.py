@@ -63,8 +63,6 @@ class afcError:
         self.pause= False
         # RESUME is refused until this tool is ready
         self.missing_tool: Optional[MissingTool] = None
-        # Also set outside of a print, where a failed tool change does not set error_state
-        self.tool_change_failed = False
 
     def handle_connect(self) -> None:
         """
@@ -271,14 +269,12 @@ class afcError:
 
     def reset_failure(self) -> None:
         """
-        Common function to reset error_state, pause, failed tool change, and
-        position_saved variables
+        Common function to reset error_state, pause, missing_tool, and position_saved variables
         """
         self.logger.debug("Resetting failures")
         self.set_error_state(False)
         self.pause                        = False
         self.missing_tool                 = None
-        self.tool_change_failed           = False
         self.afc.position_saved           = False
         self.afc.position_saved_for_pause = False
         self.afc.in_toolchange            = False
@@ -393,7 +389,6 @@ class afcError:
             self.logger.info("Still paused, the RESUME macro did not resume the print")
             return
         self.missing_tool = None
-        self.tool_change_failed = False
 
         # The only time our resume should restore position is if there was an error that caused the pause
         if (self.afc.error_state

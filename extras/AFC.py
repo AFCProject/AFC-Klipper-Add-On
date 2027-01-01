@@ -3239,10 +3239,6 @@ class afc:
         D - Deadband in degrees Celsius. When specified, AFC will wait until the extruder is within
             +/- this value of the target temperature before continuing.
 
-        Without T, raises an error instead of heating when the current extruder is not mounted after
-        an AFC error or a failed tool change, so a macro can't go on to heat and purge a docked
-        tool.
-
         Usage
         -----
         `AFC_M109 T<extruder> S<temperature> D<deadband>`<br>
@@ -3320,19 +3316,6 @@ class afc:
                 return
         else:
             extruder = self.toolhead.get_extruder()
-            tool = self.tools.get(extruder.name)
-            # An error pauses the print but not the macro that started it. During a tool change the
-            # macros may heat, the new tool is not mounted yet.
-            if (wait
-                and temp > 0
-                and (self.error_state
-                     or self.error.tool_change_failed)
-                and self.current_state != State.TOOL_SWAP
-                and tool is not None
-                and not tool.on_shuttle()):
-                error_str = (f"M109: not heating {extruder.name}, it is not mounted after an "
-                             "error. Use the T parameter to heat a docked tool.")
-                raise gcmd.error(error_str)
 
         pheaters = self.printer.lookup_object('heaters')
         heater = extruder.get_heater()
