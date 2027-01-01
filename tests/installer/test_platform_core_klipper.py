@@ -19,6 +19,8 @@ from installer.platform_core.klipper_links import (
 )
 from installer.platform_core.system import (
     CommandRunner,
+    _query_state,
+    _restart_command,
     query_printer_status,
     restart_klipper,
     restart_service,
@@ -34,11 +36,17 @@ from tests.installer.fakes import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git required")
 EXCLUDE = Path(".git") / "info" / "exclude"
-NOT_IDLE_GENERIC = (
+NOT_IDLE_SERVICE = (
     "WARNING",
     "Your printer is not idle/ready, or its status could not be confirmed. Automatic "
-    "Klipper restart has been skipped; please restart the Klipper service manually "
-    "once the printer is idle.",
+    "Klipper restart has been skipped; please run 'sudo service klipper restart' once the "
+    "printer is idle. RESTART and FIRMWARE_RESTART do not reload AFC's Python code.",
+)
+NOT_IDLE_SYSTEMCTL = (
+    "WARNING",
+    "Your printer is not idle/ready, or its status could not be confirmed. Automatic "
+    "Klipper restart has been skipped; please run 'sudo systemctl restart klipper' once the "
+    "printer is idle. RESTART and FIRMWARE_RESTART do not reload AFC's Python code.",
 )
 NOT_IDLE_SNAPMAKER = (
     "WARNING",
@@ -381,6 +389,7 @@ class TestRestartService:
 
 class _Handler(BaseHTTPRequestHandler):
     body = b""
+    info = b""
     status = 200
     seen: List[str] = []
 
@@ -388,18 +397,20 @@ class _Handler(BaseHTTPRequestHandler):
         type(self).seen.append(self.path)
         self.send_response(type(self).status)
         self.end_headers()
-        self.wfile.write(type(self).body)
+        is_info = self.path == "/printer/info"
+        self.wfile.write(type(self).info if is_info else type(self).body)
 
     def log_message(self, *args: object) -> None:
         pass
 
 
 @pytest.fixture
-def moonraker() -> Iterator[Callable[[bytes, int], str]]:
+def moonraker() -> Iterator[Callable[..., str]]:
     servers: List[HTTPServer] = []
 
-    def start(body: bytes, status: int = 200) -> str:
-        handler = type("H", (_Handler,), {"body": body, "status": status, "seen": []})
+    def start(body: bytes, status: int = 200, info: bytes = b"") -> str:
+        handler = type("H", (_Handler,),
+                       {"body": body, "status": status, "info": info, "seen": []})
         server = HTTPServer(("127.0.0.1", 0), handler)
         servers.append(server)
         threading.Thread(
@@ -418,7 +429,58 @@ def idle_json(state: object) -> bytes:
     return json.dumps({"result": {"status": {"idle_timeout": {"state": state}}}}).encode()
 
 
+def info_json(state: object) -> bytes:
+    return json.dumps({"result": {"state": state}}).encode()
+
+
+# What Moonraker answers when a config error kept idle_timeout from being loaded
+NO_IDLE_TIMEOUT = b'{"result": {"status": {"idle_timeout": {}}}}'
+
+
+class TestQueryState:
+    def test_follows_the_keys_below_result(self, moonraker: Callable[..., str]) -> None:
+        url = moonraker(b'{"result": {"a": {"b": "found"}}}')
+        assert _query_state(url, "a", "b") == "found"
+
+    @pytest.mark.parametrize("state", [None, "null", ""])
+    def test_an_empty_state_is_an_empty_string(
+        self, moonraker: Callable[..., str], state: Optional[str]
+    ) -> None:
+        url = moonraker(b"", info=info_json(state))
+        assert _query_state(f"{url}/printer/info", "state") == ""
+
+    @pytest.mark.parametrize("body", [b"not json", b"{}", b'{"result": {}}', b"null"])
+    def test_a_missing_state_is_an_empty_string(
+        self, moonraker: Callable[..., str], body: bytes
+    ) -> None:
+        assert _query_state(moonraker(body), "state") == ""
+
+    def test_connection_refused_is_an_empty_string(self) -> None:
+        assert _query_state("http://127.0.0.1:1", "state") == ""
+
+
 class TestQueryPrinterStatus:
+    def test_klipper_that_failed_to_load_its_config_can_be_restarted(
+        self, moonraker: Callable[..., str]
+    ) -> None:
+        url = moonraker(NO_IDLE_TIMEOUT, info=info_json("error"))
+        assert query_printer_status(url) is True
+        seen = moonraker.handler.seen  # type: ignore[attr-defined]
+        assert seen == ["/printer/objects/query?idle_timeout", "/printer/info"]
+
+    @pytest.mark.parametrize("state", ["ready", "startup", "shutdown", None])
+    def test_other_klipper_states_without_idle_timeout_are_not_idle(
+        self, moonraker: Callable[..., str], state: Optional[str]
+    ) -> None:
+        url = moonraker(NO_IDLE_TIMEOUT, info=info_json(state))
+        assert query_printer_status(url) is False
+
+    def test_printing_is_never_overridden_by_the_klipper_state(
+        self, moonraker: Callable[..., str]
+    ) -> None:
+        url = moonraker(idle_json("Printing"), info=info_json("error"))
+        assert query_printer_status(url) is False
+
     @pytest.mark.parametrize("state", ["Ready", "Idle", "idle", "Printing "])
     def test_any_state_but_printing_counts_as_idle(
         self, moonraker: Callable[[bytes, int], str], state: str
@@ -468,6 +530,18 @@ class TestQueryPrinterStatus:
         query_printer_status(url)
         seen = moonraker.handler.seen  # type: ignore[attr-defined]
         assert seen == ["/printer/objects/query?idle_timeout"]
+
+
+class TestRestartCommand:
+    def test_uses_systemctl_when_available(self) -> None:
+        runner = FakeCommandRunner(existing=["systemctl"])
+        assert _restart_command(runner, "klipper") == ["sudo", "systemctl", "restart", "klipper"]
+        assert runner.calls == []
+
+    def test_falls_back_to_the_service_command(self) -> None:
+        runner = FakeCommandRunner()
+        assert _restart_command(runner, "klipper") == ["sudo", "service", "klipper", "restart"]
+        assert runner.calls == []
 
 
 class TestU1RestartKlipper:
@@ -551,7 +625,15 @@ class TestRestartKlipper:
         runner, console = FakeCommandRunner(), RecordingConsole()
         restart_klipper(make_ctx(printer_tree), console, runner, self.busy)
         assert runner.calls == []
-        assert console.messages == [NOT_IDLE_GENERIC]
+        assert console.messages == [NOT_IDLE_SERVICE]
+
+    def test_the_warning_names_systemctl_when_available(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        runner, console = FakeCommandRunner(existing=["systemctl"]), RecordingConsole()
+        restart_klipper(make_ctx(printer_tree), console, runner, self.busy)
+        assert runner.calls == []
+        assert console.messages == [NOT_IDLE_SYSTEMCTL]
 
     def test_busy_snapmaker_gets_the_firmware_config_hint(
         self, printer_tree: PrinterTree
@@ -577,4 +659,4 @@ class TestRestartKlipper:
         console, runner = RecordingConsole(), FakeCommandRunner()
         restart_klipper(ctx, console, runner)
         assert runner.calls == []
-        assert console.messages == [NOT_IDLE_GENERIC]
+        assert console.messages == [NOT_IDLE_SERVICE]

@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from http.client import HTTPException
 from pathlib import Path
-from typing import Callable, Optional, Sequence
+from typing import Callable, List, Optional, Sequence
 
 from installer.platform_core.console import Console
 from installer.platform_core.context import Context
@@ -58,11 +58,6 @@ class CommandRunner:
 
 
 _U1_INIT_SCRIPT = "/etc/init.d/S60klipper"
-_NOT_IDLE_WARNING = (
-    "Your printer is not idle/ready, or its status could not be confirmed. Automatic "
-    "Klipper restart has been skipped; please restart the Klipper service manually "
-    "once the printer is idle."
-)
 _NOT_IDLE_SNAPMAKER_WARNING = (
     "Please manually restart klipper through <ip_address>/firmware-config panel, "
     "or fully power-cycle printer."
@@ -83,6 +78,19 @@ def run_or_exit(runner: CommandRunner, argv: Sequence[str]) -> None:
         raise InstallerExit(result.returncode)
 
 
+def _restart_command(runner: CommandRunner, name: str) -> List[str]:
+    """
+    Build the restart command: `sudo systemctl`, or `sudo service` without systemd.
+
+    :param runner: command runner
+    :param name: service name
+    :return List[str]: command and arguments
+    """
+    if runner.exists("systemctl"):
+        return ["sudo", "systemctl", "restart", name]
+    return ["sudo", "service", name, "restart"]
+
+
 def restart_service(runner: CommandRunner, name: str) -> None:
     """
     Restart a service with `sudo systemctl`, or `sudo service` without systemd.
@@ -90,10 +98,7 @@ def restart_service(runner: CommandRunner, name: str) -> None:
     :param runner: command runner
     :param name: service name
     """
-    if runner.exists("systemctl"):
-        run_or_exit(runner, ["sudo", "systemctl", "restart", name])
-    else:
-        run_or_exit(runner, ["sudo", "service", name, "restart"])
+    run_or_exit(runner, _restart_command(runner, name))
 
 
 _HTTP_SCHEMES = ("http://", "https://")
@@ -115,26 +120,41 @@ def _fetch(url: str) -> bytes:
         return error_body
 
 
+def _query_state(url: str, *keys: str) -> str:
+    """
+    GET a Moonraker URL and read one state out of its JSON `result`.
+
+    :param url: address to request
+    :param keys: path of keys below `result`
+    :return str: the state, empty when it is missing or the request failed
+    """
+    try:
+        value = json.loads(_fetch(url).decode("utf-8", errors="replace"))["result"]
+        for key in keys:
+            value = value[key]
+    except (OSError, ValueError, HTTPException, KeyError, TypeError):
+        return ""
+    return "" if value in (None, "null") else str(value)
+
+
 def query_printer_status(moonraker_url: str) -> bool:
     """
     Ask Moonraker whether the printer is idle enough to restart Klipper.
 
+    Klipper loads `idle_timeout` after the config sections, so it is missing when one of
+    them failed to load. Klipper then reports `error` and cannot be printing.
+
     :param moonraker_url: Moonraker base URL as `address:port`
-    :return bool: True when a state was reported and it is not `Printing`. A non-http(s)
-        address is never queried and counts as not idle.
+    :return bool: True when a state was reported and it is not `Printing`, or when Klipper
+        failed to start. A non-http(s) address is never queried and counts as not idle.
     """
     if not moonraker_url.startswith(_HTTP_SCHEMES):
         return False
-    try:
-        body = _fetch(f"{moonraker_url}/printer/objects/query?idle_timeout")
-        payload = json.loads(body.decode("utf-8", errors="replace"))
-        state = payload["result"]["status"]["idle_timeout"]["state"]
-    except (OSError, ValueError, HTTPException, KeyError, TypeError):
-        return False
-    text = "" if state is None else str(state)
-    if text in ("", "null"):
-        return False
-    return text != "Printing"
+    state = _query_state(f"{moonraker_url}/printer/objects/query?idle_timeout",
+                         "status", "idle_timeout", "state")
+    if state:
+        return state != "Printing"
+    return _query_state(f"{moonraker_url}/printer/info", "state") == "error"
 
 
 def u1_restart_klipper(runner: CommandRunner, euid: Optional[int] = None) -> None:
@@ -183,7 +203,7 @@ def restart_klipper(
     euid: Optional[int] = None,
 ) -> None:
     """
-    Restart Klipper when the printer is idle, otherwise warn and leave it running.
+    Restart Klipper when it is idle or failed to start, otherwise warn and leave it running.
 
     The service restarted is the literal `klipper`, not the `-s` value.
 
@@ -201,4 +221,10 @@ def restart_klipper(
     elif ctx.is_snapmaker:
         console.print_msg("WARNING", _NOT_IDLE_SNAPMAKER_WARNING)
     else:
-        console.print_msg("WARNING", _NOT_IDLE_WARNING)
+        command = " ".join(_restart_command(runner, "klipper"))
+        console.print_msg(
+            "WARNING",
+            "Your printer is not idle/ready, or its status could not be confirmed. Automatic "
+            f"Klipper restart has been skipped; please run '{command}' once the printer is "
+            "idle. RESTART and FIRMWARE_RESTART do not reload AFC's Python code.",
+        )
