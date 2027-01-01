@@ -53,6 +53,11 @@ except: raise error(ERROR_STR.format(import_lib="AFC", trace=traceback.format_ex
 try: from extras.AFC_lane import AFCMoveWarning, SpeedMode, AssistActive
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
 
+try: from extras.AFC_error import MissingTool
+except:
+    error_str = ERROR_STR.format(import_lib="AFC_error", trace=traceback.format_exc())
+    raise error(error_str)
+
 # Either backend of a toolchanger unit
 AFCToolchangerUnit = Union["AfcToolchanger", "AfcKtc"]
 
@@ -708,24 +713,34 @@ class AfcToolchanger(afcUnit):
         self._increase_unselect()
         self.afc.function.log_toolhead_pos("Before toolswap: ")
         self.afc.afcDeltaTime.log_with_time("Performing tool swap")
+        # Read before the swap, a failure pauses. A swap run by hand while paused does not change
+        # the tool the print needs.
+        needed_by_print = (self.function.in_print()
+                           and not self.function.is_paused())
 
-        if self.refuse_during_calibration(gcmd):
-            success = False
-        elif lane.extruder_obj.custom_tool_swap:
-            self._custom_swap(lane, gcmd)
-            success = True
-        else:
-            success = self._native_swap(lane, gcmd, restore_axes)
-        lane.extruder_obj.next_pickup = False
-
-        if current_extruder:
-            current_extruder.status = State.IDLE
-
+        success = False
+        try:
+            if self.refuse_during_calibration(gcmd):
+                return False
+            if lane.extruder_obj.custom_tool_swap:
+                self._custom_swap(lane, gcmd)
+                success = True
+            else:
+                success = self._native_swap(lane, gcmd, restore_axes)
+        finally:
+            # A failing custom swap macro raises
+            lane.extruder_obj.next_pickup = False
+            if needed_by_print:
+                self.afc.error.missing_tool = (None if success
+                                               else MissingTool(lane.current_map, lane))
+            if current_extruder:
+                current_extruder.status = State.IDLE
+            if not success:
+                lane.extruder_obj.status = State.IDLE
+                # AFC_error leaves the error state in place, any other state is stale
+                if self.afc.current_state == State.TOOL_SWAP:
+                    self.afc.current_state = State.IDLE
         if not success:
-            lane.extruder_obj.status = State.IDLE
-            # AFC_error leaves the error state in place, any other state is stale
-            if self.afc.current_state == State.TOOL_SWAP:
-                self.afc.current_state = State.IDLE
             return False
 
         self.afc.function.handle_activate_extruder(0, gcmd=gcmd)
@@ -753,12 +768,18 @@ class AfcToolchanger(afcUnit):
         :param lane: Lane whose extruder to swap to
         :param gcmd: command context the macro is run through
         """
+        saved_position = list(self.afc.last_gcode_position)
         # Save the current position before switching tools and subtract offsets
         for i in range(0, 3):
             self.afc.last_gcode_position[i] -= self.afc.gcode_move.base_position[i]
         self.logger.info(f"Running custom select: {lane.extruder_obj.custom_tool_swap}")
-        self._run_custom_macro(f"{lane.extruder_obj.custom_tool_swap}", lane.extruder_obj,
-                               lane, gcmd)
+        try:
+            self._run_custom_macro(f"{lane.extruder_obj.custom_tool_swap}", lane.extruder_obj,
+                                   lane, gcmd)
+        except Exception:
+            # The saved base position does not change either, so RESUME returns to the print
+            self.afc.last_gcode_position = saved_position
+            raise
         # Update the last_gcode_position to reflect the new base position after the tool swap.
         for i in range(0, 3):
             self.afc.last_gcode_position[i] += self.afc.gcode_move.base_position[i]

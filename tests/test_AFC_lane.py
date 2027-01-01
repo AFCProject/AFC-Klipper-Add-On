@@ -4338,6 +4338,29 @@ class TestPerformInfiniteRunout:
         assert lane2.status is AFCLaneState.INFINITE_RUNOUT
         afc.gcode.run_script_from_command.assert_not_called()
 
+    @pytest.mark.parametrize("error_state, tool_missing",
+                             [(True, True), (True, False), (False, True)],
+                             ids=["swap_failed", "other_error", "succeeded"])
+    def test_failed_swap_keeps_the_command_of_the_empty_lane(self, error_state, tool_missing):
+        from extras.AFC_error import MissingTool
+        lane = _make_real_afc_lane("lane1")
+        lane2 = _make_real_afc_lane("lane2")
+        afc = lane.afc
+        afc.lanes = {"lane1": lane, "lane2": lane2}
+        afc.current = "lane1"
+        lane.runout_lane = "lane2"
+        lane.current_map = "T3"
+        lane.unit_obj = MagicMock()
+        lane.extruder_obj = lane2.extruder_obj = MagicMock()
+        missing = MissingTool("T1", lane2) if tool_missing else None
+        afc.error.missing_tool = missing
+        afc.error_state = error_state
+        lane._perform_infinite_runout("callback")
+        afc.CHANGE_TOOL.assert_called_once_with(lane2, restore_pos=False, gcmd="callback")
+        assert afc.error.missing_tool == (
+            MissingTool("T3", lane2, lane) if error_state and tool_missing else missing)
+        assert lane.logger.messages == [("info", "Infinite Spool triggered for lane1")]
+
     @staticmethod
     def _change_tool_lanes(tail_pending, change_tool_effect=None):
         afc = MockAFC()

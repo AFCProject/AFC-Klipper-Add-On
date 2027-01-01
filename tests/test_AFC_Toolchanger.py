@@ -13,6 +13,7 @@ from afc_lib.toolchanger import (AFCToolGcodeTransform, DETECT_ABSENT, DETECT_PR
                                  DETECT_UNAVAILABLE)
 from extras.AFC_Toolchanger import AfcToolchanger
 from extras.AFC import State
+from extras.AFC_error import MissingTool
 from extras.AFC_lane import AFCMoveWarning
 from tests.test_AFC_extruder import _make_extruder_obj
 
@@ -858,6 +859,56 @@ class TestToolSwap:
         assert lane.extruder_obj.status == State.IDLE
         assert tool.afc.current_state == State.IDLE
 
+    @pytest.mark.parametrize("success, in_print, paused, expected", [
+        (False, True, False, "new"),
+        (True, True, False, None),
+        (False, False, False, "earlier"),
+        (False, True, True, "earlier"),
+    ], ids=["failed", "succeeded", "not_printing", "already_paused"])
+    def test_tool_a_print_needs_is_remembered(self, success, in_print, paused, expected):
+        tool = _make_toolchanger_for_tool_swap()
+        tool.function.get_current_extruder_obj.return_value = None
+        tool.function.in_print.return_value = in_print
+        tool.function.is_paused.return_value = paused
+        earlier = MissingTool("T3", MagicMock())
+        tool.afc.error.missing_tool = earlier
+        lane = _make_lane_for_tool_swap()
+        lane.current_map = "T1"
+
+        def _swap(*_a, **_k):
+            # A failed swap pauses before it returns
+            tool.function.is_paused.return_value = paused or not success
+            return success
+
+        tool._native_swap.side_effect = _swap
+
+        assert tool.tool_swap(lane, gcmd=_build_gcmd()) is success
+
+        results = {"new": MissingTool("T1", lane), "earlier": earlier, None: None}
+        assert tool.afc.error.missing_tool == results[expected]
+
+    @pytest.mark.parametrize("in_print", [True, False])
+    def test_a_custom_swap_that_raises_is_recorded_as_failed(self, in_print):
+        tool = _make_toolchanger_for_tool_swap()
+        current = tool.function.get_current_extruder_obj.return_value
+        tool.function.in_print.return_value = in_print
+        tool.function.is_paused.return_value = False
+        tool.afc.error.missing_tool = None
+        lane = _make_lane_for_tool_swap()
+        lane.current_map = "T1"
+        lane.extruder_obj.custom_tool_swap = "MY_SWAP"
+        tool._custom_swap = MagicMock(side_effect=RuntimeError("macro failed"))
+
+        with pytest.raises(RuntimeError, match="macro failed"):
+            tool.tool_swap(lane, gcmd=_build_gcmd())
+
+        assert tool.afc.error.missing_tool == (MissingTool("T1", lane) if in_print else None)
+        assert tool.afc.current_state == State.IDLE
+        assert current.status == State.IDLE
+        assert lane.extruder_obj.status == State.IDLE
+        assert lane.extruder_obj.next_pickup is False
+        tool.afc.function.handle_activate_extruder.assert_not_called()
+
     def test_lane_extruder_status_pickup_and_next_pickup_during_swap(self):
         """lane.extruder_obj.status is TOOL_PICKUP and next_pickup is True
         while the dock/pickup sequence runs."""
@@ -1172,6 +1223,24 @@ class TestCustomSwap:
 
         assert seen["during"] == [9.0, 18.0, 2.0, 100.0]
         assert tool.afc.last_gcode_position == [10.5, 20.5, 5.5, 100.0]
+
+    def test_saved_position_is_kept_when_the_macro_raises(self):
+        tool = _make_toolchanger_for_tool_swap()
+        tool.afc.last_gcode_position = [10.0, 20.0, 5.0, 100.0]
+        tool.afc.gcode_move.base_position = [1.0, 2.0, 3.0, 4.0]
+        lane = _make_lane_for_tool_swap()
+        lane.extruder_obj.custom_tool_swap = "MY_CUSTOM_SWAP"
+
+        def _macro(script):
+            tool.afc.gcode_move.base_position = [1.5, 2.5, 3.5, 4.0]
+            raise RuntimeError("macro failed")
+
+        tool.afc.gcode.run_script_from_command = MagicMock(side_effect=_macro)
+
+        with pytest.raises(RuntimeError, match="macro failed"):
+            tool._custom_swap(lane, _build_gcmd())
+
+        assert tool.afc.last_gcode_position == [10.0, 20.0, 5.0, 100.0]
 
     def test_tracks_the_tool_the_macro_mounted(self):
         tool = _make_toolchanger_for_tool_swap()
@@ -3056,6 +3125,13 @@ class TestModuleImportGuard:
             _exec_afc_toolchanger_with_blocked_dependency("extras.AFC_lane")
         assert str(exc_info.value).startswith(
             "Error trying to import AFC_lane, please rerun install-afc.sh"
+        )
+
+    def test_afc_error_import_failure_raises_configparser_error(self):
+        with pytest.raises(configparser.Error) as exc_info:
+            _exec_afc_toolchanger_with_blocked_dependency("extras.AFC_error")
+        assert str(exc_info.value).startswith(
+            "Error trying to import AFC_error, please rerun install-afc.sh"
         )
 
 

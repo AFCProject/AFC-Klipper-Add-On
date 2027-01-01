@@ -1,0 +1,62 @@
+# Resuming a print after a failed tool change
+#
+# The simulated detection pin always sees a tool, so a tool change is refused while AFC has no
+# active tool. That fails like a missed pickup, without a gcode error that would end the test.
+#
+# Prerequisites:
+#   - test/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_toolchanger_atc_failed_swap.cfg
+
+PREP
+AFC_CLEAR_MESSAGE
+# An earlier run leaves the commands swapped
+SET_MAP LANE=extruder MAP=T0
+G28
+G1 X50 Y120 Z10 F6000
+SET_ATTR OBJECT=print_stats ATTR=state VALUE="'printing'"
+SET_ATTR OBJECT="AFC_Toolchanger Tools" ATTR=active_tool VALUE=None
+
+T1
+ASSERT TEST="{ printer.pause_resume.is_paused }"
+ASSERT TEST="{ printer.AFC.error_state }"
+ASSERT TEST="{ printer.toolhead.position.x == 190 }"
+
+# Refused without moving, the print needs extruder1
+RESUME
+ASSERT TEST="{ printer.pause_resume.is_paused }"
+ASSERT TEST="{ printer.AFC.error_state }"
+ASSERT TEST="{ printer.toolhead.position.x == 190 }"
+
+# A RESUME macro that refuses leaves everything in place for the next one
+AFC_SET_ACTIVE_TOOL EXTRUDER=extruder1
+SET_GCODE_VARIABLE MACRO=RESUME VARIABLE=refuse VALUE=1
+RESUME
+ASSERT TEST="{ printer.pause_resume.is_paused }"
+ASSERT TEST="{ printer.AFC.position_saved }"
+ASSERT TEST="{ printer.toolhead.position.x == 190 }"
+
+# Klipper's resume stays at the parked position, then AFC moves back to the print
+SET_GCODE_VARIABLE MACRO=RESUME VARIABLE=refuse VALUE=0
+RESUME
+ASSERT TEST="{ not printer.pause_resume.is_paused }"
+ASSERT TEST="{ not printer.AFC.error_state }"
+ASSERT TEST="{ printer['gcode_macro _RECORD'].position | map('int') | list == [190, 180, 60] }"
+ASSERT TEST="{ printer.toolhead.position.x == 50 }"
+ASSERT TEST="{ printer.toolhead.position.y == 120 }"
+ASSERT TEST="{ printer.toolhead.position.z == 10 }"
+
+# Fails again, this time T0 is remapped to the tool that is mounted
+SET_ATTR OBJECT="AFC_Toolchanger Tools" ATTR=active_tool VALUE=None
+T0
+ASSERT TEST="{ printer.pause_resume.is_paused }"
+AFC_SET_ACTIVE_TOOL EXTRUDER=extruder1
+RESUME
+ASSERT TEST="{ printer.pause_resume.is_paused }"
+SET_MAP LANE=extruder1 MAP=T0
+RESUME
+ASSERT TEST="{ not printer.pause_resume.is_paused }"
+ASSERT TEST="{ printer['AFC_Toolchanger Tools'].tool == 'extruder1' }"
+ASSERT TEST="{ printer.toolhead.position.x == 50 }"
