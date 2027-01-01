@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [01-01-2027]
+### Fixed
+- Issue where installer would crash when adding a unit if printer.cfg had an include with an absolute path
+
 ## [12-26-2026]
 ### Updated
 - Moved code/files to new afc_lib structure
