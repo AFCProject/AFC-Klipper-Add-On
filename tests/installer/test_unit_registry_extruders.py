@@ -6,6 +6,7 @@ import pytest
 from installer.platform_core.context import Context
 from installer.platform_core.errors import InstallerExit
 from installer.unit_registry.extruders import (
+    _included_files,
     apply_unit_extruder,
     find_afc_extruder_sections,
     find_printer_extruders,
@@ -76,6 +77,18 @@ class TestFindPrinterExtruders:
         (tools / "b.cfg").write_text("[extruder1]\n")
 
         assert find_printer_extruders(ctx) == ["extruder", "extruder1"]
+
+    @pytest.mark.parametrize("pattern", ["toolhead.cfg", "*.cfg"])
+    def test_follows_an_absolute_include(self, tmp_path: Path, pattern: str) -> None:
+        ctx = _ctx(tmp_path)
+        vendor = tmp_path / "vendor"
+        vendor.mkdir()
+        (vendor / "toolhead.cfg").write_text("[extruder1]\n")
+        (ctx.printer_config_dir / "printer.cfg").write_text(
+            f"[include {vendor}/{pattern}]\n[extruder]\n"
+        )
+
+        assert find_printer_extruders(ctx) == ["extruder1", "extruder"]
 
     def test_a_circular_include_does_not_hang(self, tmp_path: Path) -> None:
         ctx = _ctx(tmp_path)
@@ -156,6 +169,31 @@ def _write_template(ctx: Context, text: str) -> Path:
     path = templates / "AFC_Hardware-AFC.cfg"
     path.write_text(text)
     return path
+
+
+class TestIncludedFiles:
+    def _files(self, tmp_path: Path) -> Path:
+        """Two files in `tools`, next to the config file the include is in."""
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        (tools / "b.cfg").touch()
+        (tools / "a.cfg").touch()
+        return tools
+
+    def test_relative_glob_is_sorted(self, tmp_path: Path) -> None:
+        tools = self._files(tmp_path)
+
+        assert _included_files(tmp_path / "printer.cfg", "tools/*.cfg") == [
+            tools / "a.cfg", tools / "b.cfg"]
+
+    def test_absolute_path_ignores_the_folder_of_the_config(self, tmp_path: Path) -> None:
+        tools = self._files(tmp_path)
+
+        assert _included_files(Path("/elsewhere/printer.cfg"), f"{tools}/a.cfg") == [
+            tools / "a.cfg"]
+
+    def test_no_match_is_empty(self, tmp_path: Path) -> None:
+        assert _included_files(tmp_path / "printer.cfg", "missing.cfg") == []
 
 
 class TestShouldApplyUnitExtruder:
@@ -274,6 +312,19 @@ class TestFindAfcExtruderSections:
         _write_hardware(ctx, "[AFC_extruder extruder]\n")
 
         assert find_afc_extruder_sections(ctx) == {"extruder": "extruder"}
+
+    def test_follows_an_absolute_include_from_printer_cfg(self, tmp_path: Path) -> None:
+        ctx = _ctx(tmp_path)
+        vendor = tmp_path / "vendor"
+        vendor.mkdir()
+        (vendor / "toolhead.cfg").write_text(
+            "[AFC_extruder MyExtruder]\nextruder_name: extruder1\n"
+        )
+        (ctx.printer_config_dir / "printer.cfg").write_text(
+            f"[include {vendor}/toolhead.cfg]\n[extruder]\n"
+        )
+
+        assert find_afc_extruder_sections(ctx) == {"MyExtruder": "extruder1"}
 
     def test_a_circular_include_from_printer_cfg_does_not_hang(
         self, tmp_path: Path

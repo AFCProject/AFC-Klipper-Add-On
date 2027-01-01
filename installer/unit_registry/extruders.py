@@ -6,6 +6,7 @@
 """Detecting the printer's extruders and wiring the chosen one into a unit."""
 from __future__ import annotations
 
+import glob
 import os
 import re
 import textwrap
@@ -97,6 +98,19 @@ def _forced_extruder_count(env: Mapping[str, str]) -> Optional[int]:
     return count if count > 0 else None
 
 
+def _included_files(path: Path, pattern: str) -> List[Path]:
+    """
+    Files an `[include ...]` line refers to, resolved the same way Klipper does.
+
+    Uses `glob.glob` as `Path.glob` raises on an absolute pattern, which Klipper allows.
+
+    :param path: config file the include line is in
+    :param pattern: file name or glob, absolute or relative to the folder of `path`
+    :return List[Path]: matching files in sorted order, empty when nothing matches
+    """
+    return [Path(name) for name in sorted(glob.glob(os.path.join(path.parent, pattern)))]
+
+
 def _scan_file(path: Path, found: List[str], visited: Set[Path]) -> None:
     """
     Scan one config file for extruder headers, following its own includes.
@@ -121,7 +135,7 @@ def _scan_file(path: Path, found: List[str], visited: Set[Path]) -> None:
             continue
         include_match = _INCLUDE.match(stripped)
         if include_match:
-            for included in sorted(path.parent.glob(include_match.group(1))):
+            for included in _included_files(path, include_match.group(1)):
                 _scan_file(included, found, visited)
 
 
@@ -178,7 +192,7 @@ def _scan_afc_extruder_file(
         include_match = _INCLUDE.match(stripped)
         if include_match:
             current = None
-            for included in sorted(path.parent.glob(include_match.group(1))):
+            for included in _included_files(path, include_match.group(1)):
                 _scan_afc_extruder_file(included, sections, visited)
             continue
         if current is None:
