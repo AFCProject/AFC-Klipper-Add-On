@@ -1,12 +1,14 @@
 from pathlib import Path
-from typing import Dict
+from typing import Dict, List
 
 import pytest
 
 from installer.platform_core.context import Context
 from installer.platform_core.errors import InstallerExit
 from installer.unit_registry.extruders import (
+    _collect_config_files,
     _included_files,
+    active_config_files,
     apply_unit_extruder,
     find_afc_extruder_sections,
     find_printer_extruders,
@@ -239,6 +241,41 @@ class TestShouldApplyUnitExtruder:
         assert should_apply_unit_extruder(ctx) is True
 
 
+class TestActiveConfigFiles:
+    def test_it_follows_includes_and_lists_each_file_once(self, tmp_path: Path) -> None:
+        ctx = _ctx(tmp_path)
+        _write_hardware(ctx, "[include mcu/board.cfg]\n")
+        cfg = ctx.printer_config_dir
+        (ctx.afc_config_dir / "mcu").mkdir()
+        (ctx.afc_config_dir / "mcu" / "board.cfg").write_text("")
+        (ctx.afc_config_dir / "mcu" / "unused.cfg").write_text("")
+        (cfg / "printer.cfg").write_text("[include AFC/*.cfg]\n#[include off.cfg]\n"
+                                         "[include tools.cfg]\n[include missing.cfg]\n")
+        (cfg / "off.cfg").write_text("")
+        (cfg / "tools.cfg").write_text("[include printer.cfg]\n")
+        assert active_config_files(ctx) == [
+            path.resolve() for path in (
+                ctx.afc_config_dir / "AFC_Hardware.cfg", ctx.afc_config_dir / "mcu" / "board.cfg",
+                cfg / "printer.cfg", cfg / "tools.cfg")]
+
+    def test_nothing_exists_yet(self, tmp_path: Path) -> None:
+        assert active_config_files(_ctx(tmp_path)) == []
+
+
+class TestCollectConfigFiles:
+    def test_a_missing_file_adds_nothing(self, tmp_path: Path) -> None:
+        found: List[Path] = []
+        _collect_config_files(tmp_path / "none.cfg", found)
+        assert found == []
+
+    def test_a_file_already_found_is_not_added_again(self, tmp_path: Path) -> None:
+        path = tmp_path / "a.cfg"
+        path.write_text("")
+        found = [path.resolve()]
+        _collect_config_files(path, found)
+        assert found == [path.resolve()]
+
+
 class TestFindAfcExtruderSections:
     def test_no_cfg_files_returns_empty_dict(self, tmp_path: Path) -> None:
         ctx = _ctx(tmp_path)
@@ -264,6 +301,19 @@ class TestFindAfcExtruderSections:
         )
 
         assert find_afc_extruder_sections(ctx) == {"MyExtruder": "extruder1"}
+
+    @pytest.mark.parametrize("first,second", [
+        ("extruder_name: extruder1\n", "toolchanger_unit: Tools_1\n"),
+        ("toolchanger_unit: Tools_1\n", "extruder_name: extruder1\n"),
+    ])
+    def test_a_repeated_section_keeps_the_target_set_in_either_file(
+        self, tmp_path: Path, first: str, second: str
+    ) -> None:
+        ctx = _ctx(tmp_path)
+        _write_hardware(ctx, f"[AFC_extruder e1]\n{first}")
+        (ctx.afc_config_dir / "AFC_Tools_1.cfg").write_text(f"[AFC_extruder e1]\n{second}")
+
+        assert find_afc_extruder_sections(ctx) == {"e1": "extruder1"}
 
     def test_a_commented_out_extruder_name_is_not_matched(self, tmp_path: Path) -> None:
         ctx = _ctx(tmp_path)

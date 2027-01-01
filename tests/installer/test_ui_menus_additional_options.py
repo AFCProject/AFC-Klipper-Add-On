@@ -239,8 +239,36 @@ class TestExtruderRow:
         menu.step()
         assert state.selection.extruder == "extruder"
 
+    def test_a_type_without_one_toolhead_extruder_has_no_row(self, tmp_path: Path) -> None:
+        menu, state, _, _, _ = build(tmp_path, [], itype="ATC", buffer="None")
+        write_printer_extruders(state.ctx, "extruder", "extruder1")
+        assert row_texts(menu.view()) == [
+            "Unit type : ATC", "", "1. Toolchanger Name : Tools_1", "2. Tool Count : 1",
+            "3. Heater Board : Hydra", *FOOTER,
+        ]
+
 
 class TestInstallKey:
+    def test_a_refused_unit_shows_the_reason_and_installs_nothing(self, tmp_path: Path) -> None:
+        menu, state, deps, _, _ = build(tmp_path, ["i"], itype="ATC", buffer="None")
+        (state.ctx.afc_config_dir / "AFC_Hardware.cfg").write_text("[AFC_Toolchanger Rack]\n")
+        assert menu.step() == "additional_options"
+        assert calls(deps) == []
+        assert state.message == (
+            "Toolchanger Rack is already installed, only one is supported.")
+
+    def test_the_extruder_choice_is_not_applied_without_one_toolhead_extruder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: List[str] = []
+        monkeypatch.setattr(module, "apply_unit_extruder", lambda *args: seen.append("applied"))
+        menu, state, deps, console, _ = build(tmp_path, ["i"], itype="ATC", buffer="None")
+        write_printer_extruders(state.ctx, "extruder", "extruder1")
+        assert menu.step() == "main"
+        assert calls(deps) == ["install_additional"]
+        assert seen == []
+        assert console.messages == []
+
     def test_own_buffer_installs_applies_the_buffer_and_returns_to_main(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

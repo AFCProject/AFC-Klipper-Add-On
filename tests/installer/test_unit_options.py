@@ -373,7 +373,7 @@ class TestUnitTypeFlagOptions:
 
 class TestUnitTypeAdditionalRefusal:
     def test_a_unit_adds_another_by_default(self, tmp_path: Path) -> None:
-        assert PlainUnit().additional_refusal(make_ctx(tmp_path)) is None
+        assert PlainUnit().additional_refusal(make_ctx(tmp_path), UnitSelection()) is None
 
 
 class TestQuattroBoxCycling:
@@ -440,7 +440,7 @@ class TestUnitOptionLists:
         assert all(v in ([], [False]) for k, v in flags.items() if k != "EMU")
 
     def test_every_additional_name_option_uses_the_additional_prompt(self) -> None:
-        for unit in (u for u in UNIT_TYPES if u.additional_supported):
+        for unit in UNIT_TYPES:
             names = [o for o in unit.additional_options() if o.label.endswith(" Name")]
             assert names and all(getattr(o, "additional_prompt") for o in names), unit.key
 

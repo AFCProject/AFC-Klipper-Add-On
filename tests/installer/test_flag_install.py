@@ -388,6 +388,29 @@ class TestInstallAdditional:
         assert (state.ctx.afc_config_dir / "AFC_CFS_2.cfg").is_file()
         assert uid in (state.ctx.afc_config_dir / "AFC_CFS_1.cfg").read_text()
 
+    def test_adds_an_atc(self, make):
+        install(make, CFS_FLAGS)
+        state, deps = make({"unit": "ATC", "additional": "", "name": "Rack", "tools": "3",
+                            "board": "None"})
+        flag_install._install_additional(state, deps, unit("ATC"))
+        assert deps.prompter.prompts == []
+        text = (state.ctx.afc_config_dir / "AFC_Rack.cfg").read_text()
+        assert text.count("toolchanger_unit: Rack\n") == 3
+        assert state.selection.atc_tools == 3
+
+    def test_a_second_toolchanger_is_refused(self, make):
+        install(make, {"unit": "ATC", "board": "None"})
+        state, deps = make({"unit": "ATC", "additional": ""})
+        assert refused(flag_install._install_additional, state, deps, unit("ATC")) == [
+            "Toolchanger Tools is already installed, only one is supported."]
+
+    def test_an_atc_named_like_the_hydra_file_writes_nothing(self, make):
+        install(make, CFS_FLAGS)
+        state, deps = make({"unit": "ATC", "additional": "", "name": "Hydra"})
+        assert refused(flag_install._install_additional, state, deps, unit("ATC")) == [
+            "The name Hydra is used by the Hydra board file, please choose another name."]
+        assert not (state.ctx.afc_config_dir / "AFC_Hydra.cfg").exists()
+
     def test_name_in_use(self, make):
         install(make, CFS_FLAGS)
         state, deps = make({"unit": "CFS", "additional": "", "name": "CFS_1"})

@@ -56,8 +56,7 @@ class TestView:
     @pytest.mark.parametrize("mode", [INSTALL, ADDITIONAL])
     def test_the_types_take_half_as_many_rows(self, tmp_path: Path, mode: str) -> None:
         menu, _, _, _, _ = build(tmp_path, mode, [])
-        offered = [u for u in UNIT_TYPES if mode == INSTALL or u.additional_supported]
-        assert row_texts(menu.view()).index("") == -(-len(offered) // 2)
+        assert row_texts(menu.view()).index("") == -(-len(UNIT_TYPES) // 2)
 
     def test_each_mode_has_its_own_heading(self, tmp_path: Path) -> None:
         install, _, _, _, _ = build(tmp_path, INSTALL, [])

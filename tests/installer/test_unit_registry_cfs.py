@@ -328,21 +328,22 @@ class TestCfsInstallAdditional:
 
 class TestCfsAdditionalRefusal:
     def test_no_cfs_yet_adds_one(self, printer_tree: PrinterTree) -> None:
-        assert unit().additional_refusal(make_ctx(printer_tree)) is None
+        assert unit().additional_refusal(make_ctx(printer_tree), UnitSelection()) is None
 
     def test_a_chain_with_room_adds_one(self, printer_tree: PrinterTree) -> None:
         ctx = make_ctx(printer_tree)
         put(ctx, "AFC_CFS_1.cfg", first_box_file(UID_A))
         for n in (2, 3):
             put(ctx, f"AFC_CFS_{n}.cfg", box_section(f"CFS_{n}", n))
-        assert unit().additional_refusal(ctx) is None
+        assert unit().additional_refusal(ctx, UnitSelection()) is None
 
     def test_a_full_chain_says_so(self, printer_tree: PrinterTree) -> None:
         ctx = make_ctx(printer_tree)
         put(ctx, "AFC_CFS_1.cfg", first_box_file(UID_A))
         for n in (2, 3, 4):
             put(ctx, f"AFC_CFS_{n}.cfg", box_section(f"CFS_{n}", n))
-        assert unit().additional_refusal(ctx) == "A CFS chain takes at most 4 boxes."
+        assert unit().additional_refusal(ctx, UnitSelection()) == (
+            "A CFS chain takes at most 4 boxes.")
 
 
 def text_of(ctx: Context, name: str) -> str:

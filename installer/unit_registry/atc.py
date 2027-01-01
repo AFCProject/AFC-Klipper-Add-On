@@ -3,18 +3,26 @@
 # Copyright (C) 2026 AFCProject
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-"""Generate the ATC hardware file and fit the Hydra board file to the tools."""
+"""Generate the ATC config file and fit the Hydra board file to the tools."""
 from __future__ import annotations
 
 from pathlib import Path
 from string import Template
-from typing import List
+from typing import List, Mapping, Optional
 
 from installer.config_editor.blocks import remove_section_block, set_key_in_section
 from installer.config_editor.sections import delete_section
 
 TEMPLATE_DIR = Path(__file__).resolve().parent / "atc_templates"
 HYDRA_HOTENDS = 8
+_OWN_SENSOR_OPTIONS = """\
+# No toolhead filament sensor, and filament is loaded and unloaded by hand. Klipper won't start
+# with virtual if AFC lanes feed this tool, set pin_tool_start to a sensor pin or buffer instead.
+pin_tool_start: virtual
+standalone_auto_load_unload: False"""
+_SHARED_SENSOR_OPTIONS = """\
+# Klipper merges this with the section of the same name that is already in your config. Its
+# pin_tool_start and tool_stn values stay there, don't repeat them here."""
 
 
 def _render(name: str, **values: object) -> str:
@@ -52,20 +60,36 @@ def tool_led_options(index: int, hydra: bool) -> str:
     return "#led_name: neopixel <name>\n#status_led_idx: 1"
 
 
-def render_atc_config(unit_name: str, num_tools: int, hydra: bool = False) -> str:
+def tool_sensor_options(shared: bool) -> str:
     """
-    The text of `AFC_Hardware.cfg` for an ATC with the given number of tools.
+    The filament sensor options of a tool, only a note if its section already exists elsewhere.
+
+    :param shared: True if another file already defines the `[AFC_extruder]` section
+    :return str: the option lines, without a newline at the end
+    """
+    return _SHARED_SENSOR_OPTIONS if shared else _OWN_SENSOR_OPTIONS
+
+
+def render_atc_config(unit_name: str, num_tools: int, hydra: bool = False,
+                      existing: Optional[Mapping[str, str]] = None) -> str:
+    """
+    The text of the config file for an ATC with the given number of tools.
 
     :param unit_name: name of the `[AFC_Toolchanger]` section the tools belong to
     :param num_tools: number of tools, each one gets an `[AFC_extruder]` section
     :param hydra: True to use the LEDs of `AFC_Hydra.cfg` as the status LEDs of the tools
-    :return str: the rendered hardware file
+    :param existing: `[AFC_extruder]` sections already in the config by the klipper extruder they
+        target. A tool on one of these adds to that section instead of defining its own.
+    :return str: the rendered config file
     """
+    sections = existing or {}
     parts: List[str] = [_render("header"), _render("unit", unit_name=unit_name)]
     for index in range(num_tools):
+        extruder = tool_extruder_name(index)
         parts.append("\n")
         parts.append(
-            _render("tool", unit_name=unit_name, extruder_name=tool_extruder_name(index),
+            _render("tool", unit_name=unit_name, extruder_name=sections.get(extruder, extruder),
+                    sensor_options=tool_sensor_options(extruder in sections),
                     led_options=tool_led_options(index, hydra))
         )
     return "".join(parts)

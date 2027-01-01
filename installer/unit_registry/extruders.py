@@ -140,15 +140,47 @@ def _scan_file(path: Path, found: List[str], visited: Set[Path]) -> None:
                 _scan_file(included, found, visited)
 
 
+def active_config_files(ctx: Context) -> List[Path]:
+    """
+    Every config file reachable from the active configuration.
+
+    These are the top-level `*.cfg` files in the AFC config directory and printer.cfg, each
+    followed by the files its `[include ...]` lines name.
+
+    :param ctx: installer context
+    :return List[Path]: resolved paths of the existing files, without repeats
+    """
+    found: List[Path] = []
+    for path in sorted(ctx.afc_config_dir.glob("*.cfg")):
+        _collect_config_files(path, found)
+    _collect_config_files(ctx.printer_config_dir / "printer.cfg", found)
+    return found
+
+
+def _collect_config_files(path: Path, found: List[Path]) -> None:
+    """
+    Add a config file and the files it includes, the same way Klipper follows includes.
+
+    :param path: file to add, ignored if it doesn't exist
+    :param found: resolved paths found so far, extended in place
+    """
+    if not path.is_file():
+        return
+    resolved = path.resolve()
+    if resolved in found:
+        return
+    found.append(resolved)
+    for line in path.read_text(errors="ignore").splitlines():
+        include_match = _INCLUDE.match(line.strip())
+        if include_match:
+            for included in _included_files(path, include_match.group(1)):
+                _collect_config_files(included, found)
+
+
 def find_afc_extruder_sections(ctx: Context) -> Dict[str, str]:
     """
     Every `[AFC_extruder <name>]` section reachable from the active configuration,
     mapped to the real printer extruder it targets.
-
-    Scans every top-level `*.cfg` file in the AFC config directory, then follows
-    printer.cfg's own `[include ...]` graph the same way `find_printer_extruders`
-    does, so a section a user placed there (or in another included file outside
-    the AFC config directory) is still found.
 
     The target is the section's own `extruder_name:` value, or the section's own
     name when that option is absent, matching `AFC_extruder`'s own default
@@ -158,43 +190,26 @@ def find_afc_extruder_sections(ctx: Context) -> Dict[str, str]:
     :return Dict[str, str]: `{section_name: target_extruder_name}`
     """
     sections: Dict[str, str] = {}
-    visited: Set[Path] = set()
-    for path in sorted(ctx.afc_config_dir.glob("*.cfg")):
-        _scan_afc_extruder_file(path, sections, visited)
-    _scan_afc_extruder_file(ctx.printer_config_dir / "printer.cfg", sections, visited)
+    for path in active_config_files(ctx):
+        _scan_afc_extruder_file(path, sections)
     return sections
 
 
-def _scan_afc_extruder_file(
-    path: Path, sections: Dict[str, str], visited: Set[Path]
-) -> None:
+def _scan_afc_extruder_file(path: Path, sections: Dict[str, str]) -> None:
     """
-    Scan one config file for `[AFC_extruder ...]` sections, following its own
-    `[include ...]` lines the same way Klipper does.
+    Scan one config file for `[AFC_extruder ...]` sections.
 
-    :param path: file to scan, ignored if it doesn't exist
+    :param path: file to scan
     :param sections: section name -> target extruder, extended in place
-    :param visited: resolved paths already scanned, extended in place
     """
-    if not path.is_file():
-        return
-    resolved = path.resolve()
-    if resolved in visited:
-        return
-    visited.add(resolved)
     current: Optional[str] = None
     for line in path.read_text(errors="ignore").splitlines():
         stripped = line.strip()
         header_match = _AFC_EXTRUDER_HEADER.match(stripped)
         if header_match:
             current = header_match.group(1)
-            sections[current] = current
-            continue
-        include_match = _INCLUDE.match(stripped)
-        if include_match:
-            current = None
-            for included in _included_files(path, include_match.group(1)):
-                _scan_afc_extruder_file(included, sections, visited)
+            # klipper merges repeated sections, so a target set by an earlier one still counts
+            sections.setdefault(current, current)
             continue
         if current is None:
             continue

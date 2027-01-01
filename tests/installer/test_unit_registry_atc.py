@@ -1,7 +1,7 @@
 import re
 import shutil
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 import pytest
 
@@ -15,6 +15,7 @@ from installer.unit_registry.atc import (
     render_atc_config,
     tool_extruder_name,
     tool_led_options,
+    tool_sensor_options,
     trim_hydra_config,
 )
 from installer.unit_registry.options import NumberOption
@@ -90,6 +91,18 @@ class TestToolLedOptions:
         assert tool_led_options(0, False) == self.COMMENTED
 
 
+class TestToolSensorOptions:
+    def options(self, shared: bool) -> List[str]:
+        return [line for line in tool_sensor_options(shared).splitlines() if line[0] != "#"]
+
+    def test_a_new_tool_has_a_virtual_sensor_and_no_auto_load(self) -> None:
+        assert self.options(False) == [
+            "pin_tool_start: virtual", "standalone_auto_load_unload: False"]
+
+    def test_a_shared_section_sets_nothing_that_would_replace_its_own_values(self) -> None:
+        assert self.options(True) == []
+
+
 class TestTemplates:
     def test_the_three_template_files_ship(self) -> None:
         assert sorted(p.name for p in TEMPLATE_DIR.iterdir()) == [
@@ -99,7 +112,7 @@ class TestTemplates:
         for path in TEMPLATE_DIR.iterdir():
             text = path.read_text()
             assert set(re.findall(r"\$(\w+)", text)) <= {
-                "unit_name", "extruder_name", "led_options"}
+                "unit_name", "extruder_name", "sensor_options", "led_options"}
             assert "$" not in re.sub(r"\$\w+", "", text), path.name
 
 
@@ -134,6 +147,16 @@ class TestRenderAtcConfig:
                                  re.M)
             assert options == [("pin_tool_start", "virtual"),
                                ("standalone_auto_load_unload", "False")]
+
+    def test_a_tool_on_an_existing_section_adds_to_it(self) -> None:
+        text = render_atc_config("Rack", 3, existing={"extruder1": "Left", "extruder7": "Other"})
+        assert re.findall(r"^\[AFC_extruder (.+)\]", text, re.M) == [
+            "extruder", "Left", "extruder2"]
+        own, shared, last = text.split("\n[AFC_extruder ")[1:]
+        assert "\npin_tool_start: virtual\n" in own
+        assert "\npin_tool_start" not in shared
+        assert "\ntoolchanger_unit: Rack\n" in shared
+        assert "\npin_tool_start: virtual\n" in last
 
     def test_nothing_is_left_unrendered(self) -> None:
         assert "$" not in render_atc_config("Tools", 4)
@@ -275,6 +298,97 @@ class TestAtcCopyFiles:
         assert [p.name for p in ctx.afc_config_dir.rglob("*Hydra*")] == []
 
 
+class TestAtcInstallAdditional:
+    HARDWARE = "[AFC_extruder e0]\npin_tool_start: buffer\nextruder_name: extruder\n"
+
+    def run(self, tree: PrinterTree, board: str):  # type: ignore[no-untyped-def]
+        ctx = Context.create(REPO_ROOT, home=tree.home)
+        (ctx.afc_config_dir / "mcu").mkdir(parents=True, exist_ok=True)
+        (ctx.afc_config_dir / "AFC_Hardware.cfg").write_text(self.HARDWARE)
+        sel = UnitSelection(installation_type=ATC, unit_name="Tools_1", atc_tools=2,
+                            atc_board_type=board, is_additional_unit=True)
+        console = RecordingConsole()
+        tool_unit().install_additional(ctx, console, ScriptedPrompter([]), sel)
+        return ctx, console
+
+    def test_it_writes_its_own_file_and_leaves_the_hardware_file(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx, console = self.run(printer_tree, "None")
+        cfg = ctx.afc_config_dir
+        assert sorted(p.name for p in cfg.rglob("*.cfg")) == ["AFC_Hardware.cfg", "AFC_Tools_1.cfg"]
+        assert (cfg / "AFC_Hardware.cfg").read_text() == self.HARDWARE
+        text = (cfg / "AFC_Tools_1.cfg").read_text()
+        assert text == render_atc_config("Tools_1", 2, existing={"extruder": "e0"})
+        assert re.findall(r"^\[AFC_extruder (.+)\]", text, re.M) == ["e0", "extruder1"]
+        assert console.messages == []
+
+    def test_the_hydra_files_are_copied(self, printer_tree: PrinterTree) -> None:
+        ctx, console = self.run(printer_tree, "Hydra")
+        cfg = ctx.afc_config_dir
+        assert (cfg / "mcu" / "Hydra.cfg").is_file()
+        assert hydra_sections((cfg / "AFC_Hydra.cfg").read_text())[:2] == ["extruder", "extruder1"]
+        assert "\nled_name: neopixel tool_1\n" in (cfg / "AFC_Tools_1.cfg").read_text()
+        assert console.messages == []
+
+
+class TestAtcWriteConfig:
+    @pytest.mark.parametrize("board", ["Hydra", "None"])
+    def test_it_writes_the_named_file_and_the_board_files_when_selected(
+        self, printer_tree: PrinterTree, board: str
+    ) -> None:
+        ctx = Context.create(REPO_ROOT, home=printer_tree.home)
+        (ctx.afc_config_dir / "mcu").mkdir(parents=True, exist_ok=True)
+        sel = UnitSelection(installation_type=ATC, unit_name="Rack", atc_board_type=board)
+        console = RecordingConsole()
+        tool_unit()._write_config(ctx, console, ScriptedPrompter([]), sel, "AFC_x.cfg")
+        assert (ctx.afc_config_dir / "AFC_x.cfg").read_text() == (
+            render_atc_config("Rack", 1, board == "Hydra"))
+        assert (ctx.afc_config_dir / "AFC_Hydra.cfg").exists() is (board == "Hydra")
+        assert console.messages == []
+
+
+class TestAtcAdditionalRefusal:
+    def test_lanes_alone_do_not_refuse_it(self, printer_tree: PrinterTree) -> None:
+        ctx = make_ctx(printer_tree)
+        ctx.afc_config_dir.mkdir(parents=True, exist_ok=True)
+        (ctx.afc_config_dir / "AFC_Turtle_1.cfg").write_text(
+            "#[AFC_Toolchanger Old]\n[AFC_stepper lane1]\n")
+        write_printer_cfg(ctx, "extruder")
+        assert tool_unit().additional_refusal(ctx, UnitSelection()) is None
+
+    @pytest.mark.parametrize("name", ["AFC/AFC_Hardware.cfg", "printer.cfg"])
+    def test_an_existing_toolchanger_refuses_it(
+        self, printer_tree: PrinterTree, name: str
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        ctx.afc_config_dir.mkdir(parents=True, exist_ok=True)
+        (ctx.printer_config_dir / name).write_text("[AFC_Toolchanger Rack]\n")
+        assert tool_unit().additional_refusal(ctx, UnitSelection()) == (
+            "Toolchanger Rack is already installed, only one is supported.")
+
+    def test_a_toolchanger_in_an_included_file_refuses_it(self, printer_tree: PrinterTree) -> None:
+        ctx = make_ctx(printer_tree)
+        ctx.printer_config_dir.mkdir(parents=True, exist_ok=True)
+        (ctx.printer_config_dir / "printer.cfg").write_text("[include tools/*.cfg]\n")
+        (ctx.printer_config_dir / "tools").mkdir()
+        (ctx.printer_config_dir / "tools" / "ktc.cfg").write_text("[AFC_Toolchanger KTC]\n")
+        assert tool_unit().additional_refusal(ctx, UnitSelection()) == (
+            "Toolchanger KTC is already installed, only one is supported.")
+
+    @pytest.mark.parametrize("name,board,expected", [
+        ("Hydra", "Hydra",
+         "The name Hydra is used by the Hydra board file, please choose another name."),
+        ("Hydra", "None", None),
+        ("Rack", "Hydra", None),
+    ])
+    def test_the_name_of_the_board_file_is_refused_only_with_that_board(
+        self, printer_tree: PrinterTree, name: str, board: str, expected: Optional[str]
+    ) -> None:
+        sel = UnitSelection(unit_name=name, atc_board_type=board)
+        assert tool_unit().additional_refusal(make_ctx(printer_tree), sel) == expected
+
+
 class TestAtcCopyHydra:
     def run(self, tree: PrinterTree, answers: List[str]):  # type: ignore[no-untyped-def]
         ctx = Context.create(REPO_ROOT, home=tree.home)
@@ -370,6 +484,35 @@ class TestAtcMessage:
         assert tool_unit().message(ctx, sel) == DOCK_LINE.format(cfg=ctx.afc_config_dir)
 
 
+class TestAtcSetupSteps:
+    def test_the_steps_name_the_given_file(
+        self, printer_tree: PrinterTree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("AFC_EXTRUDER_COUNT", raising=False)
+        ctx = make_ctx(printer_tree)
+        write_printer_cfg(ctx, "extruder")
+        sel = UnitSelection(installation_type=ATC, atc_board_type="None")
+        expected = DOCK_LINE.format(cfg=ctx.afc_config_dir).replace("AFC_Hardware", "AFC_Rack")
+        assert tool_unit()._setup_steps(ctx, sel, "AFC_Rack.cfg") == expected
+
+
+class TestAtcAdditionalMessage:
+    def test_it_lists_the_steps_and_how_lanes_feed_the_tools(
+        self, printer_tree: PrinterTree, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("AFC_EXTRUDER_COUNT", raising=False)
+        ctx = make_ctx(printer_tree)
+        write_printer_cfg(ctx, "extruder")
+        sel = UnitSelection(installation_type=ATC, unit_name="Rack", atc_tools=2,
+                            atc_board_type="None")
+        steps = DOCK_LINE.format(cfg=ctx.afc_config_dir).replace("AFC_Hardware", "AFC_Rack")
+        assert tool_unit().additional_message(ctx, sel) == (
+            "Rack created successfully.\n" + steps + missing_line("extruder1")
+            + "\n- Your lanes still feed the same extruder as before. To feed another tool, set "
+            "extruder in the lane or its unit to that tool, and change its pin_tool_start in "
+            + str(ctx.afc_config_dir) + "/AFC_Rack.cfg from virtual to a sensor pin or buffer.\n")
+
+
 class TestAtcInstallOptions:
     def test_the_rows_are_the_name_and_the_tool_count(self) -> None:
         sel = UnitSelection(installation_type=ATC, unit_name="Tools", atc_tools=3)
@@ -399,8 +542,27 @@ class TestAtcInstallOptions:
             seen.append(sel.atc_board_type)
         assert seen == ["Hydra", "None", "Hydra"]
 
-    def test_it_has_no_additional_unit_options(self) -> None:
-        assert tool_unit().additional_options() == []
+
+class TestAtcAdditionalOptions:
+    def test_the_rows_match_the_install_screen_but_the_name_offers_a_free_one(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        sel = UnitSelection(installation_type=ATC, unit_name="Tools_1", atc_tools=3)
+        options = tool_unit().additional_options()
+        assert [f"{o.label} : {o.value(sel)}" for o in options] == [
+            "Toolchanger Name : Tools_1", "Tool Count : 3", "Heater Board : Hydra"]
+        prompter = ScriptedPrompter([""])
+        options[0].activate(make_ctx(printer_tree), RecordingConsole(), prompter, sel)
+        assert prompter.prompts == ["Enter name for unit (Default: Tools_1): "]
+        assert sel.unit_name == "Tools_1"
+        assert sel.turtle_renamed is True
+
+
+class TestAtcHardwareOptions:
+    def test_both_options_have_their_flag(self) -> None:
+        options = tool_unit()._hardware_options()
+        assert [(o.label, getattr(o, "flag")) for o in options] == [
+            ("Tool Count", "tools"), ("Heater Board", "board")]
 
 
 class TestAtcRegistration:
@@ -413,12 +575,9 @@ class TestAtcRegistration:
         assert unit.ramming_supported is False
         assert unit.buffer_selectable is False
 
-    def test_it_cannot_be_added_as_an_additional_unit(self) -> None:
-        assert tool_unit().additional_supported is False
-
-    def test_every_other_type_keeps_the_toolhead_setup_and_additional_support(self) -> None:
+    def test_every_other_type_keeps_the_toolhead_setup(self) -> None:
         others = [u for u in UNIT_TYPES if u is not tool_unit()]
-        assert all(u.toolhead_setup and u.additional_supported for u in others)
+        assert all(u.toolhead_setup for u in others)
 
 
 class TestInstallAfcAtc:
@@ -479,26 +638,21 @@ class TestInstallAfcAtc:
         assert "PA1" not in (ctx.afc_config_dir / "AFC_Hardware.cfg").read_text()
 
 
-class TestUnitTypeMenuOfferedUnits:
-    def test_the_install_picker_lists_every_type(self, tmp_path: Path) -> None:
-        menu, _, _, _, _ = build_picker(tmp_path, "install", [])
+class TestUnitTypeMenuAtc:
+    @pytest.mark.parametrize("mode", ["install", "additional"])
+    def test_both_pickers_list_every_type(self, tmp_path: Path, mode: str) -> None:
+        menu, _, _, _, _ = build_picker(tmp_path, mode, [])
         entries = listed(menu.view())
         assert entries == [f"{n}. {u.display_name}" for n, u in enumerate(UNIT_TYPES, 1)]
         assert entries[-1] == f"{len(UNIT_TYPES)}. {ATC}"
 
-    def test_the_additional_picker_leaves_out_the_atc(self, tmp_path: Path) -> None:
-        menu, _, _, _, _ = build_picker(tmp_path, "additional", [])
-        offered = [u for u in UNIT_TYPES if u is not tool_unit()]
-        assert listed(menu.view()) == [
-            f"{n}. {u.display_name}" for n, u in enumerate(offered, 1)]
-        assert not [r for r in row_texts(menu.view()) if ATC in r]
-
-    def test_its_number_is_not_a_valid_additional_choice(self, tmp_path: Path) -> None:
+    def test_its_number_picks_it_in_the_additional_picker(self, tmp_path: Path) -> None:
         number = str(len(UNIT_TYPES))
         menu, state, _, _, _ = build_picker(tmp_path, "additional", [number])
-        assert menu.step() == "unit_type_additional"
-        assert state.message == "Invalid selection, please try again."
-        assert state.selection.installation_type != ATC
+        assert menu.step() == "additional_options"
+        assert state.selection.installation_type == ATC
+        assert state.selection.is_additional_unit is True
+        assert state.selection.additional_buffer_type == "None"
 
     def test_its_number_picks_it_in_the_install_picker(self, tmp_path: Path) -> None:
         number = str(len(UNIT_TYPES))
