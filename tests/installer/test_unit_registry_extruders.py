@@ -186,6 +186,17 @@ class TestIncludedFiles:
         assert _included_files(tmp_path / "printer.cfg", "tools/*.cfg") == [
             tools / "a.cfg", tools / "b.cfg"]
 
+    @pytest.mark.parametrize("absolute", [False, True])
+    def test_double_star_matches_every_folder_depth(self, tmp_path: Path, absolute: bool) -> None:
+        tools = self._files(tmp_path)
+        nested = tools / "t1" / "deep"
+        nested.mkdir(parents=True)
+        (nested / "c.cfg").touch()
+        folder = tools if absolute else "tools"
+
+        assert _included_files(tmp_path / "printer.cfg", f"{folder}/**/*.cfg") == [
+            tools / "a.cfg", tools / "b.cfg", nested / "c.cfg"]
+
     def test_absolute_path_ignores_the_folder_of_the_config(self, tmp_path: Path) -> None:
         tools = self._files(tmp_path)
 

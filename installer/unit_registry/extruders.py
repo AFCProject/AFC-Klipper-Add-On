@@ -100,15 +100,16 @@ def _forced_extruder_count(env: Mapping[str, str]) -> Optional[int]:
 
 def _included_files(path: Path, pattern: str) -> List[Path]:
     """
-    Files an `[include ...]` line refers to, resolved the same way Klipper does.
+    Find the config files that an `[include ...]` line points to.
 
-    Uses `glob.glob` as `Path.glob` raises on an absolute pattern, which Klipper allows.
+    Absolute paths and `**` for searching all subfolders are both supported.
 
     :param path: config file the include line is in
     :param pattern: file name or glob, absolute or relative to the folder of `path`
     :return List[Path]: matching files in sorted order, empty when nothing matches
     """
-    return [Path(name) for name in sorted(glob.glob(os.path.join(path.parent, pattern)))]
+    names = glob.glob(os.path.join(path.parent, pattern), recursive=True)
+    return [Path(name) for name in sorted(names)]
 
 
 def _scan_file(path: Path, found: List[str], visited: Set[Path]) -> None:
