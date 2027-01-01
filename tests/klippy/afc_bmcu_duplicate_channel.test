@@ -1,0 +1,8 @@
+# Config test: two BMCU lanes claim the same channel.
+#
+# AFC should detect this and raise an error that causes klipper to stop loading.
+DICTIONARY stm32h723.dict
+CONFIG afc_bmcu_duplicate_channel.cfg
+
+# Test should fail because klipper should raise an error
+SHOULD_FAIL

@@ -1,0 +1,32 @@
+# AFC BMCU unit integration test
+#
+# Loads an [AFC_BMCU] unit with four lanes on a toolchanger head that also
+# has a U1-style filament motion sensor, with no BMCU attached. Verifies that
+# the head's standalone lane is dropped in favour of the BMCU lanes, that the
+# lanes map onto the four channels, that the unit's commands answer while the
+# BMCU is not connected, and that its status reaches Klipper's template engine.
+#
+# Prerequisites:
+#   - test/dict/stm32h723.dict must exist
+#   - KLIPPER_PATH must point to a Klipper clone with chelper built
+
+DICTIONARY stm32h723.dict
+CONFIG afc_bmcu_unit.cfg
+
+ASSERT_BMCU_LANES
+AFC_BMCU_STATUS UNIT=BMCU_1
+AFC_BMCU_STOP UNIT=BMCU_1
+AFC_BMCU_STOP UNIT=BMCU_1 RESET=0
+AFC_BMCU_CALIBRATE_BUFFER UNIT=BMCU_1
+AFC_BMCU_CALIBRATE_BUFFER UNIT=BMCU_1 LANE=lane2
+AFC_BMCU_CALIBRATE_CANCEL UNIT=BMCU_1
+
+# --- Per-lane metadata commands on BMCU lanes ---
+SET_COLOR LANE=lane1 COLOR=00FF00
+SET_MATERIAL LANE=lane1 MATERIAL=PLA
+SET_WEIGHT LANE=lane1 WEIGHT=500
+
+# PREP is not run here: its TD-1 and blade checks need Moonraker, which batch
+# mode does not have. The unit tests cover the BMCU's PREP step (system_Test).
+
+CHECK_BMCU_STATUS

@@ -26,6 +26,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [12-24-2026]
 ### Fixed
+- BMCU: the pull of a strand out of a Snapmaker U1 head moved the extruder before the BMCU's
+  motor turned, so the BMCU then pulled alone and the unload failed on its buffer. The
+  extruder's move is now queued when the BMCU's motor is driven.
+- BMCU: a pull-back no longer fails the moment its buffer reaches a stop. The buffer has to
+  stay there for two seconds, so a tip that snags briefly in a bend or connector is pulled on.
+- BMCU: an unload from a Snapmaker U1 head left the tip pinched in the extruder's gears or
+  just past the head sensor. The extruder now retracts `tool_stn_unload` at
+  `tool_unload_speed` in one move, as AFC's own unload does, with the BMCU pulling the same
+  length beside it; the sensor is checked after the whole length, with
+  `tool_max_unload_attempts` further moves. Moves still queued are waited out first, so
+  the BMCU does not pull against gears that have not started.
+- BMCU: with `rewind_on_unload` off, an unload now pulls the tip `unload_head_retract`
+  (100 mm by default, 0 for none) back from the head instead of leaving it at the sensor.
+- BMCU: the two seconds a strand may be held run on from one pull-back to the next of the
+  same unload.
+- BMCU: a load into a Snapmaker U1 head failed on a low coil reading although the filament
+  had gone in. The load is now proven as Snapmaker's own is: by the BMCU measuring the
+  strand going in, or by the coil, read while the last push runs and against Snapmaker's
+  limits (`u1_coil_threshold_hard`, `u1_coil_threshold_soft`, no longer divided).
+- BMCU: another try of a load the gears did not take pushed again from where the strand
+  stuck. The BMCU now pulls it back and feeds it to the head sensor first.
+
+## [12-24-2026]
+### Fixed
 - ACE 2 Pro commands and heartbeat polls going out while the unit was still answering a previous one on the half-duplex RS-485 link, corrupting or losing the reply and causing `feed_filament` timeouts and pauses. Requests are now sent one at a time, waiting for each reply before the next goes out.
 
 ## [12-20-2026]
@@ -58,6 +82,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [12-05-2026]
 ### Fixed
 - Fixed breaking change from klipper(f7e0207c4)
+
+## [12-04-2026]
+### Added
+- Added support for the BMCU running the BMCU-Klipper firmware 1.0.4 as the `AFC_BMCU` unit type. AFC talks to the
+  firmware over the BMCU's serial port and needs no Klipper MCU or steppers for it. It includes the installer entry,
+  the `templates/AFC_BMCU_1.cfg` template and the `AFC_BMCU_STATUS`, `AFC_BMCU_CALIBRATE_BUFFER`,
+  `AFC_BMCU_CALIBRATE_CANCEL`, `AFC_BMCU_CLEAR_LANE`, `AFC_BMCU_SET_LANE_AT_HEAD`, `AFC_BMCU_SET_MERGER_DIST` and
+  `AFC_BMCU_STOP` commands. `CALIBRATE_AFC LANE=<lane>` measures a lane's `dist_hub`, the distance from the BMCU to
+  the merger.
+- On a Snapmaker U1 head (`u1_filament_sensor_name`), BMCU lanes load and unload the way BMCU-Klipper's
+  `snapmaker_u1` preset does.
 
 ## [12-03-2026]
 ### Added
