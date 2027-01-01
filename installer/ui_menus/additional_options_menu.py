@@ -108,7 +108,8 @@ class AdditionalOptionsMenu:
         if additional_buffer_supported(sel.installation_type):
             entries.append(self._buffer())
         extruders = find_printer_extruders(state.ctx)
-        if len(extruders) > 1:
+        if (unit.toolhead_setup
+            and len(extruders) > 1):
             entries.append(extruder_entry(sel, extruders))
         return entries
 
@@ -148,12 +149,18 @@ class AdditionalOptionsMenu:
         """
         Install the unit, wire up its buffer and extruder, and build the success message.
 
-        :return str: the next menu: "main" on success, this screen if the name is taken
+        :return str: the next menu: "main" on success, this screen if the unit can't be added or
+            the name is taken
         """
         deps = self._deps
         state = self._state
         ctx = state.ctx
         sel = state.selection
+        unit = require_unit(sel.installation_type)
+        refusal = unit.additional_refusal(ctx, sel)
+        if refusal is not None:
+            state.message = refusal
+            return "additional_options"
         if verify_name_not_in_use(ctx, sel.unit_name):
             state.message = name_in_use_message(sel.unit_name)
             return "additional_options"
@@ -162,7 +169,8 @@ class AdditionalOptionsMenu:
         if supported and sel.additional_buffer_type == "None":
             shared = prompt_shared_buffer_name(ctx, deps.console, deps.prompter)
         deps.actions.install_additional(state)
-        if should_apply_unit_extruder(ctx):
+        if (unit.toolhead_setup
+            and should_apply_unit_extruder(ctx)):
             apply_unit_extruder(ctx, deps.console, deps.prompter, sel)
         if supported:
             if sel.additional_buffer_type != "None":
@@ -171,7 +179,7 @@ class AdditionalOptionsMenu:
                 )
             elif shared:
                 apply_shared_buffer(ctx, deps.console, sel, shared)
-        message = require_unit(sel.installation_type).additional_message(ctx, sel)
+        message = unit.additional_message(ctx, sel)
         if message is None:
             message = (
                 f"{sel.unit_name} created successfully, please look over config file and "
@@ -209,7 +217,8 @@ class AdditionalOptionsMenu:
         """
         Install the selected unit without reading a choice.
 
-        :return str: the next menu: "main" on success, this screen if the name is taken
+        :return str: the next menu: "main" on success, this screen if the unit can't be added or
+            the name is taken
         """
         return self._install()
 

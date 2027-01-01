@@ -1,15 +1,18 @@
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional, Set
 
 import pytest
 
 from installer.platform_core.context import Context
 from installer.platform_core.errors import InstallerExit
 from installer.unit_registry.extruders import (
+    _active_config_lines,
+    _config_lines,
     _included_files,
     apply_unit_extruder,
     find_afc_extruder_sections,
     find_printer_extruders,
+    find_toolchanger,
     resolve_afc_extruder_section,
     section_for_extruder,
     should_apply_unit_extruder,
@@ -239,6 +242,61 @@ class TestShouldApplyUnitExtruder:
         assert should_apply_unit_extruder(ctx) is True
 
 
+class TestConfigLines:
+    def test_included_lines_come_before_their_include_line(self, tmp_path: Path) -> None:
+        (tmp_path / "main.cfg").write_text("[a]\n  x: 1\n[include part.cfg]\n[b]\n")
+        (tmp_path / "part.cfg").write_text("[c]\n")
+        visited: Set[Path] = set()
+        assert list(_config_lines(tmp_path / "main.cfg", visited)) == [
+            "[a]", "x: 1", "[c]", "[include part.cfg]", "[b]"]
+        assert visited == {(tmp_path / name).resolve() for name in ("main.cfg", "part.cfg")}
+
+    def test_a_missing_file_has_no_lines(self, tmp_path: Path) -> None:
+        visited: Set[Path] = set()
+        assert list(_config_lines(tmp_path / "none.cfg", visited)) == []
+        assert visited == set()
+
+    def test_a_visited_file_is_not_read_again(self, tmp_path: Path) -> None:
+        (tmp_path / "a.cfg").write_text("[a]\n")
+        visited = {(tmp_path / "a.cfg").resolve()}
+        assert list(_config_lines(tmp_path / "a.cfg", visited)) == []
+
+
+class TestActiveConfigLines:
+    def test_included_afc_files_are_read_once_at_their_include(self, tmp_path: Path) -> None:
+        ctx = _ctx(tmp_path)
+        _write_hardware(ctx, "[include mcu/board.cfg]\n[hardware]\n")
+        (ctx.afc_config_dir / "mcu").mkdir()
+        (ctx.afc_config_dir / "mcu" / "board.cfg").write_text("[board]\n")
+        (ctx.afc_config_dir / "mcu" / "unused.cfg").write_text("[unused]\n")
+        (ctx.printer_config_dir / "printer.cfg").write_text(
+            "[mcu]\n[include AFC/*.cfg]\n[printer]\n")
+        assert list(_active_config_lines(ctx)) == [
+            "[mcu]", "[board]", "[include mcu/board.cfg]", "[hardware]", "[include AFC/*.cfg]",
+            "[printer]"]
+
+    def test_afc_files_printer_cfg_does_not_include_come_last(self, tmp_path: Path) -> None:
+        ctx = _ctx(tmp_path)
+        _write_hardware(ctx, "[hardware]\n")
+        (ctx.printer_config_dir / "printer.cfg").write_text("[printer]\n")
+        assert list(_active_config_lines(ctx)) == ["[printer]", "[hardware]"]
+
+    def test_nothing_exists_yet(self, tmp_path: Path) -> None:
+        assert list(_active_config_lines(_ctx(tmp_path))) == []
+
+
+class TestFindToolchanger:
+    @pytest.mark.parametrize("text,expected", [
+        ("[AFC_Toolchanger Rack]\n", "Rack"),
+        ("[printer]\n\n  [AFC_Toolchanger Rack]  # indented\n", "Rack"),
+        ("#[AFC_Toolchanger Rack]\n[printer]\n", None),
+    ])
+    def test_finds_the_header(self, tmp_path: Path, text: str, expected: Optional[str]) -> None:
+        ctx = _ctx(tmp_path)
+        _write_hardware(ctx, text)
+        assert find_toolchanger(ctx) == expected
+
+
 class TestFindAfcExtruderSections:
     def test_no_cfg_files_returns_empty_dict(self, tmp_path: Path) -> None:
         ctx = _ctx(tmp_path)
@@ -264,6 +322,56 @@ class TestFindAfcExtruderSections:
         )
 
         assert find_afc_extruder_sections(ctx) == {"MyExtruder": "extruder1"}
+
+    @pytest.mark.parametrize("first,second", [
+        ("extruder_name: extruder1\n", "toolchanger_unit: Tools_1\n"),
+        ("toolchanger_unit: Tools_1\n", "extruder_name: extruder1\n"),
+    ])
+    def test_a_repeated_section_keeps_the_target_set_in_either_file(
+        self, tmp_path: Path, first: str, second: str
+    ) -> None:
+        ctx = _ctx(tmp_path)
+        _write_hardware(ctx, f"[AFC_extruder e1]\n{first}")
+        (ctx.afc_config_dir / "AFC_Tools_1.cfg").write_text(f"[AFC_extruder e1]\n{second}")
+
+        assert find_afc_extruder_sections(ctx) == {"e1": "extruder1"}
+
+    @pytest.mark.parametrize("text,expected", [
+        ("[include base.cfg]\n[AFC_extruder feed]\nextruder_name: extruder1\n", "extruder1"),
+        ("[AFC_extruder feed]\nextruder_name: extruder1\n[include base.cfg]\n", "extruder"),
+    ])
+    def test_the_last_value_in_klippers_reading_order_wins(
+        self, tmp_path: Path, text: str, expected: str
+    ) -> None:
+        ctx = _ctx(tmp_path)
+        ctx.printer_config_dir.mkdir(parents=True, exist_ok=True)
+        (ctx.printer_config_dir / "printer.cfg").write_text(text)
+        (ctx.printer_config_dir / "base.cfg").write_text(
+            "[AFC_extruder feed]\nextruder_name: extruder\n")
+
+        assert find_afc_extruder_sections(ctx) == {"feed": expected}
+
+    @pytest.mark.parametrize("afc_first,expected", [(True, "extruder1"), (False, "extruder")])
+    def test_printer_cfg_only_overrides_an_afc_file_it_included_before(
+        self, tmp_path: Path, afc_first: bool, expected: str
+    ) -> None:
+        ctx = _ctx(tmp_path)
+        _write_hardware(ctx, "[AFC_extruder feed]\nextruder_name: extruder\n")
+        parts = ["[include AFC/*.cfg]\n", "[AFC_extruder feed]\nextruder_name: extruder1\n"]
+        (ctx.printer_config_dir / "printer.cfg").write_text(
+            "".join(parts if afc_first else reversed(parts)))
+
+        assert find_afc_extruder_sections(ctx) == {"feed": expected}
+
+    def test_an_option_after_an_include_is_not_in_the_included_section(
+        self, tmp_path: Path
+    ) -> None:
+        ctx = _ctx(tmp_path)
+        _write_hardware(ctx, "[include mcu/a.cfg]\nextruder_name: extruder1\n")
+        (ctx.afc_config_dir / "mcu").mkdir()
+        (ctx.afc_config_dir / "mcu" / "a.cfg").write_text("[AFC_extruder feed]\n")
+
+        assert find_afc_extruder_sections(ctx) == {"feed": "feed"}
 
     def test_a_commented_out_extruder_name_is_not_matched(self, tmp_path: Path) -> None:
         ctx = _ctx(tmp_path)

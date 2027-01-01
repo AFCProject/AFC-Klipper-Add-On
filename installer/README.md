@@ -159,8 +159,9 @@ unit does not declare is refused for it. The name needs a row in the flag table 
 When the allowed values depend on another choice, override `choices_for(sel)`, as `EmuLaneOption`
 does for the EMB-C lane limits.
 
-A unit that cannot take another unit of its type returns the reason from
-`additional_refusal(ctx)`. The flag install stops with it, where the menus show a warning.
+A unit that cannot be added with the current choices returns the reason from
+`additional_refusal(ctx, sel)`. The flag install stops with it, and the additional-unit screen
+shows it instead of installing.
 
 ### The shell filter
 

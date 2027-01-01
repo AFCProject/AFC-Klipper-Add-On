@@ -53,7 +53,6 @@ class UnitType(ABC):
     # False: the unit has no single toolhead extruder to map, so the sensor, buffer and
     # extruder choices and the steps that apply them are skipped.
     toolhead_setup: bool = True
-    additional_supported: bool = True  # False: not offered when adding another unit
 
     @abstractmethod
     def copy_files(
@@ -149,11 +148,12 @@ class UnitType(ABC):
                 and option.flag)
         }
 
-    def additional_refusal(self, ctx: Context) -> Optional[str]:
+    def additional_refusal(self, ctx: Context, sel: UnitSelection) -> Optional[str]:
         """
         Why another unit of this type cannot be added, or None when it can.
 
         :param ctx: installer context
+        :param sel: the user's unit choices
         :return Optional[str]: the reason, or None
         """
         return None

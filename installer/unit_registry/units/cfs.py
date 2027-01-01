@@ -263,11 +263,12 @@ class Cfs(UnitType):
             # safe_copy asks before replacing an existing file, like every other unit
             safe_copy(ctx, console, prompter, generated, unit_file)
 
-    def additional_refusal(self, ctx: Context) -> Optional[str]:
+    def additional_refusal(self, ctx: Context, sel: UnitSelection) -> Optional[str]:
         """
         Refuse another box once every address on the chain is taken.
 
         :param ctx: installer context
+        :param sel: the user's unit choices
         :return Optional[str]: the reason when the chain is full, otherwise None
         """
         if _free_addrs(find_cfs_boxes(ctx.afc_config_dir)):

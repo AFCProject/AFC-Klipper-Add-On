@@ -347,9 +347,9 @@ class TestTheCompleteRegistry:
             "QuattroBox", "OpenAMS", "ACE", "ViViD", "EMU", "CFS", "ATC",
         ]
 
-    def test_only_vivid_and_cfs_lack_additional_unit_buffer_support(self) -> None:
+    def test_only_vivid_cfs_and_atc_lack_additional_unit_buffer_support(self) -> None:
         unsupported = [
             u.display_name for u in UNIT_TYPES
-            if u.additional_supported and not u.additional_buffer_supported
+            if not u.additional_buffer_supported
         ]
-        assert unsupported == ["ViViD", "Creality CFS"]
+        assert unsupported == ["ViViD", "Creality CFS", "ATC"]

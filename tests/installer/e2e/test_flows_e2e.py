@@ -7,7 +7,6 @@ from installer.unit_registry.registry import UNIT_TYPES
 from tests.installer.e2e.harness import Case, Result, preinstall, run_case
 
 TYPES = [unit.display_name for unit in UNIT_TYPES]
-ADDITIONAL_TYPES = [unit.display_name for unit in UNIT_TYPES if unit.additional_supported]
 CONFIG = "printer_data/config"
 # A first unit that ramms with its own TurtleNeck buffer (the buffer row is number 11)
 FIRST_UNIT = ["I", "1", "11", "I", "", "", "Q"]
@@ -123,7 +122,7 @@ def additional(tmp_path: Path, keys: List[str], **kwargs: object) -> Result:
 
 
 class TestAdditionalUnit:
-    @pytest.mark.parametrize("index", range(len(ADDITIONAL_TYPES)), ids=ADDITIONAL_TYPES)
+    @pytest.mark.parametrize("index", range(len(TYPES)), ids=TYPES)
     def test_each_unit_type_adds_a_unit_file(self, tmp_path: Path, index: int) -> None:
         before = run_case(
             tmp_path / "before", Case(args=["-t"], answers=["Q"], prepare=preinstall(FIRST_UNIT))
@@ -147,6 +146,29 @@ class TestAdditionalUnit:
         # option 2 is "own buffer?": None is five presses away from TurtleNeck
         result = additional(tmp_path, ["1", "2", "2", "2", "2", "2", "I", "1"])
         assert "is set to share the existing buffer" in result.stdout
+
+    def test_an_atc_keeps_the_hardware_file_of_the_first_unit(self, tmp_path: Path) -> None:
+        number = str(TYPES.index("ATC") + 1)
+        before = run_case(
+            tmp_path / "before", Case(args=["-t"], answers=["Q"], prepare=preinstall(FIRST_UNIT))
+        )
+        result = additional(tmp_path / "after", [number, "2", "2", "I"])
+        assert result.code == 0, result.stdout + result.stderr
+        hardware = f"{CONFIG}/AFC/AFC_Hardware.cfg"
+        assert result.tree[hardware] == before.tree[hardware]
+        lines = result.tree[f"{CONFIG}/AFC/AFC_Tools_1.cfg"].splitlines()
+        assert [line for line in lines if line.startswith("[AFC_")] == [
+            "[AFC_Toolchanger Tools_1]", "[AFC_extruder extruder]", "[AFC_extruder extruder1]"]
+        assert [line for line in lines if line.startswith("pin_tool_start")] == [
+            "pin_tool_start: virtual"]
+        assert "[board_pins Hydra]" in result.tree[f"{CONFIG}/AFC/mcu/Hydra.cfg"]
+        assert result.tree[f"{CONFIG}/AFC/AFC_Hydra.cfg"].count("\n[extruder") == 2
+
+    def test_a_second_atc_is_refused(self, tmp_path: Path) -> None:
+        number = str(TYPES.index("ATC") + 1)
+        result = additional(tmp_path, [number, "I", "A", number, "I"])
+        assert "Toolchanger Tools_1 is already installed, only one is supported." in result.stdout
+        assert f"{CONFIG}/AFC/AFC_Tools_2.cfg" not in result.tree
 
     def test_without_a_first_unit_it_refuses(self, tmp_path: Path) -> None:
         result = run_case(tmp_path, Case(args=["-t"], answers=["A", "", "Q"]))
