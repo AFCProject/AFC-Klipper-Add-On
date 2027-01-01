@@ -7470,3 +7470,40 @@ class TestCmdAfcLog:
             func.cmd_AFC_LOG(gcmd)
         gcmd.error.assert_called_once_with("LEVEL must be info or debug, got error")
         assert func.logger.messages == []
+
+
+# ── select_loaded_lane ───────────────────────────────────────────────────────
+
+class TestSelectLoadedLane:
+    def test_does_nothing_when_nothing_is_loaded(self):
+        func = _make_func()
+        func.get_current_lane_obj = MagicMock(return_value=None)
+        gcmd = MagicMock()
+
+        func.select_loaded_lane(gcmd=gcmd)
+
+        # Nothing to assert select_lane/set_print_current against: there's no lane object
+        # at all when nothing is loaded, so just confirm this didn't raise.
+
+    def test_selects_the_loaded_lane_with_selector_disabled(self):
+        """disable_selector=True is passed through so the selector motor doesn't stay
+        energized afterward; this is the last selector move this call makes."""
+        func = _make_func()
+        lane = MagicMock()
+        func.get_current_lane_obj = MagicMock(return_value=lane)
+        gcmd = MagicMock()
+
+        func.select_loaded_lane(gcmd=gcmd)
+
+        lane.unit_obj.select_lane.assert_called_once_with(
+            lane, disable_selector=True, gcmd=gcmd)
+
+    def test_restores_print_current_on_the_loaded_lane(self):
+        func = _make_func()
+        lane = MagicMock()
+        func.get_current_lane_obj = MagicMock(return_value=lane)
+        gcmd = MagicMock()
+
+        func.select_loaded_lane(gcmd=gcmd)
+
+        lane.set_print_current.assert_called_once_with(gcmd=gcmd)

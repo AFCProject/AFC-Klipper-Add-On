@@ -895,7 +895,7 @@ class afcFunction:
         """
         current_lane = self.get_current_lane_obj()
         if current_lane is not None:
-            current_lane.unit_obj.select_lane(current_lane, gcmd=gcmd)
+            current_lane.unit_obj.select_lane(current_lane, disable_selector=True, gcmd=gcmd)
             # Set current back to print current after lane move
             current_lane.set_print_current(gcmd=gcmd)
 

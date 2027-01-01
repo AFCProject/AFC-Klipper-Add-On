@@ -458,6 +458,30 @@ class TestVividSystemTest:
                     mock_st.assert_called_once_with(lane, 0.5, True, enable_movement=False,
                                                     gcmd=gcmd)
 
+    def test_unselects_the_lane_after_testing_it(self):
+        """Testing homes through AFCLane.move_to, which selects a lane via select_lane
+        without disabling the selector afterward. Unselect here so the selector doesn't
+        stay engaged on a stale lane once every lane has been tested."""
+        unit = _make_vivid()
+        lane = MagicMock()
+        from extras.AFC_BoxTurtle import afcBoxTurtle
+        from unittest.mock import patch
+        with patch.object(afcBoxTurtle, 'system_Test', return_value="ok"):
+            with patch.object(unit, 'unselect_lane') as mock_unselect:
+                gcmd = MagicMock()
+                unit.system_Test(lane, 0.5, True, True, gcmd=gcmd)
+                mock_unselect.assert_called_once_with(gcmd=gcmd)
+
+    def test_returns_the_result_from_super(self):
+        unit = _make_vivid()
+        lane = MagicMock()
+        from extras.AFC_BoxTurtle import afcBoxTurtle
+        from unittest.mock import patch
+        with patch.object(afcBoxTurtle, 'system_Test', return_value=False):
+            with patch.object(unit, 'unselect_lane'):
+                result = unit.system_Test(lane, 0.5, True, True, gcmd=MagicMock())
+                assert result is False
+
 
 # ── prep_post_load ────────────────────────────────────────────────────────────
 
@@ -478,6 +502,20 @@ class TestUnselectLane:
         gcmd = MagicMock()
         unit.unselect_lane(gcmd=gcmd)
         unit.selector_stepper_obj.move.assert_called_once_with(50, 150, 150, False, gcmd=gcmd)
+
+    def test_disables_selector_stepper_after_move(self):
+        """The selector motor must be disabled after the move so it isn't left
+        energized once filament is freed from the lane."""
+        unit = _make_vivid()
+        gcmd = MagicMock()
+        unit.unselect_lane(gcmd=gcmd)
+        unit.selector_stepper_obj.do_enable.assert_called_once_with(False)
+
+    def test_uses_custom_move_distance(self):
+        unit = _make_vivid()
+        gcmd = MagicMock()
+        unit.unselect_lane(move_distance=25, gcmd=gcmd)
+        unit.selector_stepper_obj.move.assert_called_once_with(25, 150, 150, False, gcmd=gcmd)
 
 
 # ── move_to_hub ───────────────────────────────────────────────────────────────
@@ -872,7 +910,9 @@ class TestEjectLane:
         unit.select_lane.assert_called_once_with(lane, gcmd=gcmd)
         unit.unselect_lane.assert_called_once()
 
-    def test_disables_steppers(self):
+    def test_disables_drive_stepper(self):
+        """Selector disable is now unselect_lane's own responsibility, see
+        TestUnselectLane; eject_lane only has to disable the drive stepper itself."""
         unit = _make_vivid()
         lane = MagicMock()
         lane.dist_hub = 200.0
@@ -882,7 +922,6 @@ class TestEjectLane:
 
         unit.eject_lane(lane, gcmd=gcmd)
 
-        unit.selector_stepper_obj.do_enable.assert_called_with(False)
         unit.drive_stepper_obj.do_enable.assert_called_with(False)
 
     def test_adjusts_distance_when_dist_hub_over_400(self):

@@ -7,6 +7,7 @@ Covers:
   - afcUnit.get_status: correct keys and content
   - afcUnit.check_runout: returns False
   - afcUnit.return_to_home: returns None
+  - afcUnit.unselect_lane: returns None
   - afcUnit.lane_loaded/unloaded/loading/tool_loaded/tool_unloaded: call afc_led
   - afcUnit.set_logo_color: calls afc_led when color present, skips when None/empty
 """
@@ -312,6 +313,22 @@ class TestReturnToHome:
         unit = _make_unit()
         result = unit.return_to_home(gcmd="callback")
         assert result is None
+
+
+class TestUnselectLane:
+    def test_returns_none_and_has_no_side_effects(self):
+        """Base placeholder for units with no selector to disengage; units whose lanes
+        share one (e.g. ViViD) override this instead of relying on this no-op."""
+        unit = _make_configured_unit({})
+        result = unit.unselect_lane(gcmd="callback")
+        assert result is None
+        assert unit.logger.messages == []
+
+    def test_accepts_a_custom_move_distance(self):
+        unit = _make_configured_unit({})
+        result = unit.unselect_lane(move_distance=25, gcmd="callback")
+        assert result is None
+        assert unit.logger.messages == []
 
 
 # ── on_filament_insert / on_filament_remove ──────────────────────────────────
