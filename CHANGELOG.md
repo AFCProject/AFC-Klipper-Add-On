@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [01-01-2027]
 ### Fixed
 - Issue where installer would crash when adding a unit if printer.cfg had an include with an absolute path
+- Issue where installer would not restart Klipper when Klipper had already failed to load its config, which could leave it stuck on import errors such as `cannot import name 'AFCLaneState'`
 
 ## [12-26-2026]
 ### Updated
